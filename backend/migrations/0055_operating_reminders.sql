@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS app.operating_reminder_sends (
  state text NOT NULL DEFAULT 'unknown' CHECK(state IN ('unknown','accepted','rejected')),
  created_at timestamptz NOT NULL DEFAULT now()
 );
+ALTER TABLE app.operating_reminder_sends ADD COLUMN IF NOT EXISTS permitted_at timestamptz, ADD COLUMN IF NOT EXISTS cancelled_at timestamptz;
 CREATE INDEX IF NOT EXISTS operating_reminder_sends_owner_day ON app.operating_reminder_sends(owner_user_id,day);
 CREATE UNIQUE INDEX IF NOT EXISTS operating_reminder_daily_once ON app.operating_reminder_sends(owner_user_id,day) WHERE kind='daily';
 CREATE TABLE IF NOT EXISTS app.operating_reminder_items (

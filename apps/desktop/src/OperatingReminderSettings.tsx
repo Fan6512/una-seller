@@ -17,11 +17,11 @@ const labels = { question: "售前咨询超过时长", message: "售后本地消
 async function request<T>(method: "GET" | "PUT" | "POST", suffix = "", body?: Settings & { send_key?: string }, signal?: AbortSignal): Promise<T> {
   const life = authLifetime();
   life.throwIfAborted();
-  const send = (token: string) => fetch(apiBase + "/api/v1/account/operating-reminders" + suffix, {
-    method, signal, cache: "no-store",
+  const send = (token: string) => { life.throwIfAborted(); signal?.throwIfAborted(); return fetch(apiBase + "/api/v1/account/operating-reminders" + suffix, {
+    method, signal: signal ? AbortSignal.any([life,signal]) : life, cache: "no-store",
     headers: { Authorization: "Bearer " + token, ...(body ? { "Content-Type": "application/json" } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
-  });
+  }); };
   let res = await send(await getAccessToken());
   life.throwIfAborted();
   if (res.status === 401) {
@@ -71,7 +71,7 @@ export default function OperatingReminderSettings() {
     setBusy(true);setNotice("");
     try{
       const result=await request<{state:string}>("POST","/test");
-      setNotice(result.state==="accepted"?"服务商已受理，送达请在微信确认。":"发送结果待核实，请勿重复测试。");
+      setNotice(result.state==="accepted"?"服务商已受理，送达请在微信确认。":result.state==="not_dispatched"?"设置变化，未发送。":result.state==="rejected"?"服务商明确拒绝，请核对配置。":"发送结果待核实，请勿重复测试。");
       setView(await request<View>("GET"));
     }catch(e){setNotice(e instanceof Error?e.message:"推送结果待核实，勿重复发送");}
     finally{setBusy(false);}
@@ -99,7 +99,7 @@ export default function OperatingReminderSettings() {
         <Button type="button" variant="outline" disabled={busy||!view.available||!view.key_configured||view.needs_rebind} onClick={()=>void test()}>测试推送</Button>
         <Button type="button" variant="outline" disabled={busy||!view.key_configured} onClick={()=>{if(window.confirm("确定移除已绑定 SendKey？"))void save(true)}}>移除 SendKey</Button>
       </div>
-      {view.last_state&&<p className="account-help">最近结果：{view.last_state==="accepted"?"服务商已受理（不代表送达）":view.last_state==="rejected"?"已拒绝":"待核实（不自动重发）"}</p>}
+      {view.last_state&&<p className="account-help">最近结果：{view.last_state==="accepted"?"服务商已受理（不代表送达）":view.last_state==="rejected"?"已拒绝":view.last_state==="not_dispatched"?"未发送":"待核实（不自动重发）"}</p>}
     </form>}
   </article>;
 }

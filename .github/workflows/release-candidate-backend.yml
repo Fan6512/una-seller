@@ -385,7 +385,8 @@ jobs:
           SELECT (SELECT count(*)=3 FROM pg_class WHERE oid IN ('app.operating_reminder_settings'::regclass,'app.operating_reminder_sends'::regclass,'app.operating_reminder_items'::regclass) AND relrowsecurity)
             AND NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) g WHERE c.oid IN ('app.operating_reminder_settings'::regclass,'app.operating_reminder_sends'::regclass,'app.operating_reminder_items'::regclass) AND g.grantee=0)
             AND NOT EXISTS (SELECT 1 FROM pg_roles r CROSS JOIN (VALUES ('app.operating_reminder_settings'),('app.operating_reminder_sends'),('app.operating_reminder_items')) x(tbl) WHERE r.rolname IN ('anon','authenticated','service_role') AND has_table_privilege(r.oid,x.tbl,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN'))
-            AND (SELECT count(*)=1 FROM pg_index WHERE indexrelid='app.operating_reminder_daily_once'::regclass AND indisunique AND indisvalid);
+            AND (SELECT count(*)=1 FROM pg_index WHERE indexrelid='app.operating_reminder_daily_once'::regclass AND indisunique AND indisvalid)
+            AND (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema='app' AND table_name='operating_reminder_sends' AND column_name IN ('permitted_at','cancelled_at') AND data_type='timestamp with time zone');
           SQL
           }
           {

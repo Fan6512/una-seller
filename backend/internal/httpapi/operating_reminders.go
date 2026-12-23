@@ -104,7 +104,7 @@ func (s *AccountServices) reminderView(ctx context.Context, owner string) (remin
 		return v, err
 	}
 	v.NeedsRebind = v.KeyConfigured && keyID != s.keyID
-	err = s.db.QueryRow(ctx, `SELECT state FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid ORDER BY created_at DESC LIMIT 1`, owner).Scan(&v.LastState)
+	err = s.db.QueryRow(ctx, `SELECT CASE WHEN cancelled_at IS NOT NULL THEN 'not_dispatched' ELSE state END FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid ORDER BY created_at DESC LIMIT 1`, owner).Scan(&v.LastState)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = nil
 	}
@@ -156,7 +156,86 @@ func (s *AccountServices) saveReminder(ctx context.Context, owner string, v remi
 }
 
 type reminderSender func(context.Context, string, string) string
-type reminderDispatch struct{ id, key, title string }
+type reminderDispatch struct {
+	id, key, title, day, kind string
+	configDigest              [32]byte
+	factDigest                [32]byte
+}
+type reminderFact struct{ hash, store, kind, stamp string }
+
+func reminderConfigDigest(raw, sealed []byte, keyID string) [32]byte {
+	b, _ := json.Marshal([][]byte{raw, sealed, []byte(keyID)})
+	return sha256.Sum256(b)
+}
+
+// The exact selected store scope and candidate set are re-read at the final
+// permission transaction; stable hashes are for daily dedup, not freshness.
+func reminderFacts(ctx context.Context, tx pgx.Tx, owner string, v reminderSettings, kind string, now time.Time) ([]reminderFact, [32]byte, error) {
+	var zero [32]byte
+	storeRows, e := tx.Query(ctx, `SELECT id::text,seller_id,marketplaces::text,messages_enabled FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id::text=ANY($2::text[]) AND status='connected' AND marketplaces_status='verified' AND operations_enabled ORDER BY id FOR UPDATE`, owner, v.Stores)
+	if e != nil {
+		return nil, zero, e
+	}
+	ids := []string{}
+	scope := [][]any{}
+	for storeRows.Next() {
+		var id, seller, markets string
+		var messages bool
+		if e = storeRows.Scan(&id, &seller, &markets, &messages); e != nil {
+			storeRows.Close()
+			return nil, zero, e
+		}
+		ids = append(ids, id)
+		scope = append(scope, []any{id, seller, markets, messages})
+	}
+	e = storeRows.Err()
+	storeRows.Close()
+	if e != nil {
+		return nil, zero, e
+	}
+	facts := []reminderFact{}
+	if len(ids) > 0 {
+		rows, e := tx.Query(ctx, meli.OperatingReminderFactsSQL, owner, ids, v.Question.Hours, v.Message.Hours, v.Claim.Hours, v.ClaimDeadlineHours, v.Dispatch.Hours)
+		if e != nil {
+			return nil, zero, e
+		}
+		for rows.Next() {
+			var store, site, seller, logistic, category, resource string
+			var started time.Time
+			var due *time.Time
+			if e = rows.Scan(&store, &site, &seller, &logistic, &category, &resource, &started, &due); e != nil {
+				rows.Close()
+				return nil, zero, e
+			}
+			enabled := map[string]bool{"question": v.Question.Enabled, "message": v.Message.Enabled, "claim": v.Claim.Enabled, "dispatch": v.Dispatch.Enabled}[category]
+			deadlineHours := v.ClaimDeadlineHours
+			if category == "dispatch" {
+				deadlineHours = v.Dispatch.Hours
+			}
+			if !enabled || (kind == "urgent" && (due == nil || due.After(now.Add(time.Duration(deadlineHours)*time.Hour)))) {
+				continue
+			}
+			h := sha256.Sum256([]byte(strings.Join([]string{store, site, seller, logistic, category, resource}, "|")))
+			stamp := started.UTC().Format(time.RFC3339Nano)
+			if due != nil {
+				stamp += "|" + due.UTC().Format(time.RFC3339Nano)
+			}
+			facts = append(facts, reminderFact{hex.EncodeToString(h[:]), store, category, stamp})
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return nil, zero, e
+		}
+	}
+	// Use exported strings in digest encoding; unexported struct fields marshal as {}.
+	snapshots := [][]string{}
+	for _, f := range facts {
+		snapshots = append(snapshots, []string{f.hash, f.store, f.kind, f.stamp})
+	}
+	b, _ := json.Marshal([]any{scope, snapshots})
+	return facts, sha256.Sum256(b), nil
+}
 
 // A reserved send is initially unknown and counts toward the daily allowance
 // even if the caller crashes or the provider outcome is not known.
@@ -219,58 +298,11 @@ func (s *AccountServices) reserveReminder(ctx context.Context, owner string, tes
 		} else {
 			return out, nil
 		}
-		// Lock current store identity/operation settings until reservation commits.
-		storeRows, e := tx.Query(ctx, `SELECT id::text FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id::text=ANY($2::text[]) AND status='connected' AND marketplaces_status='verified' AND operations_enabled ORDER BY id FOR SHARE`, owner, v.Stores)
+		items, digest, e := reminderFacts(ctx, tx, owner, v, kind, now)
 		if e != nil {
 			return out, e
 		}
-		ids := []string{}
-		for storeRows.Next() {
-			var id string
-			if e = storeRows.Scan(&id); e != nil {
-				storeRows.Close()
-				return out, e
-			}
-			ids = append(ids, id)
-		}
-		e = storeRows.Err()
-		storeRows.Close()
-		if e != nil {
-			return out, e
-		}
-		if len(ids) == 0 {
-			return out, nil
-		}
-		rows, e := tx.Query(ctx, meli.OperatingReminderFactsSQL, owner, ids, v.Question.Hours, v.Message.Hours, v.Claim.Hours, v.ClaimDeadlineHours, v.Dispatch.Hours)
-		if e != nil {
-			return out, e
-		}
-		type item struct{ hash, store, kind string }
-		items := []item{}
-		for rows.Next() {
-			var store, site, seller, logistic, category, resource string
-			var started time.Time
-			var due *time.Time
-			if e = rows.Scan(&store, &site, &seller, &logistic, &category, &resource, &started, &due); e != nil {
-				rows.Close()
-				return out, e
-			}
-			enabled := map[string]bool{"question": v.Question.Enabled, "message": v.Message.Enabled, "claim": v.Claim.Enabled, "dispatch": v.Dispatch.Enabled}[category]
-			deadlineHours := v.ClaimDeadlineHours
-			if category == "dispatch" {
-				deadlineHours = v.Dispatch.Hours
-			}
-			if !enabled || (kind == "urgent" && (due == nil || due.After(now.Add(time.Duration(deadlineHours)*time.Hour)))) {
-				continue
-			}
-			hash := sha256.Sum256([]byte(strings.Join([]string{store, site, seller, logistic, category, resource}, "|")))
-			items = append(items, item{hex.EncodeToString(hash[:]), store, category})
-		}
-		e = rows.Err()
-		rows.Close()
-		if e != nil {
-			return out, e
-		}
+		out.factDigest = digest
 		counts := map[string]int{}
 		stores := map[string]bool{}
 		for _, i := range items {
@@ -291,7 +323,7 @@ func (s *AccountServices) reserveReminder(ctx context.Context, owner string, tes
 		if kind == "urgent" {
 			title = "紧急 " + title
 		}
-		// The free WeChat service-account card only guarantees a 32-character title.
+		// Use a conservative local 32-rune title ceiling.
 		if len([]rune(title)) > 32 {
 			title = fmt.Sprintf("经营待核对%d项/%d店", total, len(stores))
 			if kind == "urgent" {
@@ -305,11 +337,73 @@ func (s *AccountServices) reserveReminder(ctx context.Context, owner string, tes
 	if err = tx.Commit(ctx); err != nil {
 		return reminderDispatch{}, err
 	}
+	out.day = day
+	out.kind = kind
+	out.configDigest = reminderConfigDigest(raw, sealed, keyID)
 	out.key = string(key)
 	out.title = title
 	return out, nil
 }
+
+// Permit commit is the linearization point. Changes before it cancel the
+// reservation without contacting the provider. Changes after it cannot undo
+// a dispatched request. No DB transaction is held during HTTP.
+func (s *AccountServices) permitReminder(ctx context.Context, owner string, d reminderDispatch) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if !s.remindersEnabled {
+		return false, errReminderUnavailable
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback(ctx)
+	var raw, sealed []byte
+	var keyID string
+	err = tx.QueryRow(ctx, `SELECT settings,encrypted_send_key,key_id FROM app.operating_reminder_settings WHERE owner_user_id=$1::uuid FOR UPDATE`, owner).Scan(&raw, &sealed, &keyID)
+	if err != nil {
+		return false, err
+	}
+	var now time.Time
+	if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
+		return false, err
+	}
+	valid := now.In(reminderZone).Format("2006-01-02") == d.day && reminderConfigDigest(raw, sealed, keyID) == d.configDigest
+	if valid && d.kind != "test" {
+		var v reminderSettings
+		valid = json.Unmarshal(raw, &v) == nil && v.valid() && v.Enabled
+		if valid {
+			_, digest, e := reminderFacts(ctx, tx, owner, v, d.kind, now)
+			if e != nil {
+				return false, e
+			}
+			valid = digest == d.factDigest
+		}
+	}
+	if !valid {
+		_, err = tx.Exec(ctx, `UPDATE app.operating_reminder_sends SET cancelled_at=clock_timestamp() WHERE owner_user_id=$1::uuid AND id=$2::uuid AND permitted_at IS NULL AND cancelled_at IS NULL`, owner, d.id)
+		if err != nil {
+			return false, err
+		}
+		return false, tx.Commit(ctx)
+	}
+	tag, err := tx.Exec(ctx, `UPDATE app.operating_reminder_sends SET permitted_at=clock_timestamp() WHERE owner_user_id=$1::uuid AND id=$2::uuid AND day=$3::date AND kind=$4 AND state='unknown' AND permitted_at IS NULL AND cancelled_at IS NULL AND day=(clock_timestamp() AT TIME ZONE 'Asia/Shanghai')::date`, owner, d.id, d.day, d.kind)
+	if err != nil {
+		return false, err
+	}
+	if tag.RowsAffected() != 1 {
+		return false, nil
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return false, err
+	}
+	return true, nil
+}
 func sendServerChan(ctx context.Context, key, title string) string {
+	return sendServerChanTransport(ctx, key, title, nil)
+}
+func sendServerChanTransport(ctx context.Context, key, title string, transport http.RoundTripper) string {
 	if !reminderSendKey.MatchString(key) {
 		return "rejected"
 	}
@@ -319,7 +413,7 @@ func sendServerChan(ctx context.Context, key, title string) string {
 		return "rejected"
 	}
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := &http.Client{Transport: transport, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return "unknown"
@@ -341,19 +435,29 @@ func sendServerChan(ctx context.Context, key, title string) string {
 	if *payload.Code == 0 {
 		return "accepted"
 	}
-	return "unknown"
+	return "rejected"
 }
 func (s *AccountServices) dispatchReminder(ctx context.Context, owner string, test bool, sender reminderSender) (string, error) {
 	d, err := s.reserveReminder(ctx, owner, test)
 	if err != nil || d.id == "" {
 		return "", err
 	}
+	return s.dispatchReservedReminder(ctx, owner, d, sender)
+}
+func (s *AccountServices) dispatchReservedReminder(ctx context.Context, owner string, d reminderDispatch, sender reminderSender) (string, error) {
+	permitted, err := s.permitReminder(ctx, owner, d)
+	if err != nil {
+		return "unknown", err
+	}
+	if !permitted {
+		return "not_dispatched", nil
+	}
 	state := sender(ctx, d.key, d.title)
 	if state != "accepted" && state != "rejected" {
 		state = "unknown"
 	}
 	// If persistence fails the initial unknown is kept; never re-dispatch.
-	if _, err = s.db.Exec(ctx, `UPDATE app.operating_reminder_sends SET state=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid AND state='unknown'`, owner, d.id, state); err != nil {
+	if _, err = s.db.Exec(ctx, `UPDATE app.operating_reminder_sends SET state=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid AND state='unknown' AND permitted_at IS NOT NULL AND cancelled_at IS NULL`, owner, d.id, state); err != nil {
 		return "unknown", err
 	}
 	return state, nil

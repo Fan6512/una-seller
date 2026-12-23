@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -156,6 +159,122 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	if _, e = service.dispatchReminder(ctx, owner, false, sender); !errors.Is(e, errReminderQuota) {
 		t.Fatal("quota not enforced")
 	}
+	reset := func() {
+		_, e := store.DB.Exec(ctx, `DELETE FROM app.operating_reminder_sends WHERE owner_user_id=$1`, owner)
+		must(e)
+		_, e = store.DB.Exec(ctx, `DELETE FROM app.operating_reminder_items WHERE owner_user_id=$1`, owner)
+		must(e)
+	}
+	before := calls
+	for _, which := range []string{"paused", "disabled", "key_removed", "answered", "day_changed"} {
+		t.Run(which, func(t *testing.T) {
+			reset()
+			must(service.saveReminder(ctx, owner, reminderInput{v, &secret}))
+			_, e := store.DB.Exec(ctx, `UPDATE app.meli_store_connections SET operations_enabled=true WHERE id=$1`, id)
+			must(e)
+			_, e = store.DB.Exec(ctx, `UPDATE app.meli_customer_notifications SET status='UNANSWERED' WHERE store_id=$1 AND resource_id='102'`, id)
+			must(e)
+			d, e := service.reserveReminder(ctx, owner, false)
+			must(e)
+			if d.id == "" {
+				t.Fatal("reservation absent")
+			}
+			switch which {
+			case "paused":
+				_, e = store.DB.Exec(ctx, `UPDATE app.meli_store_connections SET operations_enabled=false WHERE id=$1`, id)
+				must(e)
+			case "disabled":
+				disabled := v
+				disabled.Enabled = false
+				must(service.saveReminder(ctx, owner, reminderInput{disabled, nil}))
+			case "key_removed":
+				empty := ""
+				must(service.saveReminder(ctx, owner, reminderInput{v, &empty}))
+			case "answered":
+				_, e = store.DB.Exec(ctx, `UPDATE app.meli_customer_notifications SET status='ANSWERED' WHERE store_id=$1 AND resource_id='102'`, id)
+				must(e)
+			case "day_changed":
+				d.day = "2000-01-01"
+			}
+			st, e := service.dispatchReservedReminder(ctx, owner, d, sender)
+			must(e)
+			if st != "not_dispatched" || calls != before {
+				t.Fatalf("permission mutation sent: %s / %d", st, calls)
+			}
+		})
+	}
+	reset()
+	must(service.saveReminder(ctx, owner, reminderInput{v, &secret}))
+	var parallel atomic.Int64
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, e := service.dispatchReminder(ctx, owner, false, func(context.Context, string, string) string { parallel.Add(1); return "accepted" })
+			if e != nil && !errors.Is(e, errReminderQuota) {
+				t.Error(e)
+			}
+		}()
+	}
+	wg.Wait()
+	if parallel.Load() != 1 {
+		t.Fatalf("concurrent daily dispatch=%d", parallel.Load())
+	}
+	// Real cache branches: unread hints alone cannot establish pending reply.
+	v.Message.Enabled = true
+	v.Claim.Enabled = true
+	v.Dispatch.Enabled = true
+	countFacts := func(kind string) int {
+		tx, e := store.DB.Begin(ctx)
+		must(e)
+		defer tx.Rollback(ctx)
+		facts, _, e := reminderFacts(ctx, tx, owner, v, "daily", time.Now())
+		must(e)
+		n := 0
+		for _, x := range facts {
+			if x.kind == kind {
+				n++
+			}
+		}
+		return n
+	}
+	_, e = store.DB.Exec(ctx, `INSERT INTO app.meli_after_sales_unread_hints(store_id,owner_user_id,parent_seller_id,site_id,seller_id,pack_id,unread_count,observed_at) VALUES($1,$2,'617600000001','MLM','617600000002','201',1,now()-interval '1 hour')`, id, owner)
+	must(e)
+	if countFacts("message") != 0 {
+		t.Fatal("unread hint treated as unanswered")
+	}
+	_, e = store.DB.Exec(ctx, `INSERT INTO app.meli_customer_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,direction,created_at,checked_at) VALUES($1,$2,'617600000001','617600000002','MLM','marketplace_messages','syntheticmessage001','201','available','incoming',now()-interval '25 hours',now())`, id, owner)
+	must(e)
+	if countFacts("message") != 0 {
+		t.Fatal("incomplete cached message treated as pending")
+	}
+	_, e = store.DB.Exec(ctx, `UPDATE app.meli_after_sales_unread_hints h SET handled_at=(SELECT checked_at FROM app.meli_customer_notifications x WHERE x.store_id=h.store_id AND x.resource_id='syntheticmessage001') WHERE h.store_id=$1`, id)
+	must(e)
+	if countFacts("message") != 1 {
+		t.Fatal("complete pending cached conversation not counted")
+	}
+	_, e = store.DB.Exec(ctx, `INSERT INTO app.meli_customer_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,topic,resource_id,related_id,status,direction,created_at,checked_at) VALUES($1,$2,'617600000001','617600000002','MLM','marketplace_messages','syntheticmessage002','201','available','outgoing',now()-interval '23 hours',now())`, id, owner)
+	must(e)
+	if countFacts("message") != 0 {
+		t.Fatal("replied conversation counted")
+	}
+	_, e = store.DB.Exec(ctx, `INSERT INTO app.meli_claim_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,claim_id,resource_type,related_id,status,stage,claim_type,reason_code,due_at,last_updated,checked_at,seller_mandatory,claim_evidence,claim_evidence_checked_at)
+ SELECT $1,$2,'617600000001','617600000002','MLM',x.id,'order','101',x.status,'claim','mediations','',CASE WHEN x.known THEN now()+interval '2 hours' END,now()-interval '1 hour',now(),x.known,CASE WHEN x.known THEN 'verified' ELSE 'unknown' END,CASE WHEN x.known THEN now() END
+ FROM (VALUES ('301','opened',true),('302','closed',true),('303','opened',false)) x(id,status,known)`, id, owner)
+	must(e)
+	if countFacts("claim") != 1 {
+		t.Fatal("claim deadline/closed/unknown evidence mismatch")
+	}
+	_, e = store.DB.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,shipment_id,shipment_snapshot)
+ SELECT $1,'MLM','remote','617600000002',x.id,'paid','USD',1,now()-interval '25 hours',now(),x.ship,jsonb_build_object('shipment_id',x.ship,'status',x.status) FROM (VALUES ('401','501','ready_to_ship'),('402','502','delivered'),('403','503','ready_to_ship'),('404','504','ready_to_ship')) x(id,ship,status)`, id)
+	must(e)
+	_, e = store.DB.Exec(ctx, `INSERT INTO app.meli_order_dispatch_sla(store_id,site_id,logistic_type,seller_id,order_id,shipment_id,sla_status,expected_date,checked_at)
+ SELECT store_id,site_id,logistic_type,seller_id,order_id,CASE WHEN order_id='404' THEN '505' ELSE shipment_id END,'on_time',now()+interval '1 hour',CASE WHEN order_id='403' THEN now()-interval '49 hours' ELSE now() END FROM app.meli_orders WHERE store_id=$1`, id)
+	must(e)
+	if countFacts("dispatch") != 1 {
+		t.Fatal("dispatch current/delivered/stale/mismatched shipment evidence mismatch")
+	}
 	empty := ""
 	must(service.saveReminder(ctx, owner, reminderInput{v, &empty}))
 	view, e := service.reminderView(ctx, owner)
@@ -167,5 +286,30 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	must(e)
 	if bytes.Contains(raw, []byte(secret)) {
 		t.Fatal("view leaked key")
+	}
+}
+
+type reminderRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f reminderRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+func TestOperatingReminderServerChanContract(t *testing.T) {
+	for _, c := range []struct {
+		body, want string
+		status     int
+	}{{`{"code":0}`, "accepted", 200}, {`{"code":1}`, "rejected", 200}, {`{"code":"0"}`, "unknown", 200}, {`{}`, "unknown", 200}, {`{}`, "unknown", 302}} {
+		calls := 0
+		state := sendServerChanTransport(context.Background(), "SCTsynthetic0000000000000000", "经营提醒", reminderRoundTripper(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if r.Method != "POST" || r.URL.Scheme != "https" || r.URL.Host != "sctapi.ftqq.com" || r.URL.Path != "/SCTsynthetic0000000000000000.send" {
+				t.Fatal("unexpected endpoint")
+			}
+			if err := r.ParseForm(); err != nil || r.Form.Get("channel") != "9" || r.Form.Get("title") != "经营提醒" {
+				t.Fatal("form encoding mismatch")
+			}
+			return &http.Response{StatusCode: c.status, Header: http.Header{"Location": {"https://example.invalid/"}}, Body: io.NopCloser(strings.NewReader(c.body))}, nil
+		}))
+		if state != c.want || calls != 1 {
+			t.Fatalf("wire result=%s calls=%d want=%s", state, calls, c.want)
+		}
 	}
 }
