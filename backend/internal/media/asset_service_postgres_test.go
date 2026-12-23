@@ -51,6 +51,16 @@ func TestAssetServicePostgresVerifiedLifecycle(t *testing.T) {
 	if err != nil || first != second {
 		t.Fatalf("metadata dedup failed: %v", err)
 	}
+	original, _, err := InspectOriginal(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := service.FindVerifiedOriginal(ctx, owner, original.SHA256); err != nil || got != first {
+		t.Fatal("PG verified digest lookup", got, err)
+	}
+	if _, err := service.FindVerifiedOriginal(ctx, other, original.SHA256); !errors.Is(err, ErrAssetNotFound) {
+		t.Fatal("PG cross-owner digest lookup", err)
+	}
 	third, err := service.SaveOriginal(ctx, other, bytes.NewReader(data))
 	if err != nil || third == first {
 		t.Fatalf("owner isolation failed: %v", err)
