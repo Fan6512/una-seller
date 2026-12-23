@@ -1,0 +1,456 @@
+package httpapi
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/jackc/pgx/v5"
+)
+
+type reminderRule struct {
+	Enabled bool `json:"enabled"`
+	Hours   int  `json:"hours"`
+}
+type reminderSettings struct {
+	Enabled            bool         `json:"enabled"`
+	Stores             []string     `json:"stores"`
+	DailyMinute        int          `json:"daily_minute"`
+	Urgent             bool         `json:"urgent"`
+	Question           reminderRule `json:"question"`
+	Message            reminderRule `json:"message"`
+	Claim              reminderRule `json:"claim"`
+	ClaimDeadlineHours int          `json:"claim_deadline_hours"`
+	Procurement        reminderRule `json:"procurement"`
+	Dispatch           reminderRule `json:"dispatch"`
+}
+type reminderView struct {
+	reminderSettings
+	Available     bool   `json:"available"`
+	KeyConfigured bool   `json:"key_configured"`
+	NeedsRebind   bool   `json:"needs_rebind"`
+	LastState     string `json:"last_state"`
+}
+type reminderInput struct {
+	reminderSettings
+	SendKey *string `json:"send_key"` // omitted preserves; explicit empty removes
+}
+
+var reminderUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var reminderSendKey = regexp.MustCompile(`^SCT[A-Za-z0-9]{12,128}$`)
+var reminderZone = time.FixedZone("Beijing", 8*3600)
+var errReminderUnavailable = errors.New("reminder unavailable")
+var errReminderQuota = errors.New("reminder daily quota")
+var errReminderInvalid = errors.New("invalid reminder settings")
+
+func defaultReminderSettings() reminderSettings {
+	return reminderSettings{Stores: []string{}, DailyMinute: 540, Question: reminderRule{Hours: 24}, Message: reminderRule{Hours: 24}, Claim: reminderRule{Hours: 24}, ClaimDeadlineHours: 6, Procurement: reminderRule{Hours: 24}, Dispatch: reminderRule{Hours: 6}}
+}
+func (v reminderSettings) valid() bool {
+	if len(v.Stores) > 100 || v.DailyMinute < 0 || v.DailyMinute > 1439 || v.ClaimDeadlineHours < 1 || v.ClaimDeadlineHours > 168 {
+		return false
+	}
+	seen := map[string]bool{}
+	for _, id := range v.Stores {
+		if !reminderUUID.MatchString(id) || seen[id] {
+			return false
+		}
+		seen[id] = true
+	}
+	for _, r := range []reminderRule{v.Question, v.Message, v.Claim, v.Procurement, v.Dispatch} {
+		if r.Hours < 1 || r.Hours > 168 {
+			return false
+		}
+	}
+	return true
+}
+func (s *AccountServices) ConfigureOperatingReminders(ctx context.Context) error {
+	// Isolated optional module preflight: permissions, schema and RLS must be usable.
+	var ready bool
+	err := s.db.QueryRow(ctx, `SELECT
+ (SELECT count(*)=3 FROM pg_class WHERE oid IN ('app.operating_reminder_settings'::regclass,'app.operating_reminder_sends'::regclass,'app.operating_reminder_items'::regclass) AND relrowsecurity)
+ AND NOT EXISTS(SELECT 1 FROM pg_class WHERE oid IN ('app.operating_reminder_settings'::regclass,'app.operating_reminder_sends'::regclass,'app.operating_reminder_items'::regclass) AND row_security_active(oid))
+ AND has_table_privilege(current_user,'app.operating_reminder_settings','SELECT') AND has_table_privilege(current_user,'app.operating_reminder_settings','INSERT') AND has_table_privilege(current_user,'app.operating_reminder_settings','UPDATE')
+ AND has_table_privilege(current_user,'app.operating_reminder_sends','SELECT') AND has_table_privilege(current_user,'app.operating_reminder_sends','INSERT') AND has_table_privilege(current_user,'app.operating_reminder_sends','UPDATE')
+ AND has_table_privilege(current_user,'app.operating_reminder_items','SELECT') AND has_table_privilege(current_user,'app.operating_reminder_items','INSERT')`).Scan(&ready)
+	if err != nil || !ready {
+		return errReminderUnavailable
+	}
+	s.remindersEnabled = true
+	return nil
+}
+func (s *AccountServices) reminderView(ctx context.Context, owner string) (reminderView, error) {
+	v := reminderView{reminderSettings: defaultReminderSettings(), Available: s.remindersEnabled}
+	var raw []byte
+	var keyID string
+	err := s.db.QueryRow(ctx, `SELECT settings,encrypted_send_key IS NOT NULL,key_id FROM app.operating_reminder_settings WHERE owner_user_id=$1::uuid`, owner).Scan(&raw, &v.KeyConfigured, &keyID)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return v, nil
+	}
+	if err != nil {
+		return v, err
+	}
+	if err = json.Unmarshal(raw, &v.reminderSettings); err != nil {
+		return v, err
+	}
+	v.NeedsRebind = v.KeyConfigured && keyID != s.keyID
+	err = s.db.QueryRow(ctx, `SELECT state FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid ORDER BY created_at DESC LIMIT 1`, owner).Scan(&v.LastState)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = nil
+	}
+	return v, err
+}
+func (s *AccountServices) saveReminder(ctx context.Context, owner string, v reminderInput) error {
+	if !v.reminderSettings.valid() {
+		return errReminderInvalid
+	}
+	var ciphertext []byte
+	if v.SendKey != nil && *v.SendKey != "" {
+		if !reminderSendKey.MatchString(*v.SendKey) {
+			return errReminderInvalid
+		}
+		var err error
+		ciphertext, err = s.encrypt(owner, "operating-reminder", []byte(*v.SendKey))
+		if err != nil {
+			return err
+		}
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if _, err = tx.Exec(ctx, `INSERT INTO app.users(id) VALUES($1::uuid) ON CONFLICT DO NOTHING`, owner); err != nil {
+		return err
+	}
+	var n int
+	if err = tx.QueryRow(ctx, `SELECT count(*) FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id::text=ANY($2::text[]) AND status='connected' AND marketplaces_status='verified'`, owner, v.Stores).Scan(&n); err != nil {
+		return err
+	}
+	if n != len(v.Stores) {
+		return errReminderInvalid
+	}
+	raw, err := json.Marshal(v.reminderSettings)
+	if err != nil {
+		return err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO app.operating_reminder_settings(owner_user_id,settings,encrypted_send_key,key_id)
+ VALUES($1::uuid,$2::jsonb,$3,$4) ON CONFLICT(owner_user_id) DO UPDATE SET settings=EXCLUDED.settings,
+ encrypted_send_key=CASE WHEN $5 THEN EXCLUDED.encrypted_send_key ELSE app.operating_reminder_settings.encrypted_send_key END,
+ key_id=CASE WHEN $5 THEN EXCLUDED.key_id ELSE app.operating_reminder_settings.key_id END, updated_at=now()`,
+		owner, raw, ciphertext, s.keyID, v.SendKey != nil)
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
+type reminderSender func(context.Context, string, string) string
+type reminderDispatch struct{ id, key, title string }
+
+// A reserved send is initially unknown and counts toward the daily allowance
+// even if the caller crashes or the provider outcome is not known.
+func (s *AccountServices) reserveReminder(ctx context.Context, owner string, test bool) (out reminderDispatch, err error) {
+	if !s.remindersEnabled {
+		return out, errReminderUnavailable
+	}
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback(ctx)
+	var raw, sealed []byte
+	var keyID string
+	var now time.Time
+	err = tx.QueryRow(ctx, `SELECT settings,encrypted_send_key,key_id,now() FROM app.operating_reminder_settings WHERE owner_user_id=$1::uuid FOR UPDATE`, owner).Scan(&raw, &sealed, &keyID, &now)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return out, errReminderUnavailable
+	}
+	if err != nil {
+		return out, err
+	}
+	var v reminderSettings
+	if json.Unmarshal(raw, &v) != nil || !v.valid() || len(sealed) == 0 || keyID != s.keyID {
+		return out, errReminderUnavailable
+	}
+	if !test && !v.Enabled {
+		return out, nil
+	}
+	key, err := s.decrypt(owner, "operating-reminder", sealed)
+	if err != nil || !reminderSendKey.Match(key) {
+		return out, errReminderUnavailable
+	}
+	local := now.In(reminderZone)
+	day := local.Format("2006-01-02")
+	var count int
+	var daily bool
+	if err = tx.QueryRow(ctx, `SELECT count(*),COALESCE(bool_or(kind='daily'),false) FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND day=$2::date`, owner, day).Scan(&count, &daily); err != nil {
+		return out, err
+	}
+	if test {
+		var blocked bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND day=$2::date AND kind='test' AND (state='unknown' OR created_at>now()-interval '10 seconds'))`, owner, day).Scan(&blocked); err != nil {
+			return out, err
+		}
+		if blocked {
+			return out, errReminderQuota
+		}
+	}
+	if count >= 5 {
+		return out, errReminderQuota
+	}
+	kind := "test"
+	title := "UNA Seller 经营提醒测试"
+	if !test {
+		if !daily && local.Hour()*60+local.Minute() >= v.DailyMinute {
+			kind = "daily"
+		} else if v.Urgent {
+			kind = "urgent"
+		} else {
+			return out, nil
+		}
+		// Lock current store identity/operation settings until reservation commits.
+		storeRows, e := tx.Query(ctx, `SELECT id::text FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id::text=ANY($2::text[]) AND status='connected' AND marketplaces_status='verified' AND operations_enabled ORDER BY id FOR SHARE`, owner, v.Stores)
+		if e != nil {
+			return out, e
+		}
+		ids := []string{}
+		for storeRows.Next() {
+			var id string
+			if e = storeRows.Scan(&id); e != nil {
+				storeRows.Close()
+				return out, e
+			}
+			ids = append(ids, id)
+		}
+		e = storeRows.Err()
+		storeRows.Close()
+		if e != nil {
+			return out, e
+		}
+		if len(ids) == 0 {
+			return out, nil
+		}
+		rows, e := tx.Query(ctx, meli.OperatingReminderFactsSQL, owner, ids, v.Question.Hours, v.Message.Hours, v.Claim.Hours, v.ClaimDeadlineHours, v.Dispatch.Hours)
+		if e != nil {
+			return out, e
+		}
+		type item struct{ hash, store, kind string }
+		items := []item{}
+		for rows.Next() {
+			var store, site, seller, logistic, category, resource string
+			var started time.Time
+			var due *time.Time
+			if e = rows.Scan(&store, &site, &seller, &logistic, &category, &resource, &started, &due); e != nil {
+				rows.Close()
+				return out, e
+			}
+			enabled := map[string]bool{"question": v.Question.Enabled, "message": v.Message.Enabled, "claim": v.Claim.Enabled, "dispatch": v.Dispatch.Enabled}[category]
+			deadlineHours := v.ClaimDeadlineHours
+			if category == "dispatch" {
+				deadlineHours = v.Dispatch.Hours
+			}
+			if !enabled || (kind == "urgent" && (due == nil || due.After(now.Add(time.Duration(deadlineHours)*time.Hour)))) {
+				continue
+			}
+			hash := sha256.Sum256([]byte(strings.Join([]string{store, site, seller, logistic, category, resource}, "|")))
+			items = append(items, item{hex.EncodeToString(hash[:]), store, category})
+		}
+		e = rows.Err()
+		rows.Close()
+		if e != nil {
+			return out, e
+		}
+		counts := map[string]int{}
+		stores := map[string]bool{}
+		for _, i := range items {
+			tag, e := tx.Exec(ctx, `INSERT INTO app.operating_reminder_items(owner_user_id,day,item_hash) VALUES($1::uuid,$2::date,$3) ON CONFLICT DO NOTHING`, owner, day, i.hash)
+			if e != nil {
+				return out, e
+			}
+			if tag.RowsAffected() == 1 {
+				counts[i.kind]++
+				stores[i.store] = true
+			}
+		}
+		total := counts["question"] + counts["message"] + counts["claim"] + counts["dispatch"]
+		if total == 0 {
+			return out, nil
+		}
+		title = fmt.Sprintf("经营待核对%d项/%d店 问%d 消%d 索%d 发%d", total, len(stores), counts["question"], counts["message"], counts["claim"], counts["dispatch"])
+		if kind == "urgent" {
+			title = "紧急 " + title
+		}
+		// The free WeChat service-account card only guarantees a 32-character title.
+		if len([]rune(title)) > 32 {
+			title = fmt.Sprintf("经营待核对%d项/%d店", total, len(stores))
+			if kind == "urgent" {
+				title = "紧急 " + title
+			}
+		}
+	}
+	if err = tx.QueryRow(ctx, `INSERT INTO app.operating_reminder_sends(owner_user_id,day,kind) VALUES($1::uuid,$2::date,$3) RETURNING id::text`, owner, day, kind).Scan(&out.id); err != nil {
+		return reminderDispatch{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return reminderDispatch{}, err
+	}
+	out.key = string(key)
+	out.title = title
+	return out, nil
+}
+func sendServerChan(ctx context.Context, key, title string) string {
+	if !reminderSendKey.MatchString(key) {
+		return "rejected"
+	}
+	body := url.Values{"title": {title}, "channel": {"9"}}.Encode()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://sctapi.ftqq.com/"+key+".send", strings.NewReader(body))
+	if err != nil {
+		return "rejected"
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	client := &http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "unknown"
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return "unknown"
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, 65537))
+	if err != nil || len(b) > 65536 {
+		return "unknown"
+	}
+	var payload struct {
+		Code *int `json:"code"`
+	}
+	if json.Unmarshal(b, &payload) != nil || payload.Code == nil {
+		return "unknown"
+	}
+	if *payload.Code == 0 {
+		return "accepted"
+	}
+	return "unknown"
+}
+func (s *AccountServices) dispatchReminder(ctx context.Context, owner string, test bool, sender reminderSender) (string, error) {
+	d, err := s.reserveReminder(ctx, owner, test)
+	if err != nil || d.id == "" {
+		return "", err
+	}
+	state := sender(ctx, d.key, d.title)
+	if state != "accepted" && state != "rejected" {
+		state = "unknown"
+	}
+	// If persistence fails the initial unknown is kept; never re-dispatch.
+	if _, err = s.db.Exec(ctx, `UPDATE app.operating_reminder_sends SET state=$3 WHERE owner_user_id=$1::uuid AND id=$2::uuid AND state='unknown'`, owner, d.id, state); err != nil {
+		return "unknown", err
+	}
+	return state, nil
+}
+func (s *AccountServices) RunOperatingReminders(ctx context.Context) {
+	if !s.remindersEnabled {
+		return
+	}
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+		scanCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		rows, err := s.db.Query(scanCtx, `SELECT owner_user_id::text FROM app.operating_reminder_settings WHERE settings->>'enabled'='true' AND encrypted_send_key IS NOT NULL ORDER BY owner_user_id LIMIT 1000`)
+		var owners []string
+		if err == nil {
+			for rows.Next() {
+				var owner string
+				if rows.Scan(&owner) != nil {
+					break
+				}
+				owners = append(owners, owner)
+			}
+			rows.Close()
+		}
+		cancel()
+		for _, owner := range owners {
+			if ctx.Err() != nil {
+				return
+			}
+			call, cancel := context.WithTimeout(ctx, 12*time.Second)
+			_, _ = s.dispatchReminder(call, owner, false, sendServerChan)
+			cancel()
+		}
+	}
+}
+func (a collectionAPI) operatingReminders(s *AccountServices, test bool) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		if s == nil {
+			writeError(w, 503, "经营提醒密钥功能未启用")
+			return
+		}
+		if test {
+			if r.Method != http.MethodPost {
+				writeError(w, 405, "method not allowed")
+				return
+			}
+			state, err := s.dispatchReminder(r.Context(), owner, true, sendServerChan)
+			if errors.Is(err, errReminderQuota) {
+				writeError(w, 429, "今日提醒额度已用完")
+				return
+			}
+			if errors.Is(err, errReminderUnavailable) {
+				writeError(w, 503, "经营提醒未启用或密钥需重新绑定")
+				return
+			}
+			if err != nil {
+				writeError(w, 503, "推送结果待核实，勿重复发送")
+				return
+			}
+			writeJSON(w, 200, map[string]string{"state": state})
+			return
+		}
+		if r.Method == http.MethodPut {
+			var v reminderInput
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 16384))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&v) != nil || dec.Decode(new(any)) != io.EOF {
+				writeError(w, 400, "经营提醒设置无效")
+				return
+			}
+			if err := s.saveReminder(r.Context(), owner, v); err != nil {
+				if errors.Is(err, errReminderInvalid) {
+					writeError(w, 422, "店铺、时间或 SendKey 无效")
+					return
+				}
+				writeError(w, 503, "设置结果待核实，请重新读取")
+				return
+			}
+		} else if r.Method != http.MethodGet {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		v, err := s.reminderView(r.Context(), owner)
+		if err != nil {
+			writeError(w, 503, "经营提醒设置暂不可用")
+			return
+		}
+		writeJSON(w, 200, v)
+	}
+}

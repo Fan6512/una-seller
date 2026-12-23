@@ -6,6 +6,7 @@ import {
 } from "./accountServices";
 import { Button } from "./ui";
 import "./accountSettings.css";
+import OperatingReminderSettings from "./OperatingReminderSettings";
 
 type TranslationProvider = "azure" | "baidu" | "volcengine";
 const aiDefaultURL = "https://api.openai.com/v1";
@@ -224,5 +225,6 @@ export default function AccountSettingsPage({ email }: { email: string }) {
         </div>
       </form>
     </article>
+    <OperatingReminderSettings />
   </section>;
 }

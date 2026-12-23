@@ -1119,6 +1119,9 @@ jobs:
       - name: Verify publication target records and safe hold in Chrome
         run: node --test tests/publicationRecordsUi.test.mjs
 
+      - name: Verify operating reminder preferences and test dispatch in Chrome
+        run: node --test tests/operatingReminderUi.test.mjs
+
       - name: TypeScript check and Vite build
         run: npm run build
 
