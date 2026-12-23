@@ -36,6 +36,7 @@ type AssetService struct {
 	db      AssetDB
 	profile string
 	objects privateAssetObjects
+	intake  chan struct{}
 }
 
 func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, error) {
@@ -46,14 +47,18 @@ func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, err
 }
 
 func newAssetService(db AssetDB, profile string, objects privateAssetObjects) *AssetService {
-	return &AssetService{db: db, profile: profile, objects: objects}
+	return &AssetService{db: db, profile: profile, objects: objects, intake: make(chan struct{}, 2)}
 }
 
 // SaveOriginal is an internal entry point for the future asset worker, not a
 // public upload endpoint. The owner must come from a trusted server context.
 // Failed or ambiguous object writes never create an asset row.
 func (s *AssetService) SaveOriginal(ctx context.Context, owner string, source io.Reader) (string, error) {
-	verified, err := StoreVerifiedOriginal(ctx, s.objects, owner, source)
+	return s.saveOriginal(ctx, owner, source, "")
+}
+
+func (s *AssetService) saveOriginal(ctx context.Context, owner string, source io.Reader, expected string) (string, error) {
+	verified, err := storeVerifiedOriginal(ctx, s.objects, owner, source, expected)
 	if err != nil {
 		return "", err
 	}

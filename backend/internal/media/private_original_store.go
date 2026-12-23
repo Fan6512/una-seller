@@ -40,6 +40,10 @@ type VerifiedOriginal struct {
 // content-addressed object, and verifies exact bytes even on deduplication.
 // It never overwrites or deletes an object after an uncertain write/read result.
 func StoreVerifiedOriginal(ctx context.Context, objects PrivateOriginalObjects, owner string, source io.Reader) (VerifiedOriginal, error) {
+	return storeVerifiedOriginal(ctx, objects, owner, source, "")
+}
+
+func storeVerifiedOriginal(ctx context.Context, objects PrivateOriginalObjects, owner string, source io.Reader, expected string) (VerifiedOriginal, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifiedOriginal{}, err
 	}
@@ -49,6 +53,9 @@ func StoreVerifiedOriginal(ctx context.Context, objects PrivateOriginalObjects, 
 	original, data, err := InspectOriginal(source)
 	if err != nil {
 		return VerifiedOriginal{}, err
+	}
+	if expected != "" && expected != original.SHA256 {
+		return VerifiedOriginal{}, ErrInvalidOriginal
 	}
 	key, err := OriginalObjectKey(owner, original.SHA256)
 	if err != nil {
