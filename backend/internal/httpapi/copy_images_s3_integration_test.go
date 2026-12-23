@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"image"
@@ -130,11 +131,23 @@ func TestDisposableCopyImageHTTPUpload(t *testing.T) {
 	}
 	path := "/api/v1/products/" + product + "/copy-images"
 	request(http.MethodPost, path+"/upload", "image/png", []byte("not an image"), http.StatusBadRequest)
+	digest := sha256.Sum256(original.Bytes())
+	hash := hex.EncodeToString(digest[:])
+	lookup := []byte(`{"sha256":"` + hash + `"}`)
+	request(http.MethodPost, path+"/upload", "application/json", lookup, http.StatusNotFound)
+	request(http.MethodPost, path+"/upload?sha256="+strings.Repeat("f", 64), "image/png", original.Bytes(), http.StatusBadRequest)
+
 	var uploaded struct {
 		AssetID string `json:"asset_id"`
 	}
-	if err := json.Unmarshal(request(http.MethodPost, path+"/upload", "image/png", original.Bytes(), http.StatusCreated), &uploaded); err != nil || !collections.ValidUserID(uploaded.AssetID) {
+	if err := json.Unmarshal(request(http.MethodPost, path+"/upload?sha256="+hash, "image/png", original.Bytes(), http.StatusCreated), &uploaded); err != nil || !collections.ValidUserID(uploaded.AssetID) {
 		t.Fatal("missing verified asset id")
+	}
+	var found struct {
+		AssetID string `json:"asset_id"`
+	}
+	if err := json.Unmarshal(request(http.MethodPost, path+"/upload", "application/json", lookup, http.StatusOK), &found); err != nil || found.AssetID != uploaded.AssetID {
+		t.Fatal("digest lookup did not return confirmed same-owner asset")
 	}
 	var count, refs int
 	if err := db.QueryRow(ctx, `SELECT

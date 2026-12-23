@@ -25,7 +25,9 @@ type marketplaceStatusNotice struct {
 
 	price, actions string
 
-	subStatus *string
+	subStatus   *string
+	subStatuses []string
+	logistic    string
 
 	dueAt               *time.Time
 	claim               claimResponsibility
@@ -171,6 +173,7 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 			SiteID    string      `json:"site_id"`
 			Status    string      `json:"status"`
 			SubStatus []string    `json:"sub_status"`
+			Logistic  string      `json:"user_logistic_type"`
 			Price     json.Number `json:"price"`
 			Quantity  *int        `json:"available_quantity"`
 			Updated   time.Time   `json:"last_updated"`
@@ -201,7 +204,13 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 				return n, ErrOrderInvalidResponse
 			}
 			n.subStatus = &subStatus
+			n.subStatuses = p.SubStatus
 		}
+		// Reject impossible platform times before the shared projection can advance.
+		if p.Updated.After(time.Now().UTC()) {
+			return n, ErrOrderInvalidResponse
+		}
+		n.logistic = p.Logistic
 		n.sourceSeller, n.site, n.status, n.updated, n.quantity = p.SellerID.String(), p.SiteID, p.Status, p.Updated, p.Quantity
 	default:
 		return n, notifications.ErrScope
@@ -273,7 +282,13 @@ func (s *Service) prepareMarketplaceStatusNotification(ctx context.Context, job 
 			if err := recheckNotificationSiteSeller(ctx, tx, job, n.sourceSeller, n.seller, n.site); err != nil {
 				return err
 			}
-			return writeMarketplaceStatusNotice(ctx, tx, job, n)
+			if err := writeMarketplaceStatusNotice(ctx, tx, job, n); err != nil {
+				return err
+			}
+			if job.Topic == "marketplace_items" {
+				return writeListingNoticePatch(ctx, tx, job, n, auth)
+			}
+			return nil
 		},
 	}, nil
 }

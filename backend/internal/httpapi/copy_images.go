@@ -45,7 +45,7 @@ func (a collectionAPI) copyImageRoute(gate copyImageGate, assets *media.AssetSer
 				return
 			}
 			kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
-			if kind != "image/jpeg" && kind != "image/png" {
+			if kind != "image/jpeg" && kind != "image/png" && kind != "application/json" {
 				writeError(w, http.StatusUnsupportedMediaType, "expected JPEG or PNG bytes")
 				return
 			}
@@ -55,7 +55,32 @@ func (a collectionAPI) copyImageRoute(gate copyImageGate, assets *media.AssetSer
 			}
 			ctx, cancel := context.WithTimeout(r.Context(), 75*time.Second)
 			defer cancel()
-			asset, err := assets.SaveOriginal(ctx, owner, http.MaxBytesReader(w, r.Body, media.MaxOriginalBytes+1))
+			var asset string
+			var err error
+			status := http.StatusCreated
+			if kind == "application/json" {
+				var in struct {
+					SHA256 string `json:"sha256"`
+				}
+				dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+				dec.DisallowUnknownFields()
+				if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+					writeError(w, http.StatusBadRequest, "invalid digest lookup")
+					return
+				}
+				asset, err = assets.FindVerifiedOriginal(ctx, owner, in.SHA256)
+				if errors.Is(err, media.ErrAssetNotFound) {
+					writeError(w, http.StatusNotFound, "media asset not found")
+					return
+				}
+				status = http.StatusOK
+			} else {
+				asset, err = assets.UploadOriginal(ctx, owner, r.URL.Query().Get("sha256"), http.MaxBytesReader(w, r.Body, media.MaxOriginalBytes+1))
+			}
+			if errors.Is(err, media.ErrIntakeBusy) {
+				writeError(w, http.StatusTooManyRequests, "image intake busy")
+				return
+			}
 			if errors.Is(err, media.ErrInvalidOriginal) {
 				writeError(w, http.StatusBadRequest, "invalid original image")
 				return
@@ -66,7 +91,7 @@ func (a collectionAPI) copyImageRoute(gate copyImageGate, assets *media.AssetSer
 			}
 			// Upload does not attach or change the product; explicit CAS edit
 			// is required. Orphaned verified originals are retained.
-			writeJSON(w, http.StatusCreated, map[string]string{"asset_id": asset})
+			writeJSON(w, status, map[string]string{"asset_id": asset})
 			return
 		}
 		var out collections.CopyImageState
