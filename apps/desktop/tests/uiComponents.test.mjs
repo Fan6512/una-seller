@@ -1601,6 +1601,7 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
     marketplaces: [{ site_id: "MLM", logistic_type: "remote", user_id: 456 }],
     operation_mode: "self_shipping", listing_mode: "up", operation_mode_status: "verified", fti_subtype: "unknown",
     publication_mode: "standard_up", publication_mode_checked_at: "2026-12-19T06:00:00Z",
+    operations_enabled: true, messages_enabled: true, read_only_protection: false, publication_enabled: true,
   };
   const fixtures = [
     base,
@@ -1615,13 +1616,18 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
     if (name === "./StoreSitePreferences") return { useStoreSitePreferences: () => ({ hidden: {}, ready: true, busy: false }) };
     if (name === "./storeSiteVisibility") return { isStoreSiteVisible: () => true };
     if (name === "./DevelopmentDiagnostics") return { recordCacheHit() {} };
-    if (name === "./stores") return { cachedStores: () => fixtures };
+    if (name === "./stores") return {
+      cachedStores: () => fixtures,
+      storeOperationFields: { operations: "operations_enabled", messages: "messages_enabled", read_only: "read_only_protection", publication: "publication_enabled" },
+      completeStoreOperationSettings: row => !!row && ["operations_enabled", "messages_enabled", "read_only_protection", "publication_enabled"].every(key => typeof row[key] === "boolean"),
+    };
     if (name === "./storeDisplayName") return loadTS("src/storeDisplayName.ts");
     if (name === "./storeModes") return loadTS("src/storeModes.ts");
     if (name === "./marketplaceLabels") return { sourceSiteLabel: value => value };
     return require(name);
   });
   const html = markup(page.default, {});
+  assert.equal((html.match(/class="store-operation-toggle"/g) ?? []).length, fixtures.length * 4);
   assert.match(html, /aria-hidden="true">自发货<\/span>/);
   assert.match(html, /aria-hidden="true">UP<\/span>/);
   assert.match(html, /经营模式：自发货产品分组/);

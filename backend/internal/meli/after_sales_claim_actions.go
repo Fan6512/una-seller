@@ -184,7 +184,7 @@ func (s *Service) claimActionGET(ctx context.Context, token, path string, target
 }
 
 func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, target AfterSalesTarget) (claimActionSnapshot, error) {
-	ctx = withStoreOperationScope(ctx, owner, target.Store, false)
+	ctx = withStoreActionScope(ctx, owner, target.Store, storePlatformSideEffect, false)
 	if !target.valid(owner, "marketplace_claims") {
 		return claimActionSnapshot{}, ErrInvalidAfterSalesFilter
 	}
@@ -196,6 +196,11 @@ func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, tar
 		return claimActionSnapshot{}, ErrSiteNotAuthorized
 	}
 	if err != nil {
+		return claimActionSnapshot{}, err
+	}
+	// Preserve the exact local claim scope contract before consulting the
+	// store's execution policy. A foreign owner must not learn store state.
+	if err := s.requireStoreAction(ctx, owner, target.Store, storePlatformSideEffect, false); err != nil {
 		return claimActionSnapshot{}, err
 	}
 	auth, err := s.RequireStoreConnection(ctx, owner, target.Store)
@@ -354,9 +359,6 @@ func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target A
 	}
 	if operation != nil && claimActionBlocking(operation.State) {
 		return ClaimActionOptions{ClaimStatus: operation.ClaimStatus, Stage: operation.ClaimStage, Operation: operation, AllowedActions: []string{}}, nil
-	}
-	if err := s.requireStoreAction(ctx, owner, target.Store, storePlatformSideEffect, false); err != nil {
-		return ClaimActionOptions{}, err
 	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, target)
 	if err != nil {
@@ -685,9 +687,6 @@ func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request 
 	}
 	if active != nil && claimActionBlocking(active.State) {
 		return ClaimActionOperation{}, ErrClaimActionUnknown
-	}
-	if err := s.requireStoreAction(ctx, owner, request.Store, storePlatformSideEffect, false); err != nil {
-		return ClaimActionOperation{}, err
 	}
 	snapshot, err := s.readClaimActionSnapshot(ctx, owner, request.AfterSalesTarget)
 	if err != nil {
