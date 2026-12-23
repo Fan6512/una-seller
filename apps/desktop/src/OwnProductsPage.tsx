@@ -268,8 +268,21 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
           <div className="own-product-preview">
             <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />
             <div><strong>{product.source_title}</strong><small>来源：{product.source_platform} · {product.source_site}</small>
-              <small>来源参考价：{formatMoney(product.price,product.currency)}</small>
-              <a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a></div>
+              <small>来源参考价：{formatMoney(product.published_listing_source?.source_price??product.price,product.published_listing_source?.source_currency??product.currency)}</small>
+              {product.source_url&&<a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a>}
+              {product.published_listing_source&&<details><summary>已刊登来源与待完善资料</summary>
+                <small>刊登 {product.published_listing_source.listing_id} · {product.published_listing_source.site_id} · {product.published_listing_source.logistic_type}</small>
+                <small>店铺 {product.published_listing_source.store_id} · 卖家 {product.published_listing_source.seller_id}</small>
+                <small>同步时间：{product.published_listing_source.synced_at??"未记录"} · {product.published_listing_source.partial?"部分或历史快照":"同步快照"}</small>
+                <small>来源类目：{product.published_listing_source.source_category??"未获取"} · 来源库存：{product.published_listing_source.source_stock??"未获取"}（均非目标刊登资料）</small>
+                <small>待核实：{product.published_listing_source.missing.map(code=>({
+                   title:"标题",title_language:"标题语言",description:"描述",description_language:"描述语言",
+                   category:"CBT 类目",attributes:"属性",pictures:"来源图片",independent_images:"独立刊登图片",variants:"规格",package:"包装尺寸或重量"
+                 } as Record<string,string>)[code]??code).join("、")||"无快照缺项"}。缺失资料可先保存，刊登时校验。</small>
+                <small>来源图片：{product.published_listing_source.source_images.length} 张（仅供参考，不是可刊登图片）</small>
+                <div>{product.published_listing_source.source_images.map((url,i)=><small key={url}>图片 {i+1}：{url}</small>)}</div>
+                <small>原始描述：{product.published_listing_source.source_description||"未获取"}</small>
+              </details>}</div>
           </div>
           <div className="working-draft" onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||saving||unknown||imageBusy)}>
             <ListingFieldsEditor key={product.id} store={store} disabled={saving||unknown||imageBusy}

@@ -33,7 +33,8 @@ type OwnProduct struct {
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`
 
-	ManagedCopyImages bool `json:"managed_copy_images"`
+	ManagedCopyImages      bool                    `json:"managed_copy_images"`
+	PublishedListingSource *PublishedListingSource `json:"published_listing_source,omitempty"`
 }
 
 type OwnProductSummary struct {
@@ -80,14 +81,14 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 		return OwnProduct{}, ErrNotFound
 	}
 	var p OwnProduct
-	var bullets, images, variants, listingJSON []byte
+	var bullets, images, variants, listingJSON, publishedSource []byte
 	err := s.DB.QueryRow(ctx, `SELECT id::text,source_product_id::text,source_platform,source_site,source_url,source_title,
     title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
-    EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed')
+    EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed'), published_listing_source
     FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
 		Scan(&p.ID, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
 			&p.Title, &p.Description, &p.Notes, &p.Price, &p.Currency, &p.Category, &bullets, &images, &variants,
-			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages)
+			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &publishedSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwnProduct{}, ErrNotFound
 	}
@@ -105,6 +106,11 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	}
 	if err = json.Unmarshal(listingJSON, &p.ListingFields); err != nil {
 		return OwnProduct{}, err
+	}
+	if len(publishedSource) > 0 {
+		if err = json.Unmarshal(publishedSource, &p.PublishedListingSource); err != nil {
+			return OwnProduct{}, err
+		}
 	}
 	return p, nil
 }

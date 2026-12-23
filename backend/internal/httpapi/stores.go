@@ -488,6 +488,13 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	draftParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
+	if len(draftParts) == 4 && draftParts[0] != "" && draftParts[1] == "published-listings" && draftParts[2] != "" && draftParts[3] == "import-draft" {
+		if owner, ok := a.requireOwner(w, r); ok {
+			a.importPublishedListingDraft(w, r, owner, draftParts[0], draftParts[2])
+		}
+		return
+	}
 	descriptionParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(descriptionParts) == 4 && descriptionParts[0] != "" && descriptionParts[1] == "published-listings" &&
 		descriptionParts[2] != "" && descriptionParts[3] == "description" {
