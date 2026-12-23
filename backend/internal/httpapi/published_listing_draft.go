@@ -45,6 +45,8 @@ func (a storeAPI) importPublishedListingDraft(w http.ResponseWriter, r *http.Req
 	switch {
 	case errors.Is(err, meli.ErrStoreOperationsPaused):
 		status, code = 409, "store_operations_paused"
+	case errors.Is(err, meli.ErrListingAuthorizationChanged):
+		status, code = 403, "listing_import_unverified"
 	case errors.Is(err, meli.ErrListingIdentity):
 		status, code = 400, "listing_import_identity"
 	case errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, meli.ErrListingDescriptionMissing):

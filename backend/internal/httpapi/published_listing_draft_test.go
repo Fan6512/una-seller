@@ -77,6 +77,10 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
    ($1::uuid,'MLB','remote','MLB3','{"id":"MLB3","site_id":"MLB","seller_id":999999}'::jsonb),
    ($1::uuid,'MLB','remote','MLB5','{"id":"MLB5","site_id":"MLB","seller_id":678903}'::jsonb),
    ($1::uuid,'MLB','remote','MLB6','{"id":"MLB6","site_id":"MLB","seller_id":678903}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB7','{"id":"MLB7","site_id":"MLB","seller_id":678903}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB8','{"id":"MLB8","site_id":"MLB","seller_id":678903}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB9','{"id":"MLB9","site_id":"MLB","seller_id":678903}'::jsonb),
+   ($1::uuid,'MLB','remote','MLB10','{"id":"MLB10","site_id":"MLB","seller_id":678903}'::jsonb),
    ($1::uuid,'MLB','remote','MLB4','{"id":"MLB4","site_id":"MLB","seller_id":678903}'::jsonb)`, *id); err != nil {
 			t.Fatal(err)
 		}
@@ -114,7 +118,7 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 			case "/marketplace/items/CBT4/description":
 				body = `{"translated_plain_text":"Detalhes confirmados"}`
 			case "/marketplace/items/MLB5":
-				body = `{"id":"MLB5","site_id":"MLB","seller_id":999999,"user_logistic_type":"remote"}`
+				body = `{"id":"MLB5","site_id":"MLB","seller_id":999999}`
 			case "/marketplace/items/MLB6":
 				// The import must release its store lock before this provider
 				// boundary; after a pause it may not persist a new draft.
@@ -123,6 +127,29 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 					return nil, e
 				}
 				body = `{"id":"MLB6","site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","title":"In flight"}`
+			case "/marketplace/items/MLB7", "/marketplace/items/MLB8":
+				// Simulate revocation or changed site mapping during the first
+				// dispatched GET. The next GET must not reach this transport.
+				q := "UPDATE app.meli_store_connections SET status='disconnected' WHERE id=$1::uuid"
+				if strings.HasSuffix(req.URL.Path, "8") {
+					q = `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":999999,"site_id":"MLB","logistic_type":"remote"},{"user_id":678904,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1::uuid`
+				}
+				if _, e := db.Exec(req.Context(), q, store); e != nil {
+					t.Error(e)
+					return nil, e
+				}
+				item := strings.TrimPrefix(req.URL.Path, "/marketplace/items/")
+				body = fmt.Sprintf(`{"id":%q,"site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","cbt_item_id":"CBT7","title":"In flight"}`, item)
+			case "/marketplace/items/MLB9":
+				body = `{"id":"MLB9","site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","cbt_item_id":"CBT9"}`
+			case "/marketplace/items/CBT9":
+				body = `{"id":"CBT9","seller_id":999999}`
+			case "/marketplace/items/MLB10":
+				body = `{"id":"MLB10","site_id":"MLB","seller_id":678903,"user_logistic_type":"remote","cbt_item_id":"CBT10","siteless_user_product_id":"U10"}`
+			case "/marketplace/items/CBT10":
+				body = fmt.Sprintf(`{"id":"CBT10","site_id":"CBT","seller_id":%s,"siteless_user_product_id":"U10"}`, parent)
+			case "/user-products/U10":
+				body = `{"id":"U10","user_id":999999}`
 			case "/marketplace/items/MLM2", "/items/MLM2/description":
 				status, body = 404, `{"error":"not_found"}`
 			default:
@@ -217,6 +244,30 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 	}
 	if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET operations_enabled=true WHERE id=$1::uuid", store); err != nil {
 		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		item    string
+		restore string
+	}{
+		{"MLB7", "UPDATE app.meli_store_connections SET status='connected' WHERE id=$1::uuid"},
+		{"MLB8", `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":678903,"site_id":"MLB","logistic_type":"remote"},{"user_id":678904,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1::uuid`},
+	} {
+		before := reads.Load()
+		if status, result := call(h, "POST", path(store, tc.item), body); status != 403 || result["code"] != "listing_import_unverified" || reads.Load()-before != 1 {
+			t.Fatalf("revoked %s: %d %v dispatched=%d", tc.item, status, result, reads.Load()-before)
+		}
+		if _, err = db.Exec(ctx, tc.restore, store); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		item  string
+		reads int32
+	}{{"MLB9", 2}, {"MLB10", 3}} {
+		before := reads.Load()
+		if status, result := call(h, "POST", path(store, tc.item), body); status != 400 || result["code"] != "listing_import_identity" || reads.Load()-before != tc.reads {
+			t.Fatalf("identity contradicts %s with missing fields: %d %v dispatched=%d", tc.item, status, result, reads.Load()-before)
+		}
 	}
 	beforeUP := reads.Load()
 	if status, result := call(h, "POST", path(store, "MLB4"), body); status != 200 {

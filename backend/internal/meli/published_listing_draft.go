@@ -131,7 +131,9 @@ func (s *Service) ImportPublishedListingDraft(ctx context.Context, owner, store 
 		return PublishedListingDraftResult{}, err
 	}
 	if current.source.StoreID != first.source.StoreID || current.source.MerchantID != first.source.MerchantID || current.source.SellerID != first.source.SellerID ||
-		!bytes.Equal(current.row.marketsJSON, first.row.marketsJSON) || !bytes.Equal(current.row.accessCipher, first.row.accessCipher) {
+		!bytes.Equal(current.row.marketsJSON, first.row.marketsJSON) || !bytes.Equal(current.row.accessCipher, first.row.accessCipher) ||
+		(current.row.expires == nil) != (first.row.expires == nil) ||
+		(current.row.expires != nil && first.row.expires != nil && !current.row.expires.Equal(*first.row.expires)) {
 		return PublishedListingDraftResult{}, ErrListingAuthorizationChanged
 	}
 	if current.prior != "" {

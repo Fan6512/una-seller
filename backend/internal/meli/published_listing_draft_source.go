@@ -16,6 +16,32 @@ import (
 
 const publishedDraftMaxGET = 4
 
+// This permit belongs only to the selected-source import. Like the existing
+// store read permit, it admits a single request without holding a transaction
+// across HTTP. Recheck at dispatch, not before waiting for the request gate.
+type publishedDraftReadPermitKey struct{}
+type publishedDraftReadPermit func(context.Context) error
+
+func (s *Service) checkPublishedDraftReadPermit(ctx context.Context, owner string, snap publishedDraftSnapshot, scope ListingScope) error {
+	row, child, err := listingScopeFromReader(ctx, s.db, owner, snap.source.StoreID, scope)
+	if err != nil {
+		return ErrListingAuthorizationChanged
+	}
+	if row.operationsPaused {
+		return ErrStoreOperationsPaused
+	}
+	if child != snap.source.SellerID || row.sellerID != snap.source.MerchantID ||
+		!bytes.Equal(row.marketsJSON, snap.row.marketsJSON) || !bytes.Equal(row.accessCipher, snap.row.accessCipher) ||
+		row.expires == nil || snap.row.expires == nil || !row.expires.Equal(*snap.row.expires) || !row.expires.After(time.Now()) {
+		return ErrListingAuthorizationChanged
+	}
+	return nil
+}
+
+func publishedIdentityConflict(observed, expected string) bool {
+	return observed != "" && expected != "" && observed != expected
+}
+
 // A cache hit is enough to create an incomplete draft; do not poll or read
 // unrelated listings to manufacture complete evidence.
 func (s *Service) enrichPublishedDraft(ctx context.Context, owner string, snap publishedDraftSnapshot, scope ListingScope) (collections.OwnProduct, error) {
@@ -43,12 +69,16 @@ func (s *Service) enrichPublishedDraft(ctx context.Context, owner string, snap p
 	}
 	// Same shared GET pacing/cooldown as the existing copy reader. No retries
 	// hidden inside the budget; selected item, parent, UP, description only.
-	readCtx, cancel := context.WithTimeout(withStoreOperationScope(ctx, owner, src.StoreID, false), 13*time.Second)
+	readScope := withStoreOperationScope(ctx, owner, src.StoreID, false)
+	readScope = context.WithValue(readScope, publishedDraftReadPermitKey{}, publishedDraftReadPermit(func(ctx context.Context) error {
+		return s.checkPublishedDraftReadPermit(ctx, owner, snap, scope)
+	}))
+	readCtx, cancel := context.WithTimeout(readScope, 13*time.Second)
 	defer cancel()
 	base := s.importSourceGetterWithRetry(readCtx, auth.AccessToken, nil)
 	calls := 0
 	var selectedRaw json.RawMessage
-	var selected ImportSourceItem
+	var selected, parentObserved ImportSourceItem
 	selectedPath := "/marketplace/items/" + src.ListingID + "?include_attributes=all"
 	get := func(path string, target any) error {
 		if calls >= publishedDraftMaxGET {
@@ -62,20 +92,41 @@ func (s *Service) enrichPublishedDraft(ctx context.Context, owner string, snap p
 		if err := json.Unmarshal(raw, target); err != nil {
 			return ErrImportSourceIncomplete
 		}
-		if item, ok := target.(*ImportSourceItem); ok && (item.ID == "" || item.Site == "" || item.Seller == "") {
-			return ErrImportSourceIncomplete
-		}
-		if u, ok := target.(*ImportSourceUP); ok && (u.ID == "" || u.Seller == "" || u.Family == "") {
-			return ErrImportSourceIncomplete
-		}
-		if path == selectedPath {
-			if json.Unmarshal(raw, &selected) != nil || selected.Logistic == "" {
-				return ErrImportSourceIncomplete
+		if item, ok := target.(*ImportSourceItem); ok {
+			expectedID := strings.TrimSuffix(strings.TrimPrefix(path, "/marketplace/items/"), "?include_attributes=all")
+			expectedSite, expectedSeller, expectedLogistic := "CBT", src.MerchantID, ""
+			if path == selectedPath {
+				expectedSite, expectedSeller, expectedLogistic = src.SiteID, src.SellerID, src.LogisticType
 			}
-			if selected.ID != src.ListingID || selected.Site != src.SiteID || selected.Seller.String() != src.SellerID || selected.Logistic != src.LogisticType {
+			// Explicit contradictions take priority over missing evidence.
+			if publishedIdentityConflict(item.ID, expectedID) || publishedIdentityConflict(item.Site, expectedSite) ||
+				publishedIdentityConflict(item.Seller.String(), expectedSeller) || publishedIdentityConflict(item.Logistic, expectedLogistic) ||
+				(item.Global != "" && item.Parent != "" && item.Global != item.Parent) {
 				return ErrListingIdentity
 			}
-			selectedRaw = raw
+			if path != selectedPath && (publishedIdentityConflict(item.Siteless, selected.Siteless) ||
+				publishedIdentityConflict(item.Family.String(), selected.Family.String())) {
+				return ErrListingIdentity
+			}
+			if item.ID == "" || item.Site == "" || item.Seller == "" || (path == selectedPath && item.Logistic == "") {
+				return ErrImportSourceIncomplete
+			}
+			if path == selectedPath {
+				selected, selectedRaw = *item, raw
+			} else {
+				parentObserved = *item
+			}
+		}
+		if u, ok := target.(*ImportSourceUP); ok {
+			if publishedIdentityConflict(u.ID, strings.TrimPrefix(path, "/user-products/")) ||
+				publishedIdentityConflict(u.Seller.String(), src.MerchantID) ||
+				publishedIdentityConflict(u.Family.String(), selected.Family.String()) ||
+				publishedIdentityConflict(u.Family.String(), parentObserved.Family.String()) {
+				return ErrListingIdentity
+			}
+			if u.ID == "" || u.Seller == "" || u.Family == "" {
+				return ErrImportSourceIncomplete
+			}
 		}
 		return nil
 	}
