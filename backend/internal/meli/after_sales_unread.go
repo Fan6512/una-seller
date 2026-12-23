@@ -58,6 +58,7 @@ func unreadInventoryHints(in unreadInventory, notifiedUser string) ([]string, []
 // The only background platform request in explicit-open mode is the unread
 // inventory. Never issue a message/pack GET here (even when the index fails).
 func (s *Service) prepareUnreadHints(ctx context.Context, job notifications.Job, auth AuthorizedStore) (notifications.VerifiedResource, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, true)
 	if !notificationStoreMatches(auth, job) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}

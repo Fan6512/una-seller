@@ -11,6 +11,7 @@ import (
 // /marketplace/orders/{id} endpoint. It does not advance the bulk sync cursor,
 // overwrite procurement, nor infer a financial settlement from sale amount.
 func (s *Service) RefreshOneOrder(ctx context.Context, owner, store string, scope OrderScope, id string) (OrderRecord, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !validUUID(store) || !orderScopeValid(scope) || !orderNumber(id) {
 		return OrderRecord{}, ErrOrderNotFound
 	}

@@ -2,7 +2,9 @@ package meli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"net/http"
 	"os"
 	"testing"
 	"time"
@@ -94,5 +96,41 @@ VALUES ($1,gen_random_uuid()::text,'disconnected') RETURNING id::text`, owner).S
 	var status string
 	if err := db.QueryRow(ctx, "SELECT status FROM app.meli_store_connections WHERE id=$1::uuid", store).Scan(&status); err != nil || status != "disconnected" {
 		t.Fatalf("OAuth state modified: status=%q err=%v", status, err)
+	}
+}
+
+func TestStoreReadPermitAtActualDispatchPostgres(t *testing.T) {
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(`{"ok":true}`)) })
+	ctx := t.Context()
+	orderCtx := withStoreOperationScope(ctx, c.owner, c.store, false)
+	messageCtx := withStoreOperationScope(ctx, c.owner, c.store, true)
+	var data json.RawMessage
+	if _, err := c.service.orderGET(orderCtx, "synthetic", "/marketplace/orders/700", &data); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, true, false); err != nil {
+		t.Fatal(err)
+	}
+	// Same stale credential/context; the next message page must not dispatch.
+	if _, err := c.service.orderGET(messageCtx, "synthetic", "/marketplace/messages/unread", &data); !errors.Is(err, ErrStoreMessagesPaused) || len(c.calls()) != 1 {
+		t.Fatalf("paused message sent: %v calls=%d", err, len(c.calls()))
+	}
+	if _, err := c.service.orderGET(orderCtx, "synthetic", "/marketplace/orders/701", &data); err != nil || len(c.calls()) != 2 {
+		t.Fatalf("order blocked by message-only pause: %v", err)
+	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.orderGET(orderCtx, "synthetic", "/marketplace/orders/702", &data); !errors.Is(err, ErrStoreOperationsPaused) || len(c.calls()) != 2 {
+		t.Fatalf("paused store sent: %v calls=%d", err, len(c.calls()))
+	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.orderGET(orderCtx, "synthetic", "/marketplace/orders/702", &data); err != nil || len(c.calls()) != 3 {
+		t.Fatalf("resumed order failed: %v calls=%d", err, len(c.calls()))
+	}
+	if _, err := c.service.orderGET(withStoreOperationScope(ctx, "9f25a96b-321b-411b-bc4a-99fa9c65bf42", c.store, false), "synthetic", "/marketplace/orders/703", &data); !errors.Is(err, ErrStoreNotFound) || len(c.calls()) != 3 {
+		t.Fatalf("cross owner dispatch: %v calls=%d", err, len(c.calls()))
 	}
 }

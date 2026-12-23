@@ -129,7 +129,7 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	}
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
-	ctx = withListingWorkerRequestGate(ctx)
+	ctx = withStoreOperationScope(withListingWorkerRequestGate(ctx), claim.Owner, claim.Store, false)
 
 	phase = "authorize"
 	authorizeStarted := time.Now()
@@ -293,6 +293,11 @@ func (s *Service) releaseListingTaskLeaseForShutdown(ctx context.Context, c list
 // Admission failures are local, not provider failures. Use a short cleanup
 // context from the worker parent so an exhausted step cannot strand its lease.
 func (s *Service) finishListingWorkerRequest(parent, ctx context.Context, c listingTaskClaim, row tokenSnapshot, cause error, timing *listingGETTiming) (string, error) {
+	if errors.Is(cause, ErrStoreOperationsPaused) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+		defer cancel()
+		return "retry_wait", s.releaseListingTaskBeforeSend(cleanup, c)
+	}
 	if timing != nil && timing.failedPhase == "worker_request_gate" {
 		if err := parent.Err(); err != nil {
 			return "", err

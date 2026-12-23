@@ -147,6 +147,7 @@ func claimOfferCurrencyMatches(value, currency string) bool {
 }
 
 func (s *Service) reconcileClaimAction(ctx context.Context, owner string, target AfterSalesTarget, operation ClaimActionOperation) (string, string, *marketplaceStatusNotice, string, string, string, bool, error) {
+	ctx = withStoreOperationScope(ctx, owner, target.Store, false)
 	if operation.dispatchedAt == nil || operation.postReturnedAt == nil {
 		return "unknown", "sender_return_unproven", nil, "", "", "", false, nil
 	}

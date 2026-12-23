@@ -1611,6 +1611,7 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
     { ...base, id: "publication-missing", seller_id: "128", publication_mode: "undetermined", publication_mode_checked_at: null },
   ];
   const page = loadTS("src/StoresPage.tsx", name => {
+    if (name === "./auth") return { authLifetime: () => new AbortController().signal };
     if (name === "./StoreSitePreferences") return { useStoreSitePreferences: () => ({ hidden: {}, ready: true, busy: false }) };
     if (name === "./storeSiteVisibility") return { isStoreSiteVisible: () => true };
     if (name === "./DevelopmentDiagnostics") return { recordCacheHit() {} };

@@ -74,7 +74,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
     const unwatch = watchStoreList((items) => setStores(eligibleStores(items)));
     listStores().then(async (items) => {
       if (controller.signal.aborted) return;
-      const expired = items.filter((store) => store.status === "token_expired");
+      const expired = items.filter((store) => store.operations_enabled !== false && store.status === "token_expired");
       if (!expired.length) return;
       const outcomes = await Promise.allSettled(expired.map((store) => ensureStoreConnection(store.id, controller.signal)));
       if (controller.signal.aborted) return;
@@ -137,9 +137,10 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       <ListingInitialization key={store.id} store={store} markets={verifiedMarkets}
         beginSync={beginSync} installingUpdate={installingUpdate}
         allowDiscard={allowDiscard} hasUnsaved={hasUnsaved} />
+      {store.operations_enabled===false&&<p className="published-filter-hint">店铺已停用，历史商品仍可查看；请在店铺管理重新启用后继续操作。</p>}
       {scopeValue
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
-            beginSync={beginSync} installingUpdate={installingUpdate} allowDiscard={allowDiscard}
+            beginSync={beginSync} installingUpdate={installingUpdate || store.operations_enabled===false} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
         : <div className="published-empty"><p>{verifiedMarkets.length ? "该店铺没有显示的站点，可在店铺管理中重新打开。" : "该店铺尚无已验证的站点，请检查站点关联。"}</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
     </>}
@@ -281,7 +282,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     </div>
     <div className="published-sync-actions">
       <button className="primary-action" type="button" onClick={() => void start()}
-        disabled={!verified || installingUpdate || busy || loading || !!active || !!needsReview}>
+        disabled={store.operations_enabled===false || !verified || installingUpdate || busy || loading || !!active || !!needsReview}>
         {busy ? "提交中…" : active ? "初始化中" : needsReview ? "等待核实" :
           status?.state === "completed" || status?.state === "failed" ? "重新初始化" : "开始全店同步"}
       </button>

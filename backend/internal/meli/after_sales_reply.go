@@ -43,6 +43,7 @@ type AfterSalesReply struct {
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
+	ctx = withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")
 	if !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
 		return ErrInvalidAfterSalesFilter
 	}
@@ -221,6 +222,18 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 		if err := recheckNotificationSiteSeller(ctx, tx, job, r.Seller, r.Seller, r.Site); err != nil {
 			return err
 		}
+		if err := checkLockedStoreOperations(ctx, tx, owner, r.Store); err != nil {
+			return err
+		}
+		if r.Kind == "message" {
+			var enabled bool
+			if err := tx.QueryRow(ctx, `SELECT messages_enabled FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, r.Store, owner).Scan(&enabled); err != nil {
+				return err
+			}
+			if !enabled {
+				return ErrStoreMessagesPaused
+			}
+		}
 		var current bool
 		var lockErr error
 		if r.Kind == "claim" {
@@ -364,6 +377,7 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 		"last_manual_check_state=CASE WHEN $1 THEN 'verifying' WHEN last_manual_check_state='verifying' THEN 'unknown' ELSE last_manual_check_state END" +
 		" WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE kind IN ('question','message')" +
 		" AND (NOT $8 OR kind<>'message')" +
+		" AND NOT EXISTS(SELECT 1 FROM app.meli_store_connections c WHERE c.id=after_sales_replies.store_id AND c.owner_user_id=after_sales_replies.owner_user_id AND (NOT c.operations_enabled OR (after_sales_replies.kind='message' AND NOT c.messages_enabled)))" +
 		" AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL AND source_hash IS NOT NULL" +
 		" AND (NOT $1 AND retry_at<=now() OR $1 AND owner_user_id::text=$2 AND kind=$3 AND store_id::text=$4 AND site_id=$5 AND seller_id=$6 AND conversation_id=$7" +
 		" AND state='unknown' AND (last_manual_check_at IS NULL OR last_manual_check_at<=now()-interval '1 minute'))" +
@@ -403,6 +417,7 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 }
 
 func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, source, content []byte) bool {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, false)
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
 	if err != nil || status != http.StatusOK {

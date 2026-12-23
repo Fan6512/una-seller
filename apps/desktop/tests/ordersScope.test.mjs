@@ -47,7 +47,7 @@ const markets = [
 ];
 const stores = ["one", "two"].map((id) => ({
   id, nickname: id, status: id === "one" ? "token_expired" : "connected",
-  marketplaces_status: "verified", marketplaces: markets,
+  marketplaces_status: "verified", marketplaces: markets, operations_enabled: true, messages_enabled: true,
 }));
 const deferred = [];
 const purchaseRequests = [];
@@ -96,6 +96,7 @@ let cloudSiteReads = 0;
 let cloudHiddenSites = [];
 let cloudSiteUnavailable = false;
 const cloudSiteWrites = [];
+const operationWrites = [];
 let holdSiteWrite = false;
 let denySiteWrite = false;
 let pendingSiteFailure;
@@ -111,6 +112,14 @@ window.fetch = (path, options) => {
     if (denySiteWrite) return Promise.resolve(Response.json({}, { status: 401 }));
     if (holdSiteWrite) return new Promise((_, reject) => { pendingSiteFailure = reject; });
     return Promise.resolve(Response.json({ visible: body.visible }));
+  }
+  if (pathname === "/api/v1/account/store-operation-settings" && options?.method === "PUT") {
+    const body=JSON.parse(options.body);operationWrites.push(body);
+    const item=stores.find(s=>s.id===body.store_id);
+    if(!item)return Promise.resolve(Response.json({}, {status:404}));
+    if(body.setting==="operations")item.operations_enabled=body.enabled;
+    if(body.setting==="messages")item.messages_enabled=body.enabled;
+    return Promise.resolve(Response.json({operations_enabled:item.operations_enabled,messages_enabled:item.messages_enabled}));
   }
   if (pathname === "/api/v1/stores") return Promise.resolve(Response.json({ items: stores }));
   if (pathname.endsWith("/display-name") && options.method === "PATCH") {
@@ -1145,6 +1154,21 @@ try {
   await waitFor(() => document.querySelectorAll(".store-card").length === 2, "store rows missing");
   const [firstStoreRow, secondStoreRow] = document.querySelectorAll(".store-card");
   flushSync(() => { firstStoreRow.open = true; secondStoreRow.open = true; });
+  const toggles=()=>firstStoreRow.querySelectorAll(".store-operation-toggle");
+  await waitFor(()=>toggles().length===2&&toggles()[1].getAttribute("aria-pressed")==="true","operation settings did not read cloud fields");
+  flushSync(()=>toggles()[1].click());
+  await waitFor(()=>operationWrites.length===1&&toggles()[1].getAttribute("aria-pressed")==="false","message setting not saved");
+  assert(toggles()[0].getAttribute("aria-pressed")==="true"&&operationWrites[0].setting==="messages"&&stores[1].messages_enabled,"message switch changed other state");
+  const confirmOperation=window.confirm;window.confirm=()=>true;
+  flushSync(()=>toggles()[0].click());
+  await waitFor(()=>operationWrites.length===2&&toggles()[0].getAttribute("aria-pressed")==="false","whole store pause not saved");
+  assert(toggles()[1].getAttribute("aria-pressed")==="false"&&stores[1].operations_enabled,"store pause affected other store or message selection");
+  flushSync(()=>toggles()[0].click());
+  await waitFor(()=>operationWrites.length===3&&toggles()[0].getAttribute("aria-pressed")==="true","store resume not saved");
+  assert(toggles()[1].getAttribute("aria-pressed")==="false","resume overwrote stored message preference");
+  flushSync(()=>toggles()[1].click());
+  await waitFor(()=>operationWrites.length===4&&toggles()[1].getAttribute("aria-pressed")==="true","message resume not saved");
+  window.confirm=confirmOperation;
   const siteButton = row => row.querySelector(".store-site-chip");
   holdSiteWrite = true;
   flushSync(() => siteButton(firstStoreRow).click());

@@ -971,6 +971,10 @@ func (s *Service) controlCopyBatchRecord(ctx context.Context, owner, id string, 
 		if err := p.lockBatch(controlCtx, tx, owner, id); err != nil {
 			return err
 		}
+	} else if action == "resume" {
+		if err := s.lockCopyBatchOperationStores(controlCtx, tx, owner, id); err != nil {
+			return err
+		}
 	}
 	var state string
 	var pausedAt *time.Time
@@ -1011,6 +1015,9 @@ func (s *Service) controlCopyBatchRecord(ctx context.Context, owner, id string, 
 	}
 	if pausedAt == nil {
 		return tx.Commit(controlCtx)
+	}
+	if err := requireLockedCopyBatchOperations(controlCtx, tx, owner, id); err != nil {
+		return err
 	}
 	var active bool
 	if err := tx.QueryRow(controlCtx, `SELECT EXISTS (SELECT 1 FROM app.meli_copy_tasks

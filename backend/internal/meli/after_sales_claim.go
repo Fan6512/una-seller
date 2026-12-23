@@ -52,6 +52,7 @@ func (t AfterSalesTarget) valid(owner, topic string) bool {
 }
 
 func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesTarget) (ClaimThread, error) {
+	ctx = withStoreOperationScope(ctx, owner, t.Store, false)
 	if !t.valid(owner, "marketplace_claims") {
 		return ClaimThread{}, ErrInvalidAfterSalesFilter
 	}

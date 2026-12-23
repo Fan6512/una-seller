@@ -114,6 +114,7 @@ func (s *Service) probeAfterAuthorization(ctx context.Context, owner, storeID st
 }
 
 func (s *Service) probeAuthorizedPublicationMode(ctx context.Context, owner, storeID string, auth AuthorizedStore) (PublicationEvidence, error) {
+	ctx = withStoreOperationScope(ctx, owner, storeID, false)
 	// Lock only at persistence, never during platform calls.
 	startedAt := time.Now().UTC()
 	evidence, err := s.collectPublicationEvidence(ctx, auth)
@@ -241,6 +242,9 @@ func (s *Service) readC0JSON(ctx context.Context, path, token string, out any) e
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
+	if err := s.checkStoreReadPermit(ctx); err != nil {
+		return err
+	}
 	res, err := s.client.Do(req)
 	if err != nil {
 		return errors.New("CBT account read unavailable")

@@ -648,6 +648,9 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
 		return err
 	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
+		return err
+	}
 	var taskID, state string
 	var raw []byte
 	err = tx.QueryRow(ctx, `SELECT id::text,state,review FROM app.meli_listing_tasks
@@ -710,6 +713,9 @@ func (s *Service) retryListingTaskReview(ctx context.Context, owner, store strin
 	}
 	defer tx.Rollback(ctx)
 	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
+		return err
+	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
 		return err
 	}
 	var taskID, state string
@@ -786,6 +792,9 @@ func (s *Service) restartListingTask(ctx context.Context, owner, store string, s
 	}
 	defer tx.Rollback(ctx)
 	if err := lockListingTaskScope(ctx, tx, owner, store, row); err != nil {
+		return "", err
+	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
 		return "", err
 	}
 	var id, state, taskOwner, parent, taskSeller, reviewReason string

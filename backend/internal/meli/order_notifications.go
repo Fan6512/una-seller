@@ -145,6 +145,7 @@ func checkNotifiedOrderScope(ctx context.Context, tx notifications.LocalWriter, 
 }
 
 func (s *Service) prepareOrderNotification(ctx context.Context, job notifications.Job) (notifications.VerifiedResource, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, job.Topic == messageTopic)
 	ctx = backgroundOrderRead(ctx)
 	if job.Topic != "marketplace_orders" || !orderNumber(job.ResourceID) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
@@ -235,6 +236,7 @@ func (s *Service) readShipmentOrderLinks(ctx context.Context, token, shipmentID 
 }
 
 func (s *Service) prepareShipmentNotification(ctx context.Context, job notifications.Job) (notifications.VerifiedResource, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, job.Topic == messageTopic)
 	ctx = backgroundOrderRead(ctx)
 	if job.Topic != "marketplace_shipments" || !orderSLAShipmentID.MatchString(job.ResourceID) {
 		return notifications.VerifiedResource{}, notifications.ErrScope

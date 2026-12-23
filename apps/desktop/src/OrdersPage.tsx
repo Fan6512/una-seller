@@ -731,7 +731,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     if (slaAbort.current || running || refreshingOrder || installingUpdate || loading) return;
     const isSLA = action === "sla";
     if (isSLA && (!scope || activeQuery ||
-        (store?.status !== "connected" && store?.status !== "token_expired"))) return;
+        (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false)) return;
     if (isSLA && scope && /^fulfil+ment$/i.test(scope.logistic)) {
       setNotice("Fulfillment 订单不适用发货截止 SLA。");
       return;
@@ -807,7 +807,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const performSync = async () => {
     if (!scope || running || logisticsAction || actionBusy || installingUpdate ||
-        (store?.status !== "connected" && store?.status !== "token_expired")) return;
+        (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false) return;
     const endSync = beginSync();
     if (!endSync) return;
     const controller = new AbortController();
@@ -1016,13 +1016,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   };
 
   const canSync = Boolean(scope &&
-    (store?.status === "connected" || store?.status === "token_expired") && !installingUpdate);
+    (store?.status === "connected" || store?.status === "token_expired") && store?.operations_enabled !== false && !installingUpdate);
   const storeStatusText: Record<StoreConnection["status"], string> = {
     connected: "已连接", token_expired: "访问令牌已到期",
     reauth_required: "需要重新授权", refresh_unknown: "续签状态待确认", disconnected: "已断开",
   };
   const allSitesHidden = Boolean(store?.marketplaces.length && !marketplaces.length);
-  const disabledReason = !scope ? allSitesHidden ? "该店铺没有显示的站点" : "请先选择已验证的店铺、站点和物流类型"
+  const disabledReason = store?.operations_enabled===false ? "店铺已停用，请在店铺管理重新启用" : !scope ? allSitesHidden ? "该店铺没有显示的站点" : "请先选择已验证的店铺、站点和物流类型"
     : store?.status === "reauth_required" ? "店铺需要重新授权"
       : store?.status === "refresh_unknown" ? "令牌续签状态未知，请核实连接"
         : installingUpdate ? "正在安装应用更新" : "当前店铺暂不可同步，请检查连接状态";
@@ -1094,7 +1094,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             <div className="orders-manual-actions">
           <button type="button" className="orders-sla-update" disabled={!scope || Boolean(activeQuery) || Boolean(logisticsAction) || running || loading || installingUpdate ||
               scope?.logistic.toLowerCase() === "fulfillment" || scope?.logistic.toLowerCase() === "fulfilment" ||
-              (store?.status !== "connected" && store?.status !== "token_expired")}
+              (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false}
             title="按本页有 Shipment ID 的订单逐笔读取官方 SLA，最多 20 笔，不自动重复"
             onClick={() => void refreshPageLogistics("sla")}>
             {logisticsAction === "sla" ? "读取发货截止 " + slaProgress : "更新本页发货截止"}

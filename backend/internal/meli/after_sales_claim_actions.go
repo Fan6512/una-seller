@@ -184,6 +184,7 @@ func (s *Service) claimActionGET(ctx context.Context, token, path string, target
 }
 
 func (s *Service) readClaimActionSnapshot(ctx context.Context, owner string, target AfterSalesTarget) (claimActionSnapshot, error) {
+	ctx = withStoreOperationScope(ctx, owner, target.Store, false)
 	if !target.valid(owner, "marketplace_claims") {
 		return claimActionSnapshot{}, ErrInvalidAfterSalesFilter
 	}
@@ -338,6 +339,7 @@ func expectedResolutionDetail(item *claimExpectedResolution, key string) string 
 }
 
 func (s *Service) ClaimActionOptions(ctx context.Context, owner string, target AfterSalesTarget) (ClaimActionOptions, error) {
+	ctx = withStoreOperationScope(ctx, owner, target.Store, false)
 	if !s.cfg.AfterSalesClaimActionsEnabled {
 		return ClaimActionOptions{}, ErrClaimActionsDisabled
 	}
@@ -455,6 +457,13 @@ func (s *Service) reserveClaimAction(ctx context.Context, owner string, request 
 	var operation ClaimActionOperation
 	created := false
 	err := pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
+		var enabled bool
+		if err := tx.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR SHARE`, owner, request.Store).Scan(&enabled); err != nil {
+			return err
+		}
+		if !enabled {
+			return ErrStoreOperationsPaused
+		}
 		var parent string
 		err := tx.QueryRow(ctx, `SELECT parent_seller_id FROM app.meli_claim_notifications
  WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND claim_id=$5
@@ -634,6 +643,7 @@ func (s *Service) readClaimActionHistory(ctx context.Context, auth AuthorizedSto
 }
 
 func (s *Service) ExecuteClaimAction(ctx context.Context, owner string, request ClaimActionRequest) (ClaimActionOperation, error) {
+	ctx = withStoreOperationScope(ctx, owner, request.Store, false)
 	if !request.Confirmed || !validUUID(request.RequestID) ||
 		(request.Action != "open_dispute" && request.Action != "partial_refund" && request.Action != "refund") ||
 		!request.AfterSalesTarget.valid(owner, "marketplace_claims") {

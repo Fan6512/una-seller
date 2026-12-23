@@ -87,6 +87,8 @@ type Store struct {
 	UpdatedAt                time.Time            `json:"updated_at"`
 	Marketplaces             []Marketplace        `json:"marketplaces"`
 	MarketsStatus            string               `json:"marketplaces_status"`
+	OperationsEnabled        bool                 `json:"operations_enabled"`
+	MessagesEnabled          bool                 `json:"messages_enabled"`
 	OperationMode            string               `json:"operation_mode"`
 	ListingMode              string               `json:"listing_mode"`
 	OperationModeStatus      string               `json:"operation_mode_status"`
@@ -342,10 +344,10 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
  refresh_lock=NULL,refresh_lease_until=NULL
  WHERE app.meli_store_connections.owner_user_id=EXCLUDED.owner_user_id
  RETURNING id::text,seller_id,COALESCE(nickname,''),COALESCE(display_name,''),status,access_token_expires_at,
- updated_at,marketplaces_status,marketplaces`,
+ updated_at,marketplaces_status,marketplaces,operations_enabled,messages_enabled`,
 		owner, sid, seller.Nickname, access, refresh, token.ExpiresIn, string(marketplacesJSON), mappingStatus).Scan(
 		&out.ID, &out.SellerID, &out.Nickname, &out.DisplayName, &out.Status,
-		&out.TokenExpiresAt, &out.UpdatedAt, &out.MarketsStatus, &marketplacesJSON)
+		&out.TokenExpiresAt, &out.UpdatedAt, &out.MarketsStatus, &marketplacesJSON, &out.OperationsEnabled, &out.MessagesEnabled)
 	if err == nil {
 		err = json.Unmarshal(marketplacesJSON, &out.Marketplaces)
 	}
@@ -383,7 +385,7 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 	out.PublicationMode = publicationUnverified
 	// Retain the original C0 publication probe contract. Its actual GET
 	// observation may also complete the independent lease without a fourth GET.
-	if auth.Verified && len(auth.Markets) > 0 {
+	if out.OperationsEnabled && auth.Verified && len(auth.Markets) > 0 {
 		proof, probeErr := s.probeAfterAuthorization(ctx, owner, out.ID, auth)
 		if probeErr == nil {
 			out.PublicationMode = proof.Mode
@@ -403,7 +405,7 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 
 func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 	rows, err := s.db.Query(ctx, `SELECT c.id::text,c.seller_id,COALESCE(c.nickname,''),COALESCE(c.display_name,''),c.status,c.access_token_expires_at,
- c.updated_at,c.marketplaces_status,c.marketplaces,
+ c.updated_at,c.marketplaces_status,c.marketplaces,c.operations_enabled,c.messages_enabled,
  COALESCE(p.publication_mode,'undetermined'),p.checked_at,p.evidence,
  COALESCE(m.scope_key,''),COALESCE(m.evidence_version,0),COALESCE(m.state,''),COALESCE(m.attempt_count,0),m.lease_until,m.retry_at,m.checked_at,m.sites
  FROM app.meli_store_connections c
@@ -420,7 +422,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 		var marketJSON, proofJSON []byte
 		var modeRecord storeModeRecord
 		if err = rows.Scan(&st.ID, &st.SellerID, &st.Nickname, &st.DisplayName, &st.Status,
-			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON,
+			&st.TokenExpiresAt, &st.UpdatedAt, &st.MarketsStatus, &marketJSON, &st.OperationsEnabled, &st.MessagesEnabled,
 			&st.PublicationMode, &st.PublicationModeCheckedAt, &proofJSON,
 			&modeRecord.scopeKey, &modeRecord.version, &modeRecord.state, &modeRecord.attemptCount, &modeRecord.leaseUntil, &modeRecord.retryAt, &modeRecord.checkedAt, &modeRecord.sitesJSON); err != nil {
 			return nil, err

@@ -155,6 +155,8 @@ func (a collectionAPI) copyBatchRoute(service copyBatchService, action string) h
 			return
 		}
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeCopyBatchError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
 		case errors.Is(err, meli.ErrCopyBatchNotFound):
 			writeCopyBatchError(w, http.StatusNotFound, "copy_batch_not_found", "copy batch not found")
 		case errors.Is(err, meli.ErrCopyBatchRequestConflict):

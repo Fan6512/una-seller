@@ -14,6 +14,7 @@ var ErrOrderImageUnavailable = errors.New("official order item image unavailable
 // writes a trusted CDN URL into an already-owned cached order. No buyer data is
 // downloaded into storage and the official product resource is never modified.
 func (s *Service) RefreshOrderPrimaryImage(ctx context.Context, owner, store string, scope OrderScope, id string) (OrderRecord, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !validUUID(store) || !orderScopeValid(scope) || !orderNumber(id) {
 		return OrderRecord{}, ErrOrderNotFound
 	}

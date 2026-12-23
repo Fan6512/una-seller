@@ -132,4 +132,34 @@ VALUES ($1,gen_random_uuid()::text,'[{"site_id":"MLB"}]'::jsonb,'verified','disc
 	list(meli.HiddenStoreSite{StoreID: store, SiteID: "MLB"})
 	write(true)
 	list()
+	t.Run("operation settings owner scope and independent assignment", func(t *testing.T) {
+		put := func(handler http.Handler, setting string, enabled bool, wantStatus int, want meli.StoreOperationSettings) {
+			t.Helper()
+			data, _ := json.Marshal(map[string]any{"store_id": store, "setting": setting, "enabled": enabled})
+			r := httptest.NewRequest(http.MethodPut, "/api/v1/account/store-operation-settings", strings.NewReader(string(data)))
+			r.Header.Set("Authorization", "Bearer fixture")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != wantStatus {
+				t.Fatalf("operation setting HTTP %d want %d: %s", w.Code, wantStatus, w.Body)
+			}
+			if wantStatus == 200 {
+				var got meli.StoreOperationSettings
+				if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil || got != want || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("operation setting receipt: %+v %v", got, err)
+				}
+			}
+		}
+		put(h, "messages", false, 200, meli.StoreOperationSettings{OperationsEnabled: true, MessagesEnabled: false})
+		put(h, "operations", false, 200, meli.StoreOperationSettings{OperationsEnabled: false, MessagesEnabled: false})
+		put(h, "operations", false, 200, meli.StoreOperationSettings{OperationsEnabled: false, MessagesEnabled: false})
+		other := HandlerWithCollections(&collections.Store{}, stubVerifier{id: "9f25a96b-321b-411b-bc4a-99fa9c65bf42"}, svc)
+		put(other, "messages", true, 404, meli.StoreOperationSettings{})
+		put(h, "operations", true, 200, meli.StoreOperationSettings{OperationsEnabled: true, MessagesEnabled: false})
+		stores, err := svc.List(ctx, owner)
+		if err != nil || len(stores) != 1 || !stores[0].OperationsEnabled || stores[0].MessagesEnabled || stores[0].Status != "disconnected" {
+			t.Fatalf("list did not read back preferences: %+v %v", stores, err)
+		}
+	})
+
 }

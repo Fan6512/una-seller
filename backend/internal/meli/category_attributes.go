@@ -37,6 +37,7 @@ func validateCategoryForSite(category, site string) bool {
 }
 
 func (s *Service) GetCategoryRules(ctx context.Context, owner, store string, scope ListingScope, category string) (CategoryRules, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !validateCategoryForSite(category, scope.Site) {
 		return CategoryRules{}, ErrCategoryInvalid
 	}
@@ -99,6 +100,7 @@ func (s *Service) GetCBTCategoryRules(ctx context.Context, owner, category strin
 	if store == "" {
 		return CategoryRules{}, ErrCBTPredictorStore
 	}
+	readCtx = withStoreOperationScope(readCtx, owner, store, false)
 	auth, err := s.RequireStoreConnection(readCtx, owner, store)
 	if err != nil {
 		return CategoryRules{}, err

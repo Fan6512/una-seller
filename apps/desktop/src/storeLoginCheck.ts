@@ -6,7 +6,7 @@ export type StoreHealth = {
 };
 
 const INITIAL_READ_FAILED = "__initial_read_failed__";
-const isActive = (item: StoreConnection) => item.status !== "disconnected";
+const isActive = (item: StoreConnection) => item.status !== "disconnected" && item.operations_enabled !== false;
 
 // A user-initiated disconnect is not an authorization failure. Ordinary list
 // reads must not wash away a failed verification for an active store.
@@ -37,7 +37,7 @@ export function resolveManualStoreCheck(
   const next = new Set(failedIds);
   if (next.delete(INITIAL_READ_FAILED)) {
     for (const item of stores) {
-      if (item.id !== checkedId && (item.status === "connected" || item.status === "token_expired")) {
+      if (item.id !== checkedId && item.operations_enabled !== false && (item.status === "connected" || item.status === "token_expired")) {
         next.add(item.id);
       }
     }
@@ -57,7 +57,7 @@ export async function checkStoresOnLogin(
   const initial = await listStores(true);
   // Terminal states require owner action, not a speculative token refresh.
   const eligible = initial.filter((item) =>
-    item.status === "connected" || item.status === "token_expired");
+    item.operations_enabled !== false && (item.status === "connected" || item.status === "token_expired"));
   if (!eligible.length) return { health: storeHealthFromList(initial), failedStoreIds: new Set() };
   const outcomes = await Promise.allSettled(eligible.map((item) => checkStore(item.id, false)));
   const failedStoreIds = new Set(eligible.filter((_, index) => outcomes[index].status === "rejected")

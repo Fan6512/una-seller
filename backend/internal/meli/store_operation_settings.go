@@ -10,8 +10,9 @@ import (
 // StoreOperationSettings is the local account-and-store preference, not
 // OAuth connection state, platform capability, or WB-06 deployment policy.
 var (
-	ErrStoreOperationsPaused = errors.New("store operations paused")
-	ErrStoreMessagesPaused   = errors.New("store message intake paused")
+	ErrStoreOperationsPaused        = errors.New("store operations paused")
+	ErrStoreMessagesPaused          = errors.New("store message intake paused")
+	ErrInvalidStoreOperationSetting = errors.New("invalid store operation setting")
 )
 
 type StoreOperationSettings struct {
@@ -35,9 +36,21 @@ FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
 	return out, err
 }
 
-// updateStoreOperationPreference is a persistence primitive only. Do not
-// expose it as a public pause/resume endpoint before the execution fences,
-// in-flight settlement and queue recovery contract are implemented.
+// SetStoreOperationPreference changes exactly one cloud setting for the
+// authenticated owner. It performs no platform IO and does not revoke OAuth.
+// The operation is an explicit desired state, never a read-modify-toggle.
+func (s *Service) SetStoreOperationPreference(ctx context.Context, owner, store, setting string, enabled bool) (StoreOperationSettings, error) {
+	switch setting {
+	case "operations":
+		return s.updateStoreOperationPreference(ctx, owner, store, false, enabled)
+	case "messages":
+		return s.updateStoreOperationPreference(ctx, owner, store, true, enabled)
+	default:
+		return StoreOperationSettings{}, ErrInvalidStoreOperationSetting
+	}
+}
+
+// updateStoreOperationPreference changes only the chosen column.
 func (s *Service) updateStoreOperationPreference(ctx context.Context, owner, store string, messagesOnly, enabled bool) (StoreOperationSettings, error) {
 	var out StoreOperationSettings
 	if !validUUID(owner) || !validUUID(store) {
@@ -112,6 +125,37 @@ func checkLockedStoreOperations(ctx context.Context, q copyTaskReader, owner, st
 	}
 	if !enabled {
 		return ErrStoreOperationsPaused
+	}
+	return nil
+}
+
+// Store-scoped read permits are sampled from committed cloud settings at the
+// actual dispatch boundary, after pacing gates. A permit admits only this
+// request: a subsequent pause blocks the next page, not the response already
+// admitted. No SQL transaction is held over a provider request.
+type storeOperationScopeKey struct{}
+type storeOperationScope struct {
+	owner, store string
+	messages     bool
+}
+
+func withStoreOperationScope(ctx context.Context, owner, store string, messages bool) context.Context {
+	return context.WithValue(ctx, storeOperationScopeKey{}, storeOperationScope{owner, store, messages})
+}
+func (s *Service) checkStoreReadPermit(ctx context.Context) error {
+	scope, ok := ctx.Value(storeOperationScopeKey{}).(storeOperationScope)
+	if !ok {
+		return nil
+	} // Unscoped low-level helpers and OAuth onboarding only.
+	settings, err := s.readStoreOperationSettings(ctx, scope.owner, scope.store)
+	if err != nil {
+		return err
+	}
+	if !settings.OperationsEnabled {
+		return ErrStoreOperationsPaused
+	}
+	if scope.messages && !settings.MessagesEnabled {
+		return ErrStoreMessagesPaused
 	}
 	return nil
 }
