@@ -364,24 +364,12 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 }
 
 func (s *Service) publicationCapacity(ctx context.Context, token string, scope publication.ReadbackScope, count int) bool {
-	var caps []struct {
-		Seller   json.Number `json:"user_id"`
-		Site     string      `json:"site_id"`
-		Logistic string      `json:"logistic_type"`
-		Quota    *int64      `json:"quota"`
-		Total    *int64      `json:"total_items"`
-	}
-	if status, err := s.listingGET(ctx, token, "/marketplace/users/cap", &caps, nil); err != nil || status != http.StatusOK {
+	var caps []listingCapacityRow
+	if status, err := s.listingGET(ctx, token, listingCapacityPath, &caps, nil); err != nil || status != http.StatusOK {
 		return false
 	}
-	matches, allowed := 0, false
-	for _, c := range caps {
-		if c.Site == scope.Site && c.Logistic == scope.Logistic && c.Seller.String() == scope.SiteSellerID {
-			matches++
-			allowed = c.Quota != nil && c.Total != nil && *c.Total >= 0 && (*c.Quota == 0 || (*c.Quota > 0 && *c.Quota-*c.Total >= int64(count)))
-		}
-	}
-	return matches == 1 && allowed
+	c, ok := matchListingCapacity(caps, scope.Site, scope.Logistic, scope.SiteSellerID)
+	return ok && (*c.Quota == 0 || *c.Quota-*c.Total >= int64(count))
 }
 
 func (s *Service) createProductPublication(ctx context.Context, token string, a publicationAttempt) (int, string, publication.CreateHints, *globalPublicationRejection) {

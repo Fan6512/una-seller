@@ -1621,6 +1621,13 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
       storeOperationFields: { operations: "operations_enabled", messages: "messages_enabled", read_only: "read_only_protection", publication: "publication_enabled" },
       completeStoreOperationSettings: row => !!row && ["operations_enabled", "messages_enabled", "read_only_protection", "publication_enabled"].every(key => typeof row[key] === "boolean"),
     };
+    if (name === "./StorePerformancePanel") return loadTS("src/StorePerformancePanel.tsx", child => {
+      if (child === "./auth") return { authLifetime: () => new AbortController().signal };
+      if (child === "./marketplaceLabels") return { marketplaceScopeLabel: (a,b) => a+":"+b };
+      if (child === "./stores") return {};
+      if (child === "./storePerformance") return loadTS("src/storePerformance.ts");
+      return require(child);
+    });
     if (name === "./storeDisplayName") return loadTS("src/storeDisplayName.ts");
     if (name === "./storeModes") return loadTS("src/storeModes.ts");
     if (name === "./marketplaceLabels") return { sourceSiteLabel: value => value };
@@ -1628,6 +1635,9 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
   });
   const html = markup(page.default, {});
   assert.equal((html.match(/class="store-operation-toggle"/g) ?? []).length, fixtures.length * 4);
+  assert.equal((html.match(/同步绩效 \/ 额度<\/button>/g) ?? []).length, fixtures.length);
+  assert.match(html,/未同步数据待核实/);
+
   assert.match(html, /aria-hidden="true">自发货<\/span>/);
   assert.match(html, /aria-hidden="true">UP<\/span>/);
   assert.match(html, /经营模式：自发货产品分组/);
