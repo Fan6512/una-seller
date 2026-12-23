@@ -42,7 +42,7 @@ func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, erro
  SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
  WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND b.paused_at IS NULL AND t.task_kind='batch_group_copy'
- AND ($2::uuid IS NULL OR t.id=$2::uuid)
+ AND ($2::uuid IS NULL OR t.id=$2::uuid) AND `+copyBatchStoresEnabledSQL+`
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR
       (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED

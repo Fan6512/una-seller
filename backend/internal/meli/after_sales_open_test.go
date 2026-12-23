@@ -67,6 +67,15 @@ func TestAfterSalesExplicitOpenPostgres(t *testing.T) {
 			t.Fatalf("unproven pack called upstream: %v", err)
 		}
 	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, true, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := open(); !errors.Is(err, ErrStoreMessagesPaused) || !errors.Is(err, ErrAfterSalesOpenNotDispatched) || len(c.calls()) != 0 {
+		t.Fatalf("paused open: %v", err)
+	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, true, true); err != nil {
+		t.Fatal(err)
+	}
 	for i := int32(1); i <= 4; i++ {
 		mode.Store(i)
 		if _, err := open(); err == nil {

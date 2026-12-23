@@ -54,6 +54,14 @@ RETURNING operations_enabled,messages_enabled`, owner, store, messagesOnly, enab
 	return out, err
 }
 
+// A mixed batch waits as a unit while one of its current source stores is
+// paused. Historical ancestor selections do not introduce new platform work.
+// All callers use the owning batch alias b.
+const copyBatchStoresEnabledSQL = `NOT EXISTS (
+ SELECT 1 FROM app.meli_copy_batch_selections bs
+ JOIN app.meli_store_connections sc ON sc.owner_user_id=bs.owner_user_id AND sc.id=bs.store_id
+ WHERE bs.owner_user_id=b.owner_user_id AND bs.batch_id=b.id AND NOT sc.operations_enabled)`
+
 // checkLockedStoreOperations reads the preference under the same transaction
 // that already holds the store row for the existing admission/send contract.
 // Do not use a transaction lock across external HTTP.

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 // This runs against the existing isolated copy fixture and intentionally does
@@ -14,6 +16,11 @@ func TestStorePauseCopyAdmissionPostgres(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
+	// The refresh fixture deliberately seeds an expired token; copy admission
+	// needs a fresh local credential and never calls the provider.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour' WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, store); err != nil {
+		t.Fatal(err)
+	}
 	scope := ListingScope{Site: "MLB", Logistic: "remote"}
 	req := "db000000-0000-4000-8000-000000000001"
 	single, err := s.enqueueCopyTask(ctx, owner, store, req, scope, "MLB900701")
@@ -27,6 +34,12 @@ func TestStorePauseCopyAdmissionPostgres(t *testing.T) {
 	}
 	if _, err = s.updateStoreOperationPreference(ctx, owner, store, false, false); err != nil {
 		t.Fatal(err)
+	}
+	if _, err := s.claimCopyTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("paused single claimed: %v", err)
+	}
+	if _, err := s.claimCopyBatchCoordinatorTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("paused coordinator claimed: %v", err)
 	}
 	again, err := s.enqueueCopyTask(ctx, owner, store, req, scope, "MLB900701")
 	if err != nil || again.ID != single.ID {
@@ -48,6 +61,10 @@ func TestStorePauseCopyAdmissionPostgres(t *testing.T) {
 	}
 	if _, err = s.updateStoreOperationPreference(ctx, owner, store, false, true); err != nil {
 		t.Fatal(err)
+	}
+	coordinator, err := s.claimCopyBatchCoordinatorTask(ctx)
+	if err != nil || coordinator.BatchID != batch {
+		t.Fatalf("resumed coordinator: %+v %v", coordinator, err)
 	}
 	if _, err = s.enqueueCopyTask(ctx, owner, store, "db000000-0000-4000-8000-000000000003", scope, "MLB900704"); err != nil {
 		t.Fatalf("resumed single: %v", err)
