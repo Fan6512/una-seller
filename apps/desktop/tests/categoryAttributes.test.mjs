@@ -1415,6 +1415,9 @@ try {
   renderBatch("MLB",true);
   await loaded(".copy-batch strong","进行中 1");
   assert(batchGets===1&&background.getSnapshot().tasks.some(task=>task.id.startsWith("copy-batch:")),"restart did not recover known batch through Ding");
+  const noticeKey="una-seller:listing-sync:evidence-v2:"+batchOwner;
+  const preCancelNotice=localStorage.getItem(noticeKey);
+  assert(preCancelNotice&&JSON.parse(preCancelNotice).active.includes("copy-batch:"+parentSnapshot().request_id),"pre-cancellation notice evidence missing");
   renderBatch("MLB",true,true);
   flushSync(()=>document.querySelector(".background-task-trigger").click());
   await click(".copy-batch-history button:not(:disabled)",batchId);
@@ -1442,27 +1445,48 @@ try {
   await click(".copy-batch-history button:not(:disabled)","上一批次");
   await loaded(".copy-batch-history button","后继批次");
   assert(continuationPosts===1&&singlePosts.length===0,"history jump submitted another copy");
-  // A clean device discovers all active pages without submitting a request.
+  // The previous monitor may not yet have observed the cancelled parent.
+  // Deliberately retain that actual historical notice to model the prior device.
   renderBatch("MLB",false,false);
-  localStorage.removeItem("una-seller:copy-batch:v1:"+batchOwner);
+  localStorage.setItem(noticeKey,preCancelNotice);
+  // A clean device has neither copy requests nor persisted notice identities.
+  // Clearing only the batch key can leave an intentionally stale parent card.
+  for(const key of ["una-seller:copy-batch:v1:","una-seller:copy-tasks:v1:",
+    "una-seller:listing-sync:evidence-v2:","una-seller:listing-sync:previous-active:",
+    "una-seller:listing-sync:seen-terminal:","una-seller:listing-sync:seen-attention:"])
+    localStorage.removeItem(key+encodeURIComponent(batchOwner));
   taskStore=createCopyTaskStore(batchOwner);
   const existingFetch=window.fetch;
   const other={...child,id:crypto.randomUUID(),request_id:crypto.randomUUID(),parent_batch_id:null};
-  let pages=0;
+  const pageCursors=[];
   window.fetch=async(path,options)=>{
     const u=new URL(path,location.href);
     if(u.pathname.endsWith("/copy-batches")&&u.searchParams.get("active")==="true") {
       assert(options.method==="GET","active discovery submitted a mutation");
-      pages++;
-      return Response.json(u.searchParams.get("cursor")==="page2"?{items:[other]}:{items:[child],next_cursor:"page2"});
+      const cursor=u.searchParams.get("cursor")??"";
+      pageCursors.push(cursor);
+      return Response.json(cursor==="page2"?{items:[other]}:{items:[child],next_cursor:"page2"});
     }
     return existingFetch(path,options);
   };
+  // Observe the first completed poll at publication, before the normal 2s
+  // active-source refresh can advance the page counter on a slow runner.
+  let discovery;
+  const unsubscribeDiscovery=background.subscribe(()=>{
+    const snapshot=background.getSnapshot();
+    if(!discovery&&snapshot.freshness!=="loading") discovery={snapshot,cursors:[...pageCursors],
+      recovered:[...taskStore.getRecoveredBatches().keys()],batch:taskStore.getSnapshot().batch};
+  });
   renderBatch("MLB",true,false);
-  for(let i=0;i<100&&background.getSnapshot().tasks.filter(t=>t.id.startsWith("copy-batch:")).length!==2;i++)
-    await new Promise(resolve=>setTimeout(resolve,20));
-  assert(pages===2&&[child,other].every(item=>background.getSnapshot().tasks.some(t=>t.id==="copy-batch:"+item.request_id))&&
-    !taskStore.getSnapshot().batch&&continuationPosts===1&&batchPosts.length===2,"clean device did not recover all active pages");
+  for(let i=0;i<100&&!discovery;i++)await new Promise(resolve=>setTimeout(resolve,20));
+  unsubscribeDiscovery();
+  const discovered=discovery?.snapshot.tasks.filter(t=>t.id.startsWith("copy-batch:"))??[];
+  assert(discovery?.snapshot.freshness==="fresh"&&JSON.stringify(discovery.cursors)===JSON.stringify(["","page2"])&&
+    discovered.length===2&&discovery.recovered.length===2&&[child,other].every(item=>discovery.recovered.includes(item.id)&&
+      discovered.some(t=>t.id==="copy-batch:"+item.request_id&&!t.stale))&&
+    !discovery.batch&&!taskStore.getSnapshot().batch&&continuationPosts===1&&batchPosts.length===2&&singlePosts.length===0,
+    "clean device did not recover all active pages; cursors="+JSON.stringify(discovery?.cursors??pageCursors)+
+      " tasks="+JSON.stringify(discovered.map(t=>({id:t.id,stale:t.stale})))+" freshness="+discovery?.snapshot.freshness);
   renderBatch("MLB",false,false);
   assert(background.getSnapshot().tasks.length===0&&taskStore.getRecoveredBatches().size===0,"old session cache survives teardown");
   // Switch to another account while an old request is outstanding.
