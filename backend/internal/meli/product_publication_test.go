@@ -287,6 +287,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			const globalFamily = "9007199254740993"
 			const siteFamily = "9007199254740995"
 			var posts atomic.Int32
+			var restrictionCase, restrictionCalls atomic.Int32
 			var resolved, retryApproved atomic.Bool
 			postStarted, release := make(chan struct{}), make(chan struct{})
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -382,7 +383,36 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				case "/users/" + parent:
 					fmt.Fprint(w, `{"tags":["user_product_seller"]}`)
 				case "/marketplace/users/" + parent:
-					fmt.Fprintf(w, `{"user_id":%s,"site_id":"CBT","marketplaces":[{"user_id":%s,"site_id":"MLB","logistic_type":"remote","pricing_model":"net_proceeds","user_product":true}]}`, parent, child)
+					model := "CBT CN International Drop Shipping"
+					if restrictionCase.Load() == 7 {
+						model = ""
+					}
+					fmt.Fprintf(w, `{"user_id":%s,"site_id":"CBT","marketplaces":[{"user_id":%s,"site_id":"MLB","logistic_type":"remote","business_model":%q,"pricing_model":"net_proceeds","user_product":true}]}`, parent, child, model)
+				case "/categories/prohibited":
+					restrictionCalls.Add(1)
+					if r.Method != http.MethodGet || r.URL.RawQuery != "category_id="+category {
+						t.Errorf("unexpected category request %s %s", r.Method, r.URL.String())
+					}
+					state, returnedCategory := "allowed", category
+					switch restrictionCase.Load() {
+					case 1:
+						state = "prohibited"
+					case 2:
+						returnedCategory = "CBT999"
+					case 3:
+						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[]}`, category)
+						return
+					case 4:
+						http.Error(w, "denied", 403)
+						return
+					case 5:
+						w.Header().Set("Retry-After", "30")
+						http.Error(w, "limited", 429)
+						return
+					case 6:
+						state = "future_unknown"
+					}
+					fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
 				case "/categories/" + category + "/technical_specs/input":
 					fmt.Fprint(w, `{"groups":[{"components":[{"component":"TEXT","attributes":[{"id":"UNIT_VOLUME","tags":["required"]}]}]}]}`)
 				case "/categories/" + category + "/attributes":
@@ -493,6 +523,36 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLM", Revision: p.Revision, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationNotReady) {
 				t.Fatalf("unapproved site: %v", err)
+			}
+			if scenario.name == "single_auto" {
+				for _, check := range []struct {
+					scenario int32
+					want     string
+					get      bool
+				}{
+					{1, categoryRestrictionProhibited, true},
+					{2, categoryRestrictionUnknown, true},
+					{3, categoryRestrictionUnknown, true},
+					{4, categoryRestrictionUnknown, true},
+					{5, categoryRestrictionUnknown, true},
+					{6, categoryRestrictionUnknown, true},
+					{7, categoryRestrictionUnknown, false},
+				} {
+					restrictionCase.Store(check.scenario)
+					before := restrictionCalls.Load()
+					_, err := s.SubmitPublication(ctx, owner, p, in)
+					var invalid PublicationInputError
+					if !errors.As(err, &invalid) || err.Error() != check.want || (restrictionCalls.Load() == before+1) != check.get || (!check.get && restrictionCalls.Load() != before) {
+						t.Fatalf("restriction case %d: %v GET delta=%d", check.scenario, err, restrictionCalls.Load()-before)
+					}
+					var attempts int
+					if err := db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product).Scan(&attempts); err != nil || attempts != 0 || posts.Load() != 0 {
+						t.Fatalf("blocked category created attempt=%d posts=%d err=%v", attempts, posts.Load(), err)
+					}
+				}
+				// The existing success flow below now proves that the same
+				// saved draft can proceed on an explicitly allowed target.
+				restrictionCase.Store(0)
 			}
 			if scenario.name == "single_auto" {
 				// A missing field on the saved revision must fail before any create
