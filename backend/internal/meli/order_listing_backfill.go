@@ -18,6 +18,9 @@ const maxOrderListingBackfillFailures = 6
 // Enqueue only verified site IDs from the stored order. No fallback to title,
 // variation ID or product ID, and no provider calls in the order transaction.
 // The caller holds the verified store mapping lock.
+// A terminal credential failure may be reopened only by a genuinely newer
+// order (not a replay/update of the old order) and a newer locally usable
+// store snapshot. The worker still verifies/decrypts before any request.
 func enqueueOrderListingBackfills(ctx context.Context, tx orderWriter, store string, scope OrderScope, child string, record OrderRecord) error {
 	if !orderScopeValid(scope) || !orderNumber(child) || child[0] == '0' {
 		return nil
@@ -33,7 +36,7 @@ func enqueueOrderListingBackfills(ctx context.Context, tx orderWriter, store str
 	}
 	slices.Sort(ids)
 	ids = slices.Compact(ids)
-	_, err := tx.Exec(ctx, `INSERT INTO app.meli_order_listing_backfills
+	_, err := tx.Exec(ctx, `INSERT INTO app.meli_order_listing_backfills AS existing
  (store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id,listing_id)
  SELECT c.id,c.owner_user_id,c.seller_id,$2,$3,$4,u.listing_id
  FROM app.meli_store_connections c CROSS JOIN unnest($5::text[]) AS u(listing_id)
@@ -46,7 +49,19 @@ func enqueueOrderListingBackfills(ctx context.Context, tx orderWriter, store str
  AND NOT EXISTS (SELECT 1 FROM app.meli_published_listings p
  WHERE p.store_id=c.id AND p.site_id=$2 AND p.logistic_type=$3 AND p.listing_id=u.listing_id
  AND p.details->>'seller_id'=$4)
- ON CONFLICT DO NOTHING`, store, scope.Site, scope.Logistic, child, ids)
+ ON CONFLICT (store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id,listing_id)
+ DO UPDATE SET state='queued',failures=0,error_code='',next_due_at=clock_timestamp(),
+ finished_at=NULL,updated_at=clock_timestamp()
+ WHERE existing.state='failed'
+ AND existing.error_code IN ('reauthorization_required','refresh_unknown','listing_token_expired')
+ AND $6::timestamptz>existing.finished_at AND $6::timestamptz<=clock_timestamp()
+ AND EXISTS (SELECT 1 FROM app.meli_store_connections current_store
+ WHERE current_store.id=existing.store_id AND current_store.owner_user_id=existing.owner_user_id
+ AND current_store.seller_id=existing.parent_seller_id AND current_store.status='connected'
+ AND current_store.marketplaces_status='verified' AND current_store.operations_enabled
+ AND octet_length(current_store.access_token_ciphertext)>0 AND current_store.refresh_lock IS NULL
+ AND current_store.updated_at>existing.finished_at
+ AND current_store.access_token_expires_at>clock_timestamp()+interval '60 seconds')`, store, scope.Site, scope.Logistic, child, ids, record.DateCreated)
 	return err
 }
 
@@ -194,7 +209,16 @@ func (s *Service) finishOrderListingFailure(parent context.Context, c orderListi
 		return s.finishOrderListingBackfill(ctx, c, "retry_wait", "listing_request_deferred", deferred.delay, false)
 	}
 	if permanentListingTaskAuthError(cause) {
-		return s.finishOrderListingBackfill(ctx, c, "failed", listingWorkerErrorCode(cause), 0, false)
+		code := listingWorkerErrorCode(cause)
+		switch {
+		case errors.Is(cause, ErrReauthorizationRequired):
+			code = "reauthorization_required"
+		case errors.Is(cause, ErrRefreshUnknown):
+			code = "refresh_unknown"
+		case errors.Is(cause, ErrListingTokenExpired):
+			code = "listing_token_expired"
+		}
+		return s.finishOrderListingBackfill(ctx, c, "failed", code, 0, false)
 	}
 	if errors.Is(cause, ListingPlatformError(http.StatusNotFound)) {
 		return s.finishOrderListingBackfill(ctx, c, "failed", "listing_not_found", 0, false)

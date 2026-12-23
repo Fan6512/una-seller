@@ -216,3 +216,79 @@ func TestOrderListingBackfillAuthorizationBoundariesPostgres(t *testing.T) {
 		t.Fatal("ambiguous logistics response persisted")
 	}
 }
+
+func TestOrderListingBackfillAuthRecoveryPostgres(t *testing.T) {
+	var calls atomic.Int32
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		if r.Method != http.MethodGet || r.URL.Path != "/marketplace/items/MLB301" || r.Header.Get("Authorization") != "Bearer synthetic_reauthorized_access" {
+			t.Error("unexpected request")
+			http.Error(w, "unexpected", 403)
+			return
+		}
+		fmt.Fprint(w, `{"id":"MLB301","site_id":"MLB","seller_id":987654,"title":"Recovered item"}`)
+	})
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	exec := func(q string, args ...any) {
+		t.Helper()
+		if _, err := c.db.Exec(ctx, q, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(order, item string, created time.Time) {
+		t.Helper()
+		err := pgx.BeginFunc(ctx, c.db, func(tx pgx.Tx) error {
+			var locked string
+			if e := tx.QueryRow(ctx, "SELECT id::text FROM app.meli_store_connections WHERE id=$1 FOR SHARE", c.store).Scan(&locked); e != nil {
+				return e
+			}
+			return upsertOrderRecord(ctx, tx, c.store, OrderScope{Site: "MLB", Logistic: "remote"}, "987654", OrderRecord{ID: order, Status: "paid", CurrencyID: "USD", TotalAmount: "10", DateCreated: created, LastUpdated: time.Now().UTC(), Items: []OrderLine{{ItemID: item, Title: "Item", Quantity: 1, UnitPrice: "10", CurrencyID: "USD"}}})
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := time.Now().UTC().Add(-time.Minute)
+	save("10101", "MLB301", old)
+	save("10102", "MLB302", old)
+	exec(`UPDATE app.meli_order_listing_backfills SET state='failed',error_code='detail_identity_mismatch',finished_at=clock_timestamp() WHERE store_id=$1 AND listing_id='MLB302'`, c.store)
+	exec(`UPDATE app.meli_store_connections SET status='reauth_required' WHERE id=$1`, c.store)
+	worked, err := c.service.runOrderListingBackfillStep(ctx)
+	if err != nil || !worked {
+		t.Fatalf("failed auth step: %t %v", worked, err)
+	}
+	count := func(q string) int { return c.count(t, q, c.store) }
+	if calls.Load() != 0 || count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB301' AND state='failed' AND error_code='reauthorization_required'`) != 1 {
+		t.Fatal("authorization failure not classified")
+	}
+	time.Sleep(10 * time.Millisecond)
+	save("10103", "MLB301", time.Now().UTC())
+	if count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND state='failed'`) != 2 {
+		t.Fatal("invalid authorization reopened")
+	}
+	replacement, err := c.service.cipher.Seal("synthetic_reauthorized_access", tokenAAD(c.owner, c.parent, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	exec(`UPDATE app.meli_store_connections SET status='connected',access_token_ciphertext=$2,access_token_expires_at=clock_timestamp()+interval '2 hours',updated_at=clock_timestamp() WHERE id=$1`, c.store, replacement)
+	save("10101", "MLB301", old)
+	if count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND state='failed'`) != 2 {
+		t.Fatal("old order update reopened")
+	}
+	fresh := time.Now().UTC()
+	save("10104", "MLB301", fresh)
+	save("10104", "MLB301", fresh)
+	save("10105", "MLB302", fresh)
+	if count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1`) != 2 || count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB301' AND state='queued' AND failures=0`) != 1 || count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB302' AND state='failed' AND error_code='detail_identity_mismatch'`) != 1 {
+		t.Fatal("new order recovery or permanent failure fence incorrect")
+	}
+	worked, err = c.service.runOrderListingBackfillStep(ctx)
+	if err != nil || !worked {
+		t.Fatalf("recovered step: %t %v", worked, err)
+	}
+	save("10104", "MLB301", fresh)
+	if calls.Load() != 1 || count(`SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB301'`) != 1 || count(`SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB301' AND state='completed'`) != 1 {
+		t.Fatal("recovered task did not complete exactly once")
+	}
+}
