@@ -32,6 +32,7 @@ type AfterSalesReply struct {
 	checkReason       string
 	sourceHash        []byte
 	manualCheck       bool
+	checkLeaseUntil   *time.Time
 	claimRetryAttempt int64
 	AfterSalesTarget
 	Kind      string    `json:"kind"`
@@ -43,6 +44,7 @@ type AfterSalesReply struct {
 }
 
 func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSalesReply) error {
+	ctx = withStoreActionScope(ctx, owner, r.Store, storePlatformSideEffect, r.Kind == "message")
 	if !r.Confirmed || strings.TrimSpace(r.Text) == "" || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.Text, utf8.RuneError) || utf8.RuneCountInString(r.Text) > 2000 {
 		return ErrInvalidAfterSalesFilter
 	}
@@ -94,7 +96,7 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 	}
 	topic, enabled := "marketplace_questions", s.cfg.AfterSalesAnswersEnabled
 	if r.Kind == "message" {
-		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+		topic, enabled = messageTopic, s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
 	} else if r.Kind != "question" {
 		return ErrInvalidAfterSalesFilter
 	}
@@ -193,10 +195,7 @@ func (s *Service) ReplyAfterSales(ctx context.Context, owner string, r AfterSale
 			// The POST example's id is not the question id and its receipt omits site_id.
 			// Always reconcile the exact original question resource before accepting.
 			// This GET is read-only and never authorizes another POST.
-			if s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, r.sourceHash, replyHash(r.Text)) {
-				return ""
-			}
-			return "question_unverified"
+			return s.verifiedQuestionReplyReadback(verifyCtx, auth, job, r, r.sourceHash, replyHash(r.Text))
 		})
 }
 
@@ -219,6 +218,9 @@ func (s *Service) dispatchReply(ctx context.Context, owner string, r AfterSalesR
 	err = pgx.BeginFunc(ctx, s.db, func(tx pgx.Tx) error {
 		job := notifications.Job{OwnerID: owner, StoreID: r.Store, ParentSellerID: auth.SellerID, NotificationUserID: r.Seller}
 		if err := recheckNotificationSiteSeller(ctx, tx, job, r.Seller, r.Seller, r.Site); err != nil {
+			return err
+		}
+		if err := checkLockedStoreAction(ctx, tx, owner, r.Store, storePlatformSideEffect, r.Kind == "message"); err != nil {
 			return err
 		}
 		var current bool
@@ -297,7 +299,7 @@ func (s *Service) finishReply(ctx context.Context, owner string, r AfterSalesRep
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state=$8,check_reason=CASE WHEN $8 IN ('unknown','rejected') THEN NULLIF($11,'') END,
  last_manual_check_state=CASE WHEN $12 THEN $8 ELSE last_manual_check_state END,
  retry_at=CASE WHEN $8='unknown' AND $5<>'claim' AND checks<6 THEN now()+interval '1 minute'*(1<<checks) END
- WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason, r.manualCheck)
+ WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7 AND state IN ('reserved','verifying') AND attempt=$9 AND checks=$10 AND ($13::timestamptz IS NULL OR retry_at=$13)`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, revision, state, attempt, checks, r.checkReason, r.manualCheck, r.checkLeaseUntil)
 	if err != nil || tag.RowsAffected() != 1 {
 		return ErrReplyUnknown
 	}
@@ -332,6 +334,9 @@ func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string
 			return ErrInvalidAfterSalesFilter
 		}
 	case "message":
+		if s.cfg.AfterSalesExplicitOpenEnabled {
+			return ErrAfterSalesSyncDisabled
+		}
 		scope := packScope{target.Site, target.Seller, target.Resource}
 		if !validUUID(owner) || !validUUID(target.Store) || !scope.valid() {
 			return ErrInvalidAfterSalesFilter
@@ -360,12 +365,14 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 		"manual_checks=manual_checks+CASE WHEN $1 THEN 1 ELSE 0 END," +
 		"last_manual_check_state=CASE WHEN $1 THEN 'verifying' WHEN last_manual_check_state='verifying' THEN 'unknown' ELSE last_manual_check_state END" +
 		" WHERE ctid=(SELECT ctid FROM app.after_sales_replies WHERE kind IN ('question','message')" +
+		" AND (NOT $8 OR kind<>'message')" +
+		" AND NOT EXISTS(SELECT 1 FROM app.meli_store_connections c WHERE c.id=after_sales_replies.store_id AND c.owner_user_id=after_sales_replies.owner_user_id AND (NOT c.operations_enabled OR (after_sales_replies.kind='message' AND NOT c.messages_enabled)))" +
 		" AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL AND source_hash IS NOT NULL" +
 		" AND (NOT $1 AND retry_at<=now() OR $1 AND owner_user_id::text=$2 AND kind=$3 AND store_id::text=$4 AND site_id=$5 AND seller_id=$6 AND conversation_id=$7" +
 		" AND state='unknown' AND (last_manual_check_at IS NULL OR last_manual_check_at<=now()-interval '1 minute'))" +
 		" ORDER BY retry_at NULLS LAST LIMIT 1 FOR UPDATE SKIP LOCKED)" +
-		" RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash"
-	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content)
+		" RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash,retry_at"
+	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource, s.cfg.AfterSalesExplicitOpenEnabled).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content, &r.checkLeaseUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if manual {
 			return ErrReplyUnknown
@@ -377,7 +384,13 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 	}
 	state := "unknown"
 	if manual || checks <= 6 {
+		if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")); errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
+			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+		}
 		row, err := s.snapshot(ctx, owner, r.Store)
+		if err == nil && row.operationsPaused {
+			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
+		}
 		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
@@ -390,19 +403,54 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 				if r.checkReason == "" {
 					state = "accepted"
 				}
-			} else if s.verifiedQuestionReplyReadback(ctx, auth, job, r, r.sourceHash, content) {
-				state = "accepted"
+			} else {
+				r.checkReason = s.verifiedQuestionReplyReadback(ctx, auth, job, r, r.sourceHash, content)
+				if r.checkReason == "" {
+					state = "accepted"
+				}
+			}
+			// Both verification paths issue at most one GET; this reason means
+			// the new permit was denied before any request was admitted.
+			if r.checkReason == "store_paused" || r.checkReason == "store_messages_paused" {
+				cause := ErrStoreOperationsPaused
+				if r.checkReason == "store_messages_paused" {
+					cause = ErrStoreMessagesPaused
+				}
+				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, cause)
 			}
 		}
 	}
 	return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 }
 
-func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, source, content []byte) bool {
+// The original POST remains unknown. Refund only the newly claimed readback
+// attempt after a proven pre-GET pause; the fenced CAS cannot undo another check
+// or a terminal receipt. Lease expiry also fences reused check counts.
+// Preserve the older check_reason and manual cooldown.
+func (s *Service) deferPausedReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int, cause error) error {
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state='unknown',checks=checks-1,
+ retry_at=CASE WHEN checks-1<6 THEN now()+interval '1 minute' END,
+ manual_checks=manual_checks-CASE WHEN $10 THEN 1 ELSE 0 END,
+ last_manual_check_state=CASE WHEN $10 THEN 'unknown' ELSE last_manual_check_state END
+ WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5 AND conversation_id=$6 AND revision=$7
+ AND state='verifying' AND attempt=$8 AND checks=$9 AND checks>0 AND (NOT $10 OR manual_checks>0) AND retry_at=$11`, r.Store, owner, r.Site, r.Seller, r.Kind, conversation, r.Resource, attempt, checks, r.manualCheck, r.checkLeaseUntil)
+	if err != nil || tag.RowsAffected() != 1 {
+		return ErrReplyUnknown
+	}
+	return cause
+}
+
+func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth AuthorizedStore, job notifications.Job, r AfterSalesReply, source, content []byte) string {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, false)
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
+	if errors.Is(err, ErrStoreOperationsPaused) {
+		return "store_paused"
+	}
 	if err != nil || status != http.StatusOK {
-		return false
+		return "question_unverified"
 	}
 	n, err := decodeCustomerNotice(raw, job, auth, time.Now())
 	var result struct {
@@ -412,10 +460,13 @@ func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth Author
 		} `json:"answer"`
 	}
 	if err != nil || json.Unmarshal(raw, &result) != nil {
-		return false
+		return "question_unverified"
 	}
-	return n.seller == r.Seller && n.site == r.Site && bytes.Equal(replyHash(n.related+"\x00"+n.body), source) && n.status == "ANSWERED" &&
-		result.Answer != nil && result.Answer.Status == "ACTIVE" && bytes.Equal(replyHash(result.Answer.Text), content)
+	if n.seller == r.Seller && n.site == r.Site && bytes.Equal(replyHash(n.related+"\x00"+n.body), source) && n.status == "ANSWERED" &&
+		result.Answer != nil && result.Answer.Status == "ACTIVE" && bytes.Equal(replyHash(result.Answer.Text), content) {
+		return ""
+	}
+	return "question_unverified"
 }
 
 // Bind recovery to the full set of original IDs and their visible versions.
@@ -437,6 +488,10 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 	}
 	notices, err := reader.replyPage(ctx, packMessagePageSize)
 	switch {
+	case errors.Is(err, ErrStoreOperationsPaused):
+		return "store_paused"
+	case errors.Is(err, ErrStoreMessagesPaused):
+		return "store_messages_paused"
 	case reader.lastStatus == 429:
 		return "rate_limited"
 	case reader.lastStatus >= 500:

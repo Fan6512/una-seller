@@ -113,6 +113,7 @@ type ImportSource struct {
 // product, source mapping, image asset, job or publication. The caller must
 // supply an authenticated UNA owner. Missing evidence is not a legacy fallback.
 func (s *Service) ReadImportSource(ctx context.Context, owner, store string, scope ListingScope, itemID string) (ImportSource, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	row, child, err := s.listingScope(ctx, owner, store, scope)
@@ -158,6 +159,9 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 	// serializes source reads, paces requests and preserves Retry-After cooldown.
 	total, calls := 0, 0
 	return func(path string, target any) error {
+		if err := checkCopyWorkerSend(ctx); err != nil {
+			return err
+		}
 		if calls >= maxImportSourceCalls {
 			return ErrImportSourceBudgetExceeded
 		}
@@ -168,8 +172,15 @@ func (s *Service) importSourceGetterWithRetry(ctx context.Context, token string,
 		requestStarted := time.Now()
 		var raw json.RawMessage
 		var timing listingGETTiming
-		status, err := s.listingGET(ctx, token, path, &raw, &timing)
-		s.importSourceRequests.releaseMeasured(status, timing.retryAfter, time.Since(requestStarted))
+		var status int
+		var err error
+		if copyWorkerEpochFromContext(ctx) != nil {
+			status, err = s.dispatchCopyWorkerGET(ctx, token, path, &raw, &timing)
+			s.importSourceRequests.releaseMeasured(status, timing.retryAfter, timing.request+timing.body+timing.decode)
+		} else {
+			status, err = s.listingGET(ctx, token, path, &raw, &timing)
+			s.importSourceRequests.releaseMeasured(status, timing.retryAfter, time.Since(requestStarted))
+		}
 		if err != nil {
 			if status == http.StatusTooManyRequests && retryUntil != nil {
 				*retryUntil = importSourceRetryDeadline(timing.retryAfter, time.Now())

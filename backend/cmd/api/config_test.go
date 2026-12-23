@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
 func TestPersistentLocalAPIConfig(t *testing.T) {
@@ -125,6 +127,38 @@ func TestCopyTasksStartupRequiresExplicitConfigAndSchema(t *testing.T) {
 			}
 			if disabled != (tc.service && !tc.want) {
 				t.Fatalf("service downgraded=%t want=%t", disabled, tc.service && !tc.want)
+			}
+		})
+	}
+}
+
+func TestFormalCopyTasksStartupMode(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		mode   string
+		legacy bool
+		policy bool
+		want   bool
+	}{
+		{"default disabled", "", false, false, false},
+		{"legacy single unchanged", "", true, false, true},
+		{"formal on alone", "on", false, true, true},
+		{"formal drain alone", "drain", false, true, true},
+		{"explicit off without policy", "off", true, false, false},
+		{"off with read policy", "off", true, true, false},
+		{"invalid formal mode", "invalid", true, true, false},
+		{"on missing policy", "on", true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			values := map[string]string{meli.CopyControlModeEnv: tc.mode}
+			if tc.policy {
+				values[meli.CopyControlSessionModeEnv] = "direct"
+				values[meli.CopyControlPolicyVersionEnv] = "1"
+				values[meli.CopyControlAccessPolicyEnv] = "aa000000-0000-4000-8000-000000000123:aa000000-0000-4000-8000-000000000124"
+			}
+			control, err := meli.ParseCopyControlConfig(func(key string) string { return values[key] }, false)
+			if got := copyTasksRequestedForControl(tc.legacy, control, err); got != tc.want {
+				t.Fatalf("request=%t want=%t parse error=%v", got, tc.want, err)
 			}
 		})
 	}

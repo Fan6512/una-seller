@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales } from "../src/afterSalesConversation.ts";
+import { explicitOpenFailure, readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales } from "../src/afterSalesConversation.ts";
 
 const page = readFileSync(new URL("../src/AfterSalesPage.tsx", import.meta.url), "utf8");
 const api = readFileSync(new URL("../src/stores.ts", import.meta.url), "utf8");
@@ -184,4 +184,39 @@ test("aborted local readback never publishes or reports a stale failure", async 
     complete: () => assert.fail("stale completion"),
     readbackFailed: () => assert.fail("stale readback error"),
   }, { status: "refreshed" });
+});
+
+test("explicit platform-open capability never dispatches on conversation navigation", async () => {
+  let localReads = 0;
+  await readThenRefreshAfterSales({
+    isConversation: true, signal: new AbortController().signal,
+    read: async () => { localReads++; return { can_open: true, can_refresh: true }; },
+    present: () => {},
+    syncing: () => assert.fail("automatic platform read"),
+    refresh: async () => assert.fail("automatic platform read"),
+    complete: () => assert.fail("unexpected result"),
+    refreshFailed: () => assert.fail("unexpected result"),
+    readbackFailed: () => assert.fail("unexpected result"),
+  });
+  assert.equal(localReads, 1);
+  assert.match(page, /读取美客多会话（可能标为已读）/);
+  assert.match(page, /dispatchedOpen\.current === retry/);
+  assert.match(api, /after-sales\/open", "POST"/);
+  assert.match(api, /confirmed_platform_read: true/);
+});
+
+test("unread hints remain separate from cached message records", () => {
+  assert.match(page, /上次观察 .*条未读/);
+  assert.match(page, /不代表当前未读状态/);
+  assert.match(page, /setUnreadHints\(page.unread_hints \?\? \[\]\)/);
+  assert.match(page, /packId: hint.pack_id/);
+});
+
+test("explicit open certainty trusts only a known pre-dispatch code or no API dispatch", () => {
+  assert.equal(explicitOpenFailure("after_sales_open_not_dispatched").kind, "open_not_dispatched");
+  for (const code of ["store_operations_paused","store_messages_paused","store_read_only"]) assert.equal(explicitOpenFailure(code).kind,"open_not_dispatched");
+  assert.equal(explicitOpenFailure("", false).kind, "open_not_dispatched");
+  for (const code of ["", "after_sales_open_unknown", "after_sales_limited", "after_sales_incomplete"]) {
+    assert.equal(explicitOpenFailure(code).kind, "open_unknown");
+  }
 });

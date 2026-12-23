@@ -13,12 +13,13 @@ import (
 )
 
 type copyBatchRouteStub struct {
-	enabled bool
-	owner   string
-	input   meli.CopyBatchInput
-	id      string
-	err     error
-	calls   int
+	enabled        bool
+	owner          string
+	input          meli.CopyBatchInput
+	id             string
+	err            error
+	calls          int
+	controlVersion *int64
 }
 
 func (s *copyBatchRouteStub) CopyBatchAPIsEnabled() bool { return s.enabled }
@@ -32,10 +33,23 @@ func (s *copyBatchRouteStub) GetCopyBatch(_ context.Context, owner, id string) (
 	s.owner, s.id = owner, id
 	return meli.CopyBatchStatus{ID: id, State: "resolving"}, s.err
 }
-func (s *copyBatchRouteStub) CancelCopyBatch(_ context.Context, owner, id string) (meli.CopyBatchStatus, error) {
+func (s *copyBatchRouteStub) CancelCopyBatchVersioned(_ context.Context, owner, id string, expected *int64) (meli.CopyBatchStatus, error) {
 	s.calls++
 	s.owner, s.id = owner, id
+	s.controlVersion = expected
 	return meli.CopyBatchStatus{ID: id, State: "cancelled"}, s.err
+}
+func (s *copyBatchRouteStub) PauseCopyBatch(_ context.Context, owner, id string, expected int64) (meli.CopyBatchStatus, error) {
+	s.calls++
+	s.owner, s.id = owner, id
+	s.controlVersion = &expected
+	return meli.CopyBatchStatus{ID: id, State: "resolving", ControlVersion: expected + 1}, s.err
+}
+func (s *copyBatchRouteStub) ResumeCopyBatch(_ context.Context, owner, id string, expected int64) (meli.CopyBatchStatus, error) {
+	s.calls++
+	s.owner, s.id = owner, id
+	s.controlVersion = &expected
+	return meli.CopyBatchStatus{ID: id, State: "resolving", ControlVersion: expected + 1}, s.err
 }
 
 func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
@@ -48,6 +62,8 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 	mux.HandleFunc(path, a.copyBatchRoute(s, "create"))
 	mux.HandleFunc(path+"/{batch}", a.copyBatchRoute(s, "status"))
 	mux.HandleFunc(path+"/{batch}/cancel", a.copyBatchRoute(s, "cancel"))
+	mux.HandleFunc(path+"/{batch}/pause", a.copyBatchRoute(s, "pause"))
+	mux.HandleFunc(path+"/{batch}/resume", a.copyBatchRoute(s, "resume"))
 
 	for _, tc := range []struct {
 		method, route, body string
@@ -67,11 +83,20 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 		{"GET", path + "/batch", "", true, true, nil, 200},
 		{"GET", path + "/missing", "", true, true, meli.ErrCopyBatchNotFound, 404},
 		{"POST", path + "/batch/cancel", "", true, true, nil, 200},
+		{"POST", path + "/batch/cancel", `{"control_version":2}`, true, true, nil, 200},
+		{"POST", path + "/batch/cancel", `{"control_version":2}`, true, true, meli.ErrCopyBatchVersionConflict, 409},
+		{"POST", path + "/batch/cancel", `{"unknown":1}`, true, true, nil, 400},
 		{"POST", path + "/batch/cancel", "", true, true, meli.ErrCopyBatchTerminal, 409},
 		{"POST", path + "/batch/cancel", "", true, true, meli.ErrCopyBatchCompletionPending, 409},
+		{"POST", path + "/batch/pause", `{"control_version":0}`, true, true, nil, 200},
+		{"POST", path + "/batch/pause", `{"control_version":0}`, true, true, meli.ErrCopyBatchVersionConflict, 409},
+		{"POST", path + "/batch/pause", `{}`, true, true, nil, 400},
+		{"POST", path + "/batch/resume", `{"control_version":1}`, true, true, nil, 200},
+		{"POST", path + "/batch/resume", `{"control_version":1}`, true, true, meli.ErrCopyBatchPausePending, 409},
+		{"POST", path + "/batch/resume", `{"control_version":1}`, true, true, meli.ErrCopyBatchesDisabled, 503},
 		{"GET", path + "/batch", "", true, true, errors.New("private batch detail"), 503},
 	} {
-		s.enabled, s.err, s.owner, s.calls = tc.enabled, tc.err, "", 0
+		s.enabled, s.err, s.owner, s.calls, s.controlVersion = tc.enabled, tc.err, "", 0, nil
 		req := httptest.NewRequest(tc.method, tc.route, strings.NewReader(tc.body))
 		req.Header.Set("Content-Type", "application/json")
 		if tc.bearer {
@@ -121,6 +146,8 @@ func TestCopyBatchRoutesRemainClosedAndEnforceOwnerContract(t *testing.T) {
 		{"POST", path, "", true, 503},
 		{"GET", path + "/batch", "", true, 503},
 		{"POST", path + "/batch/cancel", "", true, 503},
+		{"POST", path + "/batch/pause", "", true, 503},
+		{"POST", path + "/batch/resume", "", true, 503},
 		{"OPTIONS", path, "https://tauri.localhost", false, 204},
 	} {
 		req := httptest.NewRequest(tc.method, tc.route, strings.NewReader(body))

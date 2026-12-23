@@ -108,6 +108,9 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
 		if err != nil {
 			return err
 		}
+		if err := checkLockedStoreAction(ctx, tx, owner, store, storeManualBusinessChange, false); err != nil {
+			return err
+		}
 		err = tx.QueryRow(ctx, `WITH supplied AS (
  SELECT $6::text AS purchase_order_id,NULLIF($7,'')::numeric AS cost_cny,
  $9::text AS warehouse_address,$10::text AS purchase_tracking_number

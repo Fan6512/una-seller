@@ -3,6 +3,7 @@ package meli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"regexp"
 	"sort"
@@ -214,6 +215,7 @@ func decodeMarketplaceStatusNotice(raw json.RawMessage, job notifications.Job, a
 }
 
 func (s *Service) prepareMarketplaceStatusNotification(ctx context.Context, job notifications.Job) (notifications.VerifiedResource, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, job.Topic == messageTopic)
 	ctx = backgroundOrderRead(ctx)
 	if !notifications.ValidResourceID(job.Topic, job.ResourceID) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
@@ -257,6 +259,11 @@ func (s *Service) prepareMarketplaceStatusNotification(ctx context.Context, job 
 		detailStatus, detailErr := s.orderGET(ctx, auth.AccessToken, prefix+job.ResourceID+"/detail", &detail)
 		if ctx.Err() != nil {
 			return notifications.VerifiedResource{}, ctx.Err()
+		}
+		// A store pause is not missing platform evidence. Leave the accepted
+		// job pending so a resumed claim can retrieve the complete detail.
+		if errors.Is(detailErr, ErrStoreOperationsPaused) {
+			return notifications.VerifiedResource{}, notificationAuthError(detailErr)
 		}
 		applyClaimDetail(&n, detail, detailStatus, detailErr)
 	}

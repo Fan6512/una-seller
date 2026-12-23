@@ -415,16 +415,16 @@
 .product-group-editor { display: grid; gap: 18px; min-width: 0; }
 .product-group-editor .detail-toolbar { margin-bottom: 0; }
 .product-group-field { display: grid; gap: 7px; min-width: 0; color: var(--ui-text); font-size: 12px; font-weight: 600; }
-.product-group-field input,.product-group-field textarea {
+.product-group-field input,.product-group-field textarea,.product-group-field select {
   box-sizing: border-box; width: 100%; min-width: 0; border: 1px solid var(--ui-outline);
   border-radius: 8px; padding: 9px 10px; background: #fff; color: var(--ui-text);
   font: inherit; font-weight: 400; line-height: 1.55;
 }
 .product-group-field textarea { resize: vertical; }
-.product-group-field input:focus,.product-group-field textarea:focus {
+.product-group-field input:focus,.product-group-field textarea:focus,.product-group-field select:focus {
   outline: 2px solid var(--ui-focus); border-color: var(--ui-focus);
 }
-.product-group-field input:disabled,.product-group-field textarea:disabled { background: #f5f6f8; color: var(--ui-muted); }
+.product-group-field input:disabled,.product-group-field textarea:disabled,.product-group-field select:disabled { background: #f5f6f8; color: var(--ui-muted); }
 .product-group-field small { color: var(--ui-muted); font-size: 10px; font-weight: 400; }
 .product-group-members,.product-group-procurement {
   min-width: 0; margin: 0; padding: 14px; border: 1px solid var(--ui-outline);

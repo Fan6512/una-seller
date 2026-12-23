@@ -697,8 +697,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .store-site-summary { display: grid; gap: 7px; }
 .store-section-label { font-size: 12px; font-weight: 600; color: var(--ui-muted); }
 .store-site-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.store-site-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px 8px; border: 1px solid var(--ui-outline); border-radius: 7px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 12px; }
-.store-site-chip[aria-pressed="true"] { background: var(--ui-success-bg); color: var(--ui-success); }
+.store-site-chip, .store-operation-toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px 8px; border: 1px solid var(--ui-outline); border-radius: 7px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 12px; }
+.store-site-chip[aria-pressed="true"], .store-operation-toggle[aria-pressed="true"] { background: var(--ui-success-bg); color: var(--ui-success); }
 .stores-page .page-heading .primary-button { margin-top: 0; }
 .store-evidence-details .store-card-actions { margin-top: 8px; }
 .store-evidence-details { border-top: 1px solid var(--ui-outline); padding-top: 10px; }

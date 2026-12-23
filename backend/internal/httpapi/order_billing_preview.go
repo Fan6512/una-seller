@@ -83,7 +83,7 @@ func writeOrderBillingError(w http.ResponseWriter, err error) {
 		code = "order_billing_invalid"
 	case code == "order_not_found":
 		status = http.StatusNotFound
-	case code == "order_site_not_authorized" || code == "order_reauth_required":
+	case code == "order_site_not_authorized" || code == "order_reauth_required" || code == "store_read_only":
 		status = http.StatusForbidden
 	case code == "order_rate_limited":
 		status = http.StatusTooManyRequests
@@ -94,7 +94,7 @@ func writeOrderBillingError(w http.ResponseWriter, err error) {
 		if errors.As(err, &cooldown) {
 			w.Header().Set("Retry-After", cooldown.RetryAfter())
 		}
-	case code == "order_busy" || code == "order_refresh_unknown" || code == "order_auth_changed":
+	case code == "order_busy" || code == "order_refresh_unknown" || code == "order_auth_changed" || code == "store_operations_paused":
 		status = http.StatusConflict
 	case code == "order_timeout":
 		status = http.StatusGatewayTimeout

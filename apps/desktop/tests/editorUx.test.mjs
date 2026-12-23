@@ -1023,7 +1023,7 @@ test("DS-06C working draft first-save state and validation gate agree across but
       },
       load(id){
         if(id==="\0working-draft-save-auth")
-          return 'export const getAccessToken=async()=>"fixture-token";export const rejectSession=()=>{};';
+          return 'const lifetime=new AbortController().signal;export const authLifetime=()=>lifetime;export const getAccessToken=async()=>"fixture-token";export const rejectSession=()=>{};';
         if(id==="\0working-draft-save-fixture.js")return workingDraftSaveFixture;
       },
       configureServer(server){server.middlewares.use(async(req,res,next)=>{

@@ -423,6 +423,17 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 				c.service.client = &http.Client{Timeout: 250 * time.Millisecond}
 			}
 			reply := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question", Text: " one\r\ntwo ", Confirmed: true, Checked: checked}
+			if failure == "503" {
+				if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+					t.Fatal(err)
+				}
+				if err := c.service.ReplyAfterSales(ctx, c.owner, reply); !errors.Is(err, ErrStoreReadOnly) || posts.Load() != 0 {
+					t.Fatalf("protected reply sent: %v posts=%d", err, posts.Load())
+				}
+				if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", false); err != nil {
+					t.Fatal(err)
+				}
+			}
 			clients := 2
 			if failure == "202" {
 				clients = 1
@@ -547,5 +558,56 @@ func TestPackReceiptAllowsLaterActivity(t *testing.T) {
 	changed.body = "different"
 	if got := verifyPackHistoryReceipt([]customerNotice{changed, reply}, buyer.id, source, content); got != "history_changed" {
 		t.Fatal(got)
+	}
+}
+
+func TestStorePauseRefundsReplyRecoveryLeasePostgres(t *testing.T) {
+	c := newNotificationCase(t, func(w http.ResponseWriter, req *http.Request) {
+		fmt.Fprint(w, `{"id":123,"seller_id":987654,"site_id":"MLB","item_id":"CBT123","text":"question","status":"ANSWERED","answer":{"text":"answer","status":"ACTIVE"},"date_created":"2026-11-20T00:00:00Z"}`)
+	})
+	ctx := t.Context()
+	r := AfterSalesReply{AfterSalesTarget: AfterSalesTarget{c.store, "MLB", "987654", "123"}, Kind: "question"}
+	var lease time.Time
+	if err := c.db.QueryRow(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,checks,retry_at,source_hash,content_hash,check_reason)
+ VALUES($1,$2,'MLB','987654','question','123','123','verifying',6,now()+interval '1 minute',$3,$4,'not_observed') RETURNING retry_at`, c.store, c.owner, replyHash("CBT123\x00question"), replyHash("answer")).Scan(&lease); err != nil {
+		t.Fatal(err)
+	}
+	r.checkLeaseUntil = &lease
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrStoreOperationsPaused) {
+		t.Fatal(err)
+	}
+	var state, reason string
+	var checks int
+	var retry *time.Time
+	if err := c.db.QueryRow(ctx, "SELECT state,checks,retry_at,check_reason FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state, &checks, &retry, &reason); err != nil || state != "unknown" || checks != 5 || retry == nil || reason != "not_observed" || len(c.calls()) != 0 {
+		t.Fatal(state, checks, retry, reason, err, len(c.calls()))
+	}
+	// Same count can recur after refund; the old lease may never settle it.
+	if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='verifying',checks=6,retry_at=$2::timestamptz+interval '1 minute' WHERE store_id=$1", c.store, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrReplyUnknown) {
+		t.Fatal("stale refund", err)
+	}
+	if err := c.service.finishReply(ctx, c.owner, r, "123", "123", 1, 6, "accepted"); !errors.Is(err, ErrReplyUnknown) {
+		t.Fatal("stale finish", err)
+	}
+	if err := c.db.QueryRow(ctx, "SELECT state,checks FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state, &checks); err != nil || state != "verifying" || checks != 6 {
+		t.Fatal(state, checks, err)
+	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='unknown',checks=5,retry_at=now() WHERE store_id=$1", c.store); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.service.RecoverReply(ctx); err != nil {
+		t.Fatal("resume", err)
+	}
+	if err := c.db.QueryRow(ctx, "SELECT state,checks FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state, &checks); err != nil || state != "accepted" || checks != 6 || len(c.calls()) != 1 {
+		t.Fatal(state, checks, len(c.calls()), err)
 	}
 }

@@ -4,6 +4,8 @@ import Icon from "./Icon";
 import { Tooltip } from "./uiInteractions";
 import { Button } from "./ui";
 import type { BackgroundTaskStore, BackgroundTaskSnapshot } from "./backgroundTaskStore";
+import CopyBatchHistory from "./CopyBatchHistory";
+import { copyBatchEnabled } from "./stores";
 import { listingSyncPercent } from "./listingSyncProgress";
 
 function Progress({task,stale}: {task:Pick<BackgroundTaskSnapshot,"title"|"progress">;stale:boolean}) {
@@ -15,7 +17,7 @@ function Progress({task,stale}: {task:Pick<BackgroundTaskSnapshot,"title"|"progr
   </div>;
 }
 
-export default function BackgroundTaskIsland({store,onOpenListings,onOpenChange,onDismissAttention}: {store:BackgroundTaskStore;onOpenListings:()=>void;onOpenChange?:(open:boolean)=>void;onDismissAttention?:(id:string)=>boolean}) {
+export default function BackgroundTaskIsland({store,onOpenListings,onOpenChange,onDismissAttention,accountId,copyDisabled,onOpenProduct}: {accountId?:string;copyDisabled?:boolean;onOpenProduct?:(id:string)=>void;store:BackgroundTaskStore;onOpenListings:()=>void;onOpenChange?:(open:boolean)=>void;onDismissAttention?:(id:string)=>boolean}) {
   const {tasks,freshness} = useSyncExternalStore(store.subscribe,store.getSnapshot,store.getSnapshot);
   // Collapse throughout Ding's enter/open/exit lifecycle, including foreground
   // loading. The toolbar entry remains reachable; the panel is independent.
@@ -80,6 +82,7 @@ export default function BackgroundTaskIsland({store,onOpenListings,onOpenChange,
             <p>{scope.description}</p><Progress task={{title:scope.label,progress:scope.progress}} stale={stale||!!task.stale}/>
           </li>)}</ul>
         </li>)}</ul>}
+      {copyBatchEnabled&&accountId&&onOpenProduct&&<CopyBatchHistory key={accountId} accountId={accountId} disabled={!!copyDisabled} onOpenProduct={id=>{dismiss(true);onOpenProduct(id);}}/>}
       <footer><span>{stale?"等待刷新":running+" 运行 · "+waiting+" 等待 · "+attention+" 待处理"}</span>
         <Button variant="ghost" size="compact" onClick={()=>{dismiss(true);onOpenListings();}}>已刊登商品</Button></footer>
     </section>}

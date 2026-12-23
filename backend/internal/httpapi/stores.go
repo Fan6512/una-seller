@@ -279,6 +279,24 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		writeAfterSalesResult(w, result, err)
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/open" {
+		var input struct {
+			Store     string `json:"store_id"`
+			Site      string `json:"site_id"`
+			Seller    string `json:"seller_id"`
+			Pack      string `json:"pack_id"`
+			Confirmed bool   `json:"confirmed_platform_read"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF || !input.Confirmed {
+			writeError(w, http.StatusBadRequest, "after_sales_open_not_dispatched")
+			return
+		}
+		result, err := a.service.OpenAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack)
+		writeAfterSalesOpenResult(w, result, err)
+		return
+	}
 	var input struct {
 		Store         string `json:"store_id"`
 		Site          string `json:"site_id"`
@@ -295,11 +313,55 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	result, err := a.service.RefreshAfterSalesConversation(r.Context(), owner, input.Store, input.Site, input.Seller, input.Pack, input.HistoryCursor)
 	writeAfterSalesResult(w, result, err)
 }
+
+// Open has possible official side effects, unlike the legacy refresh.
+// Never infer dispatch certainty from an HTTP status (including 429/503).
+func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefreshResult, err error) {
+	if err == nil {
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	var limited *meli.OrderRateLimitError
+	status := http.StatusServiceUnavailable
+	code := "after_sales_open_unknown"
+	if errors.Is(err, meli.ErrAfterSalesOpenNotDispatched) && !errors.Is(err, meli.ErrAfterSalesOpenUnknown) {
+		code = "after_sales_open_not_dispatched"
+		switch {
+		case errors.Is(err, meli.ErrInvalidAfterSalesFilter):
+			status = http.StatusBadRequest
+		case errors.Is(err, meli.ErrSiteNotAuthorized), errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, notifications.ErrScope):
+			status = http.StatusNotFound
+		case errors.Is(err, meli.ErrStoreReadOnly):
+			status = http.StatusConflict
+			code = "store_read_only"
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			status = http.StatusConflict
+			code = "store_operations_paused"
+		case errors.Is(err, meli.ErrStoreMessagesPaused):
+			status = http.StatusConflict
+			code = "store_messages_paused"
+		case errors.Is(err, meli.ErrOrderBusy), errors.Is(err, meli.ErrReauthorizationRequired), errors.Is(err, meli.ErrRefreshUnknown):
+			status = http.StatusConflict
+		}
+	}
+	if errors.As(err, &limited) {
+		w.Header().Set("Retry-After", limited.RetryAfter())
+		status = http.StatusTooManyRequests
+	}
+	writeError(w, status, code)
+}
+
 func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
 	switch {
 	case err == nil:
 		writeJSON(w, http.StatusOK, result)
+	case errors.Is(err, meli.ErrStoreOperationsPaused):
+		writeError(w, http.StatusConflict, "store_operations_paused")
+	case errors.Is(err, meli.ErrStoreMessagesPaused):
+		writeError(w, http.StatusConflict, "store_messages_paused")
+	case errors.Is(err, meli.ErrStoreReadOnly):
+		writeError(w, http.StatusConflict, "store_read_only")
 	case errors.Is(err, meli.ErrClaimReplyRejected):
 		writeError(w, http.StatusConflict, "after_sales_claim_rejected")
 	case errors.Is(err, meli.ErrClaimActionUnknown):
@@ -349,7 +411,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
+	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
 		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)
 		return
@@ -488,6 +550,8 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		evidence, err := a.service.ProbePublicationMode(r.Context(), owner, storeID)
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
@@ -541,6 +605,8 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 	if pieces[1] == "connection-check" {
 		authorized, err := a.service.RequireStoreConnection(r.Context(), owner, id)
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrReauthorizationRequired):
@@ -659,6 +725,8 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 	}
 	status, code, message := http.StatusBadGateway, "listing_unavailable", "published listings unavailable"
 	switch {
+	case errors.Is(err, meli.ErrStoreOperationsPaused):
+		status, code, message = http.StatusConflict, "store_operations_paused", "store operations paused"
 	case errors.Is(err, context.Canceled):
 		status, code, message = http.StatusRequestTimeout, "listing_canceled", "listing read canceled"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -729,6 +797,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 				state = current.State
 			}
 			writeJSON(w, http.StatusAccepted, map[string]string{"run_id": runID, "state": state})
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
 		case errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "store not found")
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
@@ -774,7 +844,9 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		}
 		id, err := a.service.RestartListingTask(r.Context(), owner, store, scope)
 		if err != nil {
-			if errors.Is(err, meli.ErrListingTaskNotFound) {
+			if errors.Is(err, meli.ErrStoreOperationsPaused) {
+				writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
+			} else if errors.Is(err, meli.ErrListingTaskNotFound) {
 				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 			} else if errors.Is(err, meli.ErrListingReviewChanged) {
 				writeError(w, http.StatusConflict, "listing task cannot be restarted before review")
@@ -802,6 +874,8 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		}
 		if err := a.service.RetryListingTaskReview(r.Context(), owner, store, scope, body.ListingID); err != nil {
 			switch {
+			case errors.Is(err, meli.ErrStoreOperationsPaused):
+				writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
 			case errors.Is(err, meli.ErrListingReviewChanged):
 				writeError(w, http.StatusConflict, "listing review changed or is no longer pending")
 			case errors.Is(err, meli.ErrListingTaskNotFound):
@@ -833,7 +907,9 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			return
 		}
 		if err := a.service.SkipListingTaskItem(r.Context(), owner, store, scope, body.ListingID); err != nil {
-			if errors.Is(err, meli.ErrListingTaskNotFound) {
+			if errors.Is(err, meli.ErrStoreOperationsPaused) {
+				writeListingError(w, http.StatusConflict, "store_operations_paused", "store operations paused")
+			} else if errors.Is(err, meli.ErrListingTaskNotFound) {
 				writeListingError(w, http.StatusNotFound, "listing_task_not_found", "listing sync task not found")
 			} else if errors.Is(err, meli.ErrListingReviewChanged) {
 				writeError(w, http.StatusConflict, "listing review changed or cannot be skipped")

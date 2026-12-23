@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -32,10 +33,16 @@ type copyBatchChild struct {
 func (s *Service) claimCopyBatchChild(ctx context.Context) (copyBatchChild, error) {
 	var c copyBatchChild
 	c.Started = time.Now()
-	err := s.db.QueryRow(ctx, `WITH batch AS MATERIALIZED (
+	err := s.copyWorkerMutationRow(ctx, func(q copyTaskReader) error {
+		candidate, err := lockCopyWorkerClaimCandidate(ctx, q, "batch_group_copy")
+		if err != nil {
+			return err
+		}
+		return q.QueryRow(ctx, `WITH batch AS MATERIALIZED (
  SELECT b.id,b.owner_user_id,t.id AS task,t.batch_group_id AS gid,b.plan_revision
  FROM app.meli_copy_batches b JOIN app.meli_copy_tasks t ON t.batch_id=b.id AND t.owner_user_id=b.owner_user_id
- WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND t.task_kind='batch_group_copy'
+ WHERE b.state IN ('resolving','copying') AND b.cancelled_at IS NULL AND b.paused_at IS NULL AND t.task_kind='batch_group_copy'
+ AND ($2::uuid IS NULL OR t.id=$2::uuid) AND `+copyBatchStoresEnabledSQL+`
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR
       (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY CASE WHEN t.state='running' THEN t.lease_until ELSE t.next_due_at END,t.id LIMIT 1 FOR UPDATE OF b SKIP LOCKED
@@ -62,19 +69,16 @@ UPDATE app.meli_copy_tasks t SET state='running',lease_token=gen_random_uuid(),l
  FROM picked p WHERE t.id=p.id RETURNING t.id::text,t.owner_user_id::text,t.batch_id::text,t.batch_group_id::text,
  t.store_id::text,t.merchant_id,t.child_seller_id,t.item_id,t.site_id,t.logistic_type,t.lease_token::text,
  t.failures,t.attempts,t.created_at,t.checkpoint,t.error_code,t.provider_get_attempts_reserved,
- COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest,p.plan_revision`, maxCopyFailures).Scan(
-		&c.ID, &c.Owner, &c.Batch, &c.Group, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Scope.Site, &c.Scope.Logistic, &c.Lease,
-		&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest, &c.PlanRevision)
+ COALESCE(t.identity_recovery_state,''),COALESCE(t.settlement_reason,''),p.evidence_digest,p.plan_revision`, maxCopyFailures, candidate).Scan(
+			&c.ID, &c.Owner, &c.Batch, &c.Group, &c.Store, &c.Merchant, &c.Child, &c.Item, &c.Scope.Site, &c.Scope.Logistic, &c.Lease,
+			&c.Failures, &c.Attempts, &c.Created, &c.Checkpoint, &c.ErrorCode, &c.Reserved, &c.Recovery, &c.Settlement, &c.Digest, &c.PlanRevision)
+	})
 	return c, err
 }
 
 // A single autocommit statement takes compatible parent guards, then
 // increments exactly once on this lease. An uncertain result never sends HTTP.
-func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChild) error {
-	if c.Reserved >= copyBatchCoordinatorMaxGET {
-		return errCopyBatchGETCapacity
-	}
-	tag, err := s.db.Exec(ctx, `WITH b AS MATERIALIZED (
+const copyBatchChildGETReservationSQL = `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id,sealed_merchant_partitions FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2
  AND state IN ('resolving','copying') AND cancelled_at IS NULL FOR SHARE
  ), g AS MATERIALIZED (
@@ -86,9 +90,30 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
  UPDATE app.meli_copy_tasks t SET identity_recovery_state='pending',provider_get_attempts_reserved=provider_get_attempts_reserved+1
  FROM g WHERE t.owner_user_id=$1 AND t.batch_id=$2 AND t.batch_group_id=g.id AND t.id=$4 AND t.lease_token=$5
  AND t.state='running' AND t.lease_until>clock_timestamp() AND t.task_kind='batch_group_copy' AND t.settlement_reason IS NULL
- AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6`,
-		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+ AND t.identity_recovery_state IS DISTINCT FROM 'block_required' AND t.provider_get_attempts_reserved=$6`
+
+// Legacy reservation remains separate; the isolated controlled primitive
+// reuses this statement within its exclusive slot transaction.
+func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChild) error {
+	if c.Reserved >= copyBatchCoordinatorMaxGET {
+		return errCopyBatchGETCapacity
+	}
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.lockCopyBatchOperationStores(ctx, tx, c.Owner, c.Batch); err != nil {
+		return err
+	}
+	if err := requireLockedCopyBatchOperations(ctx, tx, c.Owner, c.Batch); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, copyBatchChildGETReservationSQL, c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+	if err != nil {
+		return errors.Join(errCopyBatchGETReservationUnknown, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
 	}
 	if tag.RowsAffected() != 1 {
@@ -166,6 +191,9 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		}
 		return copyBatchChildLocalReadError(ctx, err)
 	}
+	if row.operationsPaused {
+		return ErrStoreOperationsPaused
+	}
 	if child != c.Child || row.sellerID != c.Merchant || row.marketsStatus != "verified" {
 		return ErrListingAuthorizationChanged
 	}
@@ -193,6 +221,15 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		return err
 	}
 	budget := copyBatchCoordinatorGETBudget{started: c.Started, reserve: func(ctx context.Context, _ copyBatchCoordinatorTask) error { return s.reserveCopyBatchChildGET(ctx, c) }}
+	if copyWorkerEpochFromContext(ctx) != nil {
+		ctx = withCopyWorkerSendBinding(ctx, &copyWorkerSendBinding{
+			reserve: func(sendCtx context.Context) (copycontrol.SendAttempt, error) {
+				return s.reserveCopyWorkerChildSend(sendCtx, c, row)
+			},
+			budget: &budget,
+			lease:  c.Lease,
+		})
+	}
 	fresh := retryIncompleteImportItem(budget.wrap(ctx, s.importSourceGetterWithRetry(ctx, auth.AccessToken, &c.Check.RetryUntil)))
 	return c.readAndProve(auth.Markets, fresh, &budget)
 }
@@ -216,7 +253,7 @@ func (c *copyBatchChild) readAndProve(markets []Marketplace, fresh importGetter,
 			if err == nil && (dst.Plain != nil || dst.Translated != nil || dst.Text != nil) {
 				return nil
 			}
-			if err != nil && (importSegmentRetryable(err) || errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, errCopyBatchGETReservationUnknown) || errors.Is(err, ErrCopyBatchCapacityExceeded) || errors.Is(err, ErrImportCheckpointLimit)) {
+			if err != nil && (errors.Is(err, ErrStoreOperationsPaused) || importSegmentRetryable(err) || errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, errCopyBatchGETReservationUnknown) || errors.Is(err, ErrCopyBatchCapacityExceeded) || errors.Is(err, ErrImportCheckpointLimit)) {
 				return err
 			}
 			// A broken description changes no identity links.
@@ -630,13 +667,18 @@ func sameLegacyGroupLinks(a, b copyBatchAnchor) bool {
 }
 
 func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, block bool) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, c.Owner, c.Batch); err != nil {
+			return err
+		}
+	}
 	reason, index, total, err := c.lockPartition(ctx, tx)
 	if err != nil {
 		return err
@@ -653,6 +695,14 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
  || jsonb_build_object('authorization_state','blocked','blocked_reason',$4::text,'blocked_at',clock_timestamp()))
  WHERE owner_user_id=$1 AND id=$2`, c.Owner, c.Batch, fmt.Sprint(index), reason); err != nil {
 			return err
+		}
+	}
+	if code == "" {
+		if err := checkCopyBatchContinuation(ctx, tx, c.Owner, c.Batch, c.Rep, c.Proof); err != nil {
+			if !errors.Is(err, ErrCopyBatchContinuationBlocked) {
+				return err
+			}
+			code = "identity_conflict"
 		}
 	}
 	if code == "" {
@@ -726,6 +776,8 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
  ON g.owner_user_id=r.owner_user_id AND g.batch_id=r.batch_id AND g.id=r.group_id
  WHERE r.owner_user_id=$1 AND r.batch_id=$2)
  UPDATE app.meli_copy_batches SET state=result,finished_at=CASE WHEN result<>'copying' THEN clock_timestamp() END,
+ paused_at=CASE WHEN result='copying' THEN paused_at ELSE NULL END,
+ control_version=control_version+CASE WHEN result<>'copying' AND paused_at IS NOT NULL THEN 1 ELSE 0 END,
  identity_evidence_bytes=$3,updated_at=clock_timestamp() FROM stats WHERE owner_user_id=$1 AND id=$2`,
 		c.Owner, c.Batch, total); err != nil {
 		return err
@@ -734,12 +786,12 @@ func (s *Service) finishCopyBatchChild(ctx context.Context, c *copyBatchChild, c
 }
 
 func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, code string, delay time.Duration, next []byte, block bool) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	// Ordinary segment yields use a fixed fairness floor. Time spent in the
 	// previous segment is work already completed, not a reason to idle again.
 	delay = max(delay, time.Second)
-	tag, err := s.db.Exec(ctx, `WITH b AS MATERIALIZED (
+	tag, err := s.copyWorkerChildMutationExec(ctx, c, `WITH b AS MATERIALIZED (
  SELECT id,owner_user_id FROM app.meli_copy_batches WHERE owner_user_id=$1 AND id=$2 AND state IN ('resolving','copying')
  AND cancelled_at IS NULL FOR UPDATE), g AS MATERIALIZED (
  SELECT g.id FROM b JOIN app.meli_copy_batch_groups g ON g.owner_user_id=b.owner_user_id AND g.batch_id=b.id
@@ -762,7 +814,7 @@ func (s *Service) releaseCopyBatchChild(ctx context.Context, c *copyBatchChild, 
 
 func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 	parent = withImportSourceLane(parent, importSourceLaneChild)
-	ctx, stop := context.WithTimeout(parent, 100*time.Second)
+	ctx, stop := copyWorkerStepContext(parent)
 	defer stop()
 	c, err := s.claimCopyBatchChild(ctx)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -775,7 +827,7 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 	var delay time.Duration
 	var next []byte
 	if !block && code == "" {
-		step, cancel := context.WithDeadlineCause(ctx, c.Started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
+		step, cancel := copyWorkerReadContext(ctx, c.Started.Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
 		cause := s.readCopyBatchChild(step, &c)
 		yielded := isCopyBatchCoordinatorStepYield(cause, step)
 		cancel()
@@ -787,6 +839,9 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		case errors.Is(cause, errCopyBatchGETReservationUnknown):
 			// Only a new, fenced claim can recover an unconfirmed reservation.
 			return true, cause
+		case errors.Is(cause, ErrStoreOperationsPaused):
+			// Preserve the last durable checkpoint and original migration/retry reason.
+			return true, s.releaseCopyBatchChild(ctx, &c, c.ErrorCode, time.Second, c.Checkpoint, false)
 		case errors.Is(cause, errCopyLeaseLost):
 			return true, nil
 		case waiting:
@@ -844,7 +899,7 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		return true, nil
 	}
 	// A lost commit response is not permission to retry a product insert.
-	check, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	check, cancel := copyWorkerCleanupContext(ctx, 5*time.Second)
 	defer cancel()
 	var live bool
 	if readErr := s.db.QueryRow(check, `SELECT state='running' AND lease_token=$4 AND lease_until>clock_timestamp()

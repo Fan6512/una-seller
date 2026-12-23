@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
 import { ClaimActions } from "./ClaimActions";
-import { readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
+import { explicitOpenFailure, readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
   type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { Button, Select } from "./ui";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, watchStoreList,
-  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type StoreConnection,
+  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList,
+  type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type AfterSalesUnreadHint, type StoreConnection,
 } from "./stores";
 
 const kindLabels: Record<AfterSalesKind, string> = {
@@ -102,7 +102,7 @@ function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipi
       const response = await submitAfterSalesReply(item, text, thread);
       setResult(response.status === "accepted" ? (item.kind === "claim" ? verifiedClaimReply : verifiedQuestionReply) : unknown);
     } catch (e) {
-      setResult(e instanceof StoreRequestError && e.code.startsWith("after_sales_") ? e.message : unknown);
+      setResult(e instanceof StoreRequestError && (e.code.startsWith("after_sales_") || ["store_read_only","store_operations_paused","store_messages_paused"].includes(e.code)) ? e.message : unknown);
     }
     setStep("done");
   }
@@ -238,11 +238,13 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
 type RefreshState =
   | { kind: "local" | "syncing" | "rereading" }
   | { kind: "success" | "readback_failed"; result: AfterSalesRefreshResult }
-  | { kind: "refresh_failed"; error: string; history: boolean };
+  | { kind: "refresh_failed"; error: string; history: boolean }
+  | { kind: "open_not_dispatched" | "open_unknown"; error: string };
 
 type ConversationAttempt = { scopeKey: string } & (
   | { kind: "initial" }
   | { kind: "refresh"; historyCursor?: string }
+  | { kind: "open" }
   | { kind: "readback"; result: AfterSalesRefreshResult }
 );
 
@@ -255,11 +257,14 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
   const [conversation, setConversation] = useState<AfterSalesConversation | null>(initialConversation);
   const [refreshState, setRefreshState] = useState<RefreshState>({ kind: "local" });
   const [items, setItems] = useState<AfterSalesItem[]>([]);
+  const [canOpen, setCanOpen] = useState(false);
+  const [unreadHints, setUnreadHints] = useState<AfterSalesUnreadHint[]>([]);
   const [nextCursor, setNextCursor] = useState("");
   const [loading, setLoading] = useState(true);
   const [requestScope, setRequestScope] = useState("");
   const [attempt, setAttempt] = useState<ConversationAttempt | null>(null);
   const presentedScope = useRef("");
+  const dispatchedOpen = useRef<ConversationAttempt | null>(null);
   const [storeError, setStoreError] = useState("");
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
@@ -313,6 +318,8 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
     if (!sameScope) {
       presentedScope.current = "";
       setItems([]);
+      setCanOpen(false);
+      setUnreadHints([]);
       setNextCursor("");
     }
     const read = () => listAfterSales({ ...query, limit: 50 },
@@ -322,6 +329,8 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
       present: (page: AfterSalesPage) => {
         presentedScope.current = scopeKey;
         setItems(page.items);
+        setCanOpen(Boolean(page.can_open));
+        setUnreadHints(page.unread_hints ?? []);
         setNextCursor(page.next_cursor ?? "");
       },
       complete: (result: AfterSalesRefreshResult) => setRefreshState({ kind: "success", result }),
@@ -333,18 +342,30 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         setRefreshState({ kind: "rereading" });
         await readRefreshedAfterSales(options, retry.result);
       } else if (scope) {
+        if (retry?.kind === "open") {
+          if (dispatchedOpen.current === retry) {
+            // A prior attempt's effect was retired; only local readback is safe.
+            setRefreshState(explicitOpenFailure(""));
+            const page = await read();
+            if (!controller.signal.aborted) options.present(page);
+            return;
+          }
+          dispatchedOpen.current = retry;
+        }
         const historyCursor = retry?.kind === "refresh" ? retry.historyCursor : undefined;
         const flow = {
           ...options,
-          refresh: () => refreshAfterSalesConversation(scope,
-            AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]), historyCursor),
+          refresh: () => retry?.kind === "open"
+            ? openAfterSalesConversation(scope, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]))
+            : refreshAfterSalesConversation(scope, AbortSignal.any([controller.signal, AbortSignal.timeout(15_000)]), historyCursor),
           syncing: () => { setRefreshState({ kind: "syncing" }); setLoading(false); },
-          refreshFailed: (e: unknown) => setRefreshState({
-            kind: "refresh_failed", history: Boolean(historyCursor),
-            error: e instanceof Error ? e.message : "未能从美客多更新会话",
-          }),
+          refreshFailed: (e: unknown) => setRefreshState(
+            retry?.kind === "open" ? explicitOpenFailure(e instanceof StoreRequestError ? e.code : "") : {
+              kind: "refresh_failed", history: Boolean(historyCursor),
+              error: e instanceof Error ? e.message : "未能从美客多更新会话",
+            }),
         };
-        if (retry?.kind === "refresh") await refreshAndReadAfterSales(flow);
+        if (retry?.kind === "refresh" || retry?.kind === "open") await refreshAndReadAfterSales(flow);
         else await readThenRefreshAfterSales({ ...flow, isConversation: true });
       } else {
         const page = await read();
@@ -416,8 +437,16 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         : kind === "message"
           ? "列表显示已保存的消息，不代表平台未读状态；未收到事件时，空列表不代表平台没有买家消息。"
           : "列表仅显示已接收的索赔通知，不含索赔沟通记录。授权后可单独查看对话。详情责任和期限须经核验；平台资源中已确认的卖家强制动作与期限仍会保留。空列表不代表平台没有索赔。"}
-      页面不会自动标记已读。回复、调解和退款操作均需单独核验平台权限、二次确认，并回查平台结果。
+      页面不会自动标记已读。主动读取平台会话可能将平台消息标为已读；回复、调解和退款操作均需单独核验平台权限、二次确认，并回查平台结果。
     </p>
+    {!reading && !conversation && kind === "message" && unreadHints.length > 0 && <section className="after-sales-record-list" aria-label="上次观察的未读消息提示">
+      <p className="after-sales-data-note">最近 50 个已核实订单包的未读提示（上次观察，未读状态待确认；不代表当前未读状态）。后台不读取正文，也不自动标记已读。</p>
+      {unreadHints.map(hint => <div className="after-sales-record-scope" key={JSON.stringify([hint.store_id, hint.site_id, hint.seller_id, hint.pack_id])}>
+        <span>{storeNames.get(hint.store_id) ?? hint.store_id} · {siteLabels[hint.site_id] || hint.site_id} · 订单包 {hint.pack_id}</span>
+        <span>上次观察 {hint.unread_count} 条未读 · {formatBeijing(hint.observed_at)}</span>
+        <button type="button" className="refresh-button" onClick={() => setConversation({ storeId: hint.store_id, siteId: hint.site_id, sellerId: hint.seller_id, packId: hint.pack_id })}>查看本单消息</button>
+      </div>)}
+    </section>}
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
       <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {siteLabels[conversation.siteId] || conversation.siteId}
@@ -427,10 +456,19 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
           : refreshState.kind === "rereading" ? "正在重新读取本地消息"
           : refreshState.kind === "success" ? (refreshState.result.history_partial ? "已补齐部分消息，仍有历史待补" : "已从美客多更新")
           : refreshState.kind === "refresh_failed" ? (refreshState.history ? "历史补齐失败：" : "") + refreshState.error + "；已保留本地记录"
+          : refreshState.kind === "open_not_dispatched" || refreshState.kind === "open_unknown" ? refreshState.error + "；已保留本地记录"
           : refreshState.kind === "readback_failed" ? "已同步到 UNA Seller，但未能重新读取；仍显示上次记录"
           : "仅已保存记录，不是完整平台会话"}
       </span>}
-      {!reading && refreshState.kind === "refresh_failed" &&
+      {!reading && !updating && canOpen && (refreshState.kind === "local" || refreshState.kind === "success") &&
+        <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "open" })}>
+          {refreshState.kind === "success" ? "更新美客多会话（可能标为已读）" : "读取美客多会话（可能标为已读）"}
+        </button>}
+      {!reading && !updating && canOpen && refreshState.kind === "open_not_dispatched" &&
+        <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "open" })}>
+          重试读取美客多会话（可能标为已读）
+        </button>}
+      {!reading && refreshState.kind === "refresh_failed" && !canOpen &&
         <button type="button" className="refresh-button" onClick={() => setAttempt({ scopeKey, kind: "refresh" })}>
           {refreshState.history ? "重新更新会话" : "重试更新"}
         </button>}
@@ -458,7 +496,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
             onOpenConversation={conversation ? undefined : setConversation}/>)}</div>}
     {conversation && refreshState.kind === "success" && refreshState.result.history_partial &&
       <p role="status" className="after-sales-data-note">
-        当前订单包会话较长，工作台尚未读取完整历史，暂不提供回复。可以继续补齐历史；如需立即回复，请到美客多卖家中心处理。
+        当前订单包会话较长，工作台尚未读取完整历史，暂不提供回复。{canOpen ? "本次仅读取一页；如需完整历史，请到美客多卖家中心处理。" : "可以继续补齐历史；如需立即回复，请到美客多卖家中心处理。"}
       </p>}
     {conversation && refreshState.kind === "success" && !refreshState.result.history_partial &&
       !refreshState.result.reply_preflight_eligible && items[0]?.can_reply &&

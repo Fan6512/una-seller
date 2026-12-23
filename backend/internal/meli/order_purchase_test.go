@@ -29,6 +29,18 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	const purchaseID = "1234567890123456"
+	if _, err := s.SetStoreOperationPreference(ctx, owner, store, "read_only", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveOrderPurchase(ctx, owner, store, scope, "401", purchaseID, "16.00", nil); !errors.Is(err, ErrStoreReadOnly) {
+		t.Fatal("protected purchase edited", err)
+	}
+	if got, err := s.GetOrderPurchase(ctx, owner, store, scope, "401"); err != nil || got != nil {
+		t.Fatal("protected purchase history", got, err)
+	}
+	if _, err := s.SetStoreOperationPreference(ctx, owner, store, "read_only", false); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = s.SaveOrderPurchase(ctx, owner, store, scope, "401", purchaseID, "16.00", nil); err != nil {
 		t.Fatal(err)
 	}

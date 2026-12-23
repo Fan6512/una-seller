@@ -28,6 +28,12 @@ func main() {
 	if batchErr != nil {
 		log.Printf("batch copy remains disabled: %v", batchErr)
 	}
+	copyControl, copyControlErr := meli.ParseCopyControlConfig(os.Getenv, isolatedBatchBuild)
+	if copyControlErr != nil {
+		// Fixed, non-sensitive reason only; never echo configured values.
+		log.Printf("copy control disabled: %v", copyControlErr)
+	}
+	formalBatch := copyControlErr == nil && copyControl.Configured && copyControl.Mode != "off"
 	translator := configuredTranslator()
 	dictionaryDir := os.Getenv("CBT_CATEGORY_DICTIONARY_DIR")
 	if len(os.Args) > 1 && os.Args[1] == "cbt-categories" {
@@ -43,6 +49,24 @@ func main() {
 		log.Fatalf("local API configuration: %v", err)
 	}
 	dsn := configValue("DATABASE_URL", local.DatabaseURL)
+	if len(os.Args) > 1 && os.Args[1] == "copy-session-preflight" {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: api copy-session-preflight inspect|direct|verified_session")
+		}
+		if err := runCopySessionPreflight(dsn, os.Args[2]); err != nil {
+			log.Fatal(err) // probe reports only stage names, never connection errors or DSN
+		}
+		return
+	}
+	if len(os.Args) > 1 && (os.Args[1] == "copy-contract-open" || os.Args[1] == "copy-contract-reopen") {
+		if len(os.Args) != 3 {
+			log.Fatal("usage: api copy-contract-open|copy-contract-reopen check|apply-after-offline-approval")
+		}
+		if err := runCopyContract(dsn, os.Args[1], os.Args[2], copyControl, copyControlErr); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	supabaseURL := configValue("SUPABASE_URL", local.SupabaseURL)
 	publishableKey := configValue("SUPABASE_PUBLISHABLE_KEY", local.SupabasePublishableKey)
 	if len(os.Args) > 1 && os.Args[1] == "migrate" {
@@ -88,11 +112,27 @@ func main() {
 		defer store.DB.Close()
 	}
 	var meliService *meli.Service
-	copyTasksRequested := os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1"
+	// Formal ON/DRAIN own the request decision; OAuth/schema/runtime
+	// readiness still gate startup. Invalid formal config never falls back.
+	copyTasksRequested := copyTasksRequestedForControl(os.Getenv("UNA_SELLER_COPY_TASKS_ENABLED") == "1", copyControl, copyControlErr)
 	id, secret, redirect, key := os.Getenv("MELI_CLIENT_ID"), os.Getenv("MELI_CLIENT_SECRET"), os.Getenv("MELI_REDIRECT_URI"), os.Getenv("MELI_TOKEN_ENCRYPTION_KEY")
 	if strings.TrimSpace(id+secret+redirect+key) != "" {
 		if store == nil {
 			log.Fatal("Mercado Libre OAuth needs configured database and Supabase Auth")
+		}
+		explicitOpenRequested := os.Getenv("MELI_AFTER_SALES_EXPLICIT_OPEN_ENABLED") == "1"
+		explicitOpenReady := false
+		if explicitOpenRequested {
+			check, stop := context.WithTimeout(context.Background(), 5*time.Second)
+			checkErr := store.DB.QueryRow(check, `SELECT relrowsecurity
+				AND has_table_privilege(oid,'SELECT') AND has_table_privilege(oid,'INSERT')
+				AND has_table_privilege(oid,'UPDATE')
+				FROM pg_class WHERE oid=to_regclass('app.meli_after_sales_unread_hints')`).Scan(&explicitOpenReady)
+			stop()
+			if checkErr != nil || !explicitOpenReady {
+				explicitOpenReady = false
+				log.Print("after-sales explicit open disabled: unread hint schema or role preflight failed")
+			}
 		}
 		meliService, err = meli.NewService(store.DB, meli.Config{
 			ClientID:                          id,
@@ -101,17 +141,25 @@ func main() {
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
-			BatchCopyTasksEnabled:             batchRequested,
+			BatchCopyTasksEnabled:             batchRequested || formalBatch,
 			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",
 			AfterSalesClaimRepliesEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_REPLIES_ENABLED") == "1",
 			AfterSalesAnswersEnabled:          os.Getenv("MELI_AFTER_SALES_ANSWERS_ENABLED") == "1",
 			AfterSalesClaimMessagesEnabled:    os.Getenv("MELI_AFTER_SALES_CLAIM_MESSAGES_ENABLED") == "1",
 			AfterSalesClaimActionsEnabled:     os.Getenv("MELI_AFTER_SALES_CLAIM_ACTIONS_ENABLED") == "1",
-			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1",
+			AfterSalesConversationSyncEnabled: os.Getenv("MELI_AFTER_SALES_CONVERSATION_SYNC_ENABLED") == "1" && !explicitOpenRequested,
+			AfterSalesExplicitOpenEnabled:     explicitOpenReady,
 			PKCE:                              os.Getenv("MELI_PKCE_ENABLED") == "1",
 		})
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
+		}
+		if copyControlErr == nil && copyControl.Configured {
+			if err := meliService.ConfigureCopyControl(copyControl); err != nil {
+				log.Printf("copy control disabled: %v", err)
+				meliService.DisableCopyTasks()
+				copyTasksRequested = false
+			}
 		}
 	}
 	copyTasksSchemaReady := false

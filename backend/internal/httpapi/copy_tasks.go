@@ -34,7 +34,13 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 		if !ok {
 			return
 		}
-		if service == nil || !service.CopyTasksEnabled() {
+		enabled := service != nil && service.CopyTasksEnabled()
+		if action == "status" || action == "cancel" {
+			if local, ok := service.(interface{ CopyTaskLocalAPIsEnabled() bool }); ok {
+				enabled = local.CopyTaskLocalAPIsEnabled()
+			}
+		}
+		if !enabled {
 			writeError(w, http.StatusServiceUnavailable, "product copy disabled")
 			return
 		}
@@ -64,6 +70,8 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 			return
 		}
 		switch {
+		case errors.Is(err, meli.ErrStoreOperationsPaused):
+			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrCopyTaskNotFound), errors.Is(err, meli.ErrStoreNotFound):
 			writeError(w, http.StatusNotFound, "copy task or store not found")
 		case errors.Is(err, meli.ErrListingIdentity):

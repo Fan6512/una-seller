@@ -19,6 +19,7 @@ var (
 // GetPublishedDescription reads one listing's platform description on demand.
 // It is deliberately outside the batched sync loop to preserve its time budget.
 func (s *Service) GetPublishedDescription(ctx context.Context, owner, store string, scope ListingScope, listing string) (string, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !listingID.MatchString(listing) || scope.Site == "CBT" || scope.Logistic == "" {
 		return "", ErrListingResponse
 	}

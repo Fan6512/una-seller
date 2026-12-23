@@ -259,6 +259,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   onOpenStoreSettings: () => void;
   onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
+  const manualProtected = (target:OrderScope|null|undefined) => !!target && stores.some(row=>row.id===target.storeId&&(row.read_only_protection===true||row.operations_enabled===false));
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
   const mounted = useRef(false);
@@ -590,7 +591,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const savePurchaseInfo = async () => {
     const signal = purchaseRequest.current?.signal;
     const target = purchaseRowScope ?? scope;
-    if (!target || !purchaseSelectedId || !purchaseReady || purchaseBusy || !purchaseNumber || !signal) return;
+    if (!target || manualProtected(target) || !purchaseSelectedId || !purchaseReady || purchaseBusy || !purchaseNumber || !signal) return;
     setPurchaseBusy(true);
     setPurchaseError("");
     setPurchaseMessage("");
@@ -638,7 +639,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     const snapshot = page.items.flatMap((order) => {
       const target = orderRecordScope(order, scope);
       const first = order.order_items[0];
-      if (!target || !first || trustedOrderImage(first.image_url) ||
+      if (!target || stores.some(row=>row.id===target.storeId&&row.operations_enabled===false) || !first || trustedOrderImage(first.image_url) ||
           !new RegExp("^" + target.site + "\\d+$").test(first.item_id)) return [];
       const key = JSON.stringify([target.storeId, target.site, target.logistic, first.item_id]);
       if (seen.has(key) || (!manual && imageAttempts.current.has(key))) return [];
@@ -688,8 +689,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           completed++;
         } catch (error) {
           if (controller.signal.aborted) break;
-          if (error instanceof StoreRequestError && [404, 422].includes(error.status) &&
-              ["order_not_found", "order_image_unavailable"].includes(error.code)) {
+          if (error instanceof StoreRequestError && ((error.status===409 && error.code==="store_operations_paused") || ([404, 422].includes(error.status) &&
+              ["order_not_found", "order_image_unavailable"].includes(error.code)))) {
             batch?.record(key, "skipped");
             continue;
           }
@@ -708,7 +709,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         setImageBusy(false);
       }
     }
-  }, [scope, imageView, page.items, running, logisticsAction, refreshingOrder, installingUpdate, loading, feedback, feedbackScope]);
+  }, [scope, stores, imageView, page.items, running, logisticsAction, refreshingOrder, installingUpdate, loading, feedback, feedbackScope]);
   useEffect(() => {
     if (loading || imageBusy || running || logisticsAction || refreshingOrder || installingUpdate ||
         autoImageView.current === imageView || loadedImageView.current !== imageView) return;
@@ -731,14 +732,14 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     if (slaAbort.current || running || refreshingOrder || installingUpdate || loading) return;
     const isSLA = action === "sla";
     if (isSLA && (!scope || activeQuery ||
-        (store?.status !== "connected" && store?.status !== "token_expired"))) return;
+        (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false)) return;
     if (isSLA && scope && /^fulfil+ment$/i.test(scope.logistic)) {
       setNotice("Fulfillment 订单不适用发货截止 SLA。");
       return;
     }
     const snapshot = page.items.slice(0, PAGE_SIZE).flatMap((item) => {
       const target = orderRecordScope(item, scope);
-      if (!target || !/^[1-9]\d{0,29}$/.test(item.shipment_id ?? "") ||
+      if (!target || stores.some(row=>row.id===target.storeId&&row.operations_enabled===false) || !/^[1-9]\d{0,29}$/.test(item.shipment_id ?? "") ||
           (isSLA && ["cancelled", "cancellation_requested", "refunded"].includes(item.status))) return [];
       return [{ item, target }];
     });
@@ -807,7 +808,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const performSync = async () => {
     if (!scope || running || logisticsAction || actionBusy || installingUpdate ||
-        (store?.status !== "connected" && store?.status !== "token_expired")) return;
+        (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false) return;
     const endSync = beginSync();
     if (!endSync) return;
     const controller = new AbortController();
@@ -1016,13 +1017,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   };
 
   const canSync = Boolean(scope &&
-    (store?.status === "connected" || store?.status === "token_expired") && !installingUpdate);
+    (store?.status === "connected" || store?.status === "token_expired") && store?.operations_enabled !== false && !installingUpdate);
   const storeStatusText: Record<StoreConnection["status"], string> = {
     connected: "已连接", token_expired: "访问令牌已到期",
     reauth_required: "需要重新授权", refresh_unknown: "续签状态待确认", disconnected: "已断开",
   };
   const allSitesHidden = Boolean(store?.marketplaces.length && !marketplaces.length);
-  const disabledReason = !scope ? allSitesHidden ? "该店铺没有显示的站点" : "请先选择已验证的店铺、站点和物流类型"
+  const disabledReason = store?.operations_enabled===false ? "店铺已停用，请在店铺管理重新启用" : !scope ? allSitesHidden ? "该店铺没有显示的站点" : "请先选择已验证的店铺、站点和物流类型"
     : store?.status === "reauth_required" ? "店铺需要重新授权"
       : store?.status === "refresh_unknown" ? "令牌续签状态未知，请核实连接"
         : installingUpdate ? "正在安装应用更新" : "当前店铺暂不可同步，请检查连接状态";
@@ -1094,7 +1095,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             <div className="orders-manual-actions">
           <button type="button" className="orders-sla-update" disabled={!scope || Boolean(activeQuery) || Boolean(logisticsAction) || running || loading || installingUpdate ||
               scope?.logistic.toLowerCase() === "fulfillment" || scope?.logistic.toLowerCase() === "fulfilment" ||
-              (store?.status !== "connected" && store?.status !== "token_expired")}
+              (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false}
             title="按本页有 Shipment ID 的订单逐笔读取官方 SLA，最多 20 笔，不自动重复"
             onClick={() => void refreshPageLogistics("sla")}>
             {logisticsAction === "sla" ? "读取发货截止 " + slaProgress : "更新本页发货截止"}
@@ -1199,7 +1200,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     <td><div className="orders-row-actions">
                       <button className="orders-table-action" type="button"
                         onClick={() => openOrder(order.order_id, orderRecordScope(order, scope))}>订单详情</button>
-                      <button className="orders-table-action orders-row-purchase" type="button"
+                      <button className="orders-table-action orders-row-purchase" type="button" disabled={manualProtected(orderRecordScope(order, scope))}
                         onClick={() => openPurchase(order.order_id, orderRecordScope(order, scope))}>{order.purchase_order_id ? "编辑采购" : "采购"}</button>
                     </div></td>
                   </tr>)}
@@ -1257,7 +1258,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                   </div>)}
               </section>
               <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
-                order={detail} scope={selectedRowScope ?? scope}
+                order={detail} scope={selectedRowScope ?? scope} protectedManual={manualProtected(selectedRowScope ?? scope)}
                 disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
               </div>
               <div className="orders-detail-column orders-detail-right">
@@ -1328,7 +1329,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 <div className="orders-detail-block-title">
                   <h3>采购</h3>
                   <button type="button" className="orders-table-action"
-                    onClick={() => openPurchase(detail.order_id, selectedRowScope ?? scope)}>
+                    disabled={manualProtected(selectedRowScope ?? scope)} onClick={() => openPurchase(detail.order_id, selectedRowScope ?? scope)}>
                     {detail.purchase_order_id ? "编辑采购" : "采购"}</button>
                 </div>
                 <p className="orders-muted">采购单：{detail.purchase_order_id || "待关联"}；采购成本：{
@@ -1399,7 +1400,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 {purchase.cost_cny !== null ? " · ¥" + purchase.cost_cny : " · 金额待补"}</p>}
               <div className="orders-purchase-actions">
                 <button type="button" className="orders-main-button"
-                  disabled={!purchaseReady || purchaseBusy || !/^\d{8,40}$/.test(purchaseNumber)}
+                  disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || !/^\d{8,40}$/.test(purchaseNumber)}
                   onClick={() => void savePurchaseInfo()}>{purchaseBusy ? "保存中…" : "保存采购关联"}</button>
                 {!purchaseReady && purchaseError && <button type="button"
                   onClick={() => setPurchaseReload((n) => n + 1)}>重新读取采购关联</button>}

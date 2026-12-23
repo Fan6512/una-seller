@@ -142,7 +142,11 @@ func orderReadResource(path string) string {
 
 // Pace order reads across scopes in this process and apply upstream cooldowns
 // before another request can start, including concurrent syncs from other stores.
-func (s *Service) orderGET(ctx context.Context, token, path string, target any) (status int, err error) {
+func (s *Service) orderGET(ctx context.Context, token, path string, target any) (int, error) {
+	return s.orderGETWithClient(ctx, s.client, token, path, target)
+}
+
+func (s *Service) orderGETWithClient(ctx context.Context, client *http.Client, token, path string, target any) (status int, err error) {
 	if s.sharedOrderCoordination {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
@@ -201,8 +205,7 @@ func (s *Service) orderGET(ctx context.Context, token, path string, target any) 
 		s.orderNextSearch = now.Add(orderSearchRequestInterval)
 	}
 	var response listingGETTiming
-	markBillingRequest(ctx)
-	status, err = s.listingGET(ctx, token, path, target, &response)
+	status, err = s.listingGETWithClient(ctx, client, token, path, target, &response)
 	if status == http.StatusTooManyRequests {
 		now := time.Now()
 		until, dateErr := http.ParseTime(response.retryAfter)
@@ -547,6 +550,7 @@ func (s *Service) wasOrderSkipped(ctx context.Context, store string, scope Order
 
 // SyncOrders commits one detail batch and advances the search offset only after the whole page is saved.
 func (s *Service) SyncOrders(ctx context.Context, owner, store string, scope OrderScope) (OrderSyncResult, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !orderScopeValid(scope) {
 		return OrderSyncResult{}, ErrSiteNotAuthorized
 	}
@@ -616,7 +620,7 @@ detailLoop:
 		case detailErr != nil:
 			// With a completed prefix, let saveOrderBatch commit it and the remaining
 			// IDs atomically before returning the original provider error.
-			if processedDetails > 0 && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable) {
+			if (processedDetails > 0 && (status == http.StatusTooManyRequests || status == http.StatusServiceUnavailable)) || errors.Is(detailErr, ErrStoreOperationsPaused) {
 				pauseErr = detailErr
 				break detailLoop
 			}
@@ -779,6 +783,9 @@ func (s *Service) SkipOrder(ctx context.Context, owner, store string, scope Orde
 	if err != nil {
 		return OrderSyncResult{}, err
 	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
+		return OrderSyncResult{}, err
+	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_order_skips
  (review_id,store_id,site_id,logistic_type,seller_id,order_id,search_offset,reason)
  VALUES ($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8)`,
@@ -862,6 +869,9 @@ func (s *Service) ResetOrderCursor(ctx context.Context, owner, store string, sco
 		return OrderSyncResult{}, ErrOrderResetConflict
 	}
 	if err != nil {
+		return OrderSyncResult{}, err
+	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
 		return OrderSyncResult{}, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_order_resets
@@ -1143,6 +1153,10 @@ func OrderErrorCode(err error) string {
 	var platform ListingPlatformError
 	var review *OrderReview
 	switch {
+	case errors.Is(err, ErrStoreOperationsPaused):
+		return "store_operations_paused"
+	case errors.Is(err, ErrStoreReadOnly):
+		return "store_read_only"
 	case errors.As(err, &review):
 		return "order_needs_review"
 	case errors.Is(err, ErrOrderReviewConflict):

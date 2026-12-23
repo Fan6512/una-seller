@@ -33,27 +33,32 @@ type AuthorizedStore struct {
 }
 
 type tokenSnapshot struct {
-	sellerID      string
-	status        string
-	accessCipher  []byte
-	refreshCipher []byte
-	expires       *time.Time
-	lock          *string
-	leaseUntil    *time.Time
-	marketsJSON   []byte
-	marketsStatus string
+	operationsPaused bool
+	sellerID         string
+	status           string
+	accessCipher     []byte
+	refreshCipher    []byte
+	expires          *time.Time
+	lock             *string
+	leaseUntil       *time.Time
+	marketsJSON      []byte
+	marketsStatus    string
 }
 
 func (s *Service) snapshot(ctx context.Context, owner, storeID string) (tokenSnapshot, error) {
+	return snapshotFromReader(ctx, s.db, owner, storeID)
+}
+
+func snapshotFromReader(ctx context.Context, q copyTaskReader, owner, storeID string) (tokenSnapshot, error) {
 	if !validUUID(storeID) {
 		return tokenSnapshot{}, ErrStoreNotFound
 	}
 	var row tokenSnapshot
-	err := s.db.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,refresh_token_ciphertext,
- access_token_expires_at,refresh_lock::text,refresh_lease_until,marketplaces,marketplaces_status
+	err := q.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,refresh_token_ciphertext,
+ access_token_expires_at,refresh_lock::text,refresh_lease_until,marketplaces,marketplaces_status,NOT operations_enabled
  FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`,
 		storeID, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.refreshCipher,
-		&row.expires, &row.lock, &row.leaseUntil, &row.marketsJSON, &row.marketsStatus)
+		&row.expires, &row.lock, &row.leaseUntil, &row.marketsJSON, &row.marketsStatus, &row.operationsPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tokenSnapshot{}, ErrStoreNotFound
 	}
@@ -74,6 +79,9 @@ func tokenStatusError(status string) error {
 }
 
 func (s *Service) accessFromSnapshot(owner string, row tokenSnapshot) (AuthorizedStore, error) {
+	if row.operationsPaused {
+		return AuthorizedStore{}, ErrStoreOperationsPaused
+	}
 	if err := tokenStatusError(row.status); err != nil {
 		return AuthorizedStore{}, err
 	}
@@ -101,6 +109,9 @@ func (s *Service) RequireStoreConnection(ctx context.Context, owner, storeID str
 	row, err := s.snapshot(ctx, owner, storeID)
 	if err != nil {
 		return AuthorizedStore{}, err
+	}
+	if row.operationsPaused {
+		return AuthorizedStore{}, ErrStoreOperationsPaused
 	}
 	if err = tokenStatusError(row.status); err != nil {
 		return AuthorizedStore{}, err
@@ -166,6 +177,9 @@ func (s *Service) waitForRefresh(ctx context.Context, owner, storeID string) (Au
 			if err != nil {
 				return AuthorizedStore{}, err
 			}
+			if row.operationsPaused {
+				return AuthorizedStore{}, ErrStoreOperationsPaused
+			}
 			if err = tokenStatusError(row.status); err != nil {
 				return AuthorizedStore{}, err
 			}
@@ -192,15 +206,18 @@ func (s *Service) claimRefresh(ctx context.Context, owner, storeID string, force
 	defer tx.Rollback(ctx)
 	var row tokenSnapshot
 	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,refresh_token_ciphertext,
- access_token_expires_at,refresh_lock::text,refresh_lease_until,marketplaces,marketplaces_status
+ access_token_expires_at,refresh_lock::text,refresh_lease_until,marketplaces,marketplaces_status,NOT operations_enabled
  FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`,
 		storeID, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.refreshCipher,
-		&row.expires, &row.lock, &row.leaseUntil, &row.marketsJSON, &row.marketsStatus)
+		&row.expires, &row.lock, &row.leaseUntil, &row.marketsJSON, &row.marketsStatus, &row.operationsPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return tokenSnapshot{}, "", false, ErrStoreNotFound
 	}
 	if err != nil {
 		return tokenSnapshot{}, "", false, err
+	}
+	if row.operationsPaused {
+		return tokenSnapshot{}, "", false, ErrStoreOperationsPaused
 	}
 	if err = tokenStatusError(row.status); err != nil {
 		return tokenSnapshot{}, "", false, err

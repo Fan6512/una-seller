@@ -29,7 +29,7 @@ func (p PostgresInbox) CompensationSweep(ctx context.Context, appID string) erro
 		LEFT JOIN app.meli_order_dispatch_sla sla ON
 		  (sla.store_id,sla.site_id,sla.logistic_type,sla.seller_id,sla.order_id)=
 		  (o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)
-		WHERE c.status='connected' AND c.marketplaces_status='verified' AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
+		WHERE c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
 		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
 		      AND m.value->>'logistic_type'=o.logistic_type)
@@ -69,7 +69,7 @@ func (p PostgresInbox) CompensationSweep(ctx context.Context, appID string) erro
 	)
 	SELECT store_id::text,owner_user_id::text,parent_id,child_id,topic,resource FROM due
 	WHERE NOT EXISTS (SELECT 1 FROM app.meli_order_read_coordination WHERE application_id=$1 AND retry_until>now())
-	  AND (SELECT count(*) FROM app.meli_notification_jobs WHERE application_id=$1 AND dead_at IS NULL)<32
+	  AND (SELECT count(*) FROM app.meli_notification_jobs j WHERE j.application_id=$1 AND j.dead_at IS NULL AND `+activeNotificationJobSQL+`)<32
 	ORDER BY checked ASC NULLS FIRST,store_id,topic,resource LIMIT 8`, appID)
 	if err != nil {
 		return err

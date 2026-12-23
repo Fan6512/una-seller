@@ -40,13 +40,17 @@ type Job struct {
 func (j Job) Attempt() int { return max(j.attempts, 1) }
 
 // Prepare must use the connected store's current OAuth authorization to GET the
-// official resource. Return identity from that response and only local writes
-// in Apply. The worker runs Apply in the fenced PostgreSQL transaction.
+// official resource. Return identity from that response (or explicitly use
+// HintOnly for message inventory triggers) and only local writes in Apply.
+// The worker runs Apply in the fenced PostgreSQL transaction.
 type Prepare func(context.Context, Job) (VerifiedResource, error)
 
 type VerifiedResource struct {
 	Topic, ResourceID, SellerID string
 	Apply                       func(context.Context, LocalWriter) error
+	// HintOnly processes an authenticated message notification as a scoped
+	// unread-index trigger, not as confirmation that its body was ingested.
+	HintOnly bool
 }
 
 // LocalWriter keeps transaction completion under the worker's control.
@@ -71,6 +75,7 @@ const (
 	DeferAuthorization       = "scope_unavailable"
 	DeferAssociation         = "association_pending"
 	DeferMessageSyncDisabled = "message_sync_disabled"
+	DeferStorePaused         = "store_paused"
 )
 
 // Deferred is a bounded wait, not a failed upstream attempt. The lease is
@@ -205,6 +210,10 @@ func (w *Worker) claim(ctx context.Context) (Job, error) {
 			WHERE j.application_id=$1 AND j.topic=ANY($2::text[]) AND j.dead_at IS NULL
 			  AND j.available_at <= now() AND (j.lease_until IS NULL OR j.lease_until <= now())
 			  AND j.attempts < $3
+              AND NOT EXISTS (SELECT 1 FROM app.meli_store_connections paused_gate
+                  WHERE paused_gate.id=j.store_id AND paused_gate.owner_user_id=j.owner_user_id
+                    AND (NOT paused_gate.operations_enabled
+                      OR (j.topic='marketplace_messages' AND NOT paused_gate.messages_enabled)))
 			  AND NOT EXISTS (
 				SELECT 1 FROM app.meli_order_read_coordination c
 				WHERE c.application_id=j.application_id AND c.retry_until > now()
@@ -272,8 +281,11 @@ func (j Job) checkScope(ctx context.Context, tx pgx.Tx, seller string) error {
 }
 
 func (w *Worker) finish(ctx context.Context, j Job, resource VerifiedResource) error {
-	if resource.Topic != j.Topic || resource.ResourceID != j.ResourceID ||
-		!idPattern.MatchString(resource.SellerID) || !ValidResourceID(j.Topic, resource.ResourceID) || resource.Apply == nil {
+	identityOK := resource.ResourceID == j.ResourceID && ValidResourceID(j.Topic, resource.ResourceID)
+	if resource.HintOnly {
+		identityOK = j.Topic == "marketplace_messages" && ValidResourceID(j.Topic, j.ResourceID) && resource.ResourceID == "" && resource.SellerID == j.NotificationUserID
+	}
+	if resource.Topic != j.Topic || !identityOK || !idPattern.MatchString(resource.SellerID) || resource.Apply == nil {
 		return ErrScope
 	}
 	return pgx.BeginFunc(ctx, w.inbox.DB, func(tx pgx.Tx) error {
@@ -330,7 +342,7 @@ func (w *Worker) retry(ctx context.Context, j Job, cause error) error {
 	switch {
 	case errors.As(cause, &deferred):
 		switch deferred.Reason {
-		case DeferBusy, DeferAuthorization, DeferAssociation, DeferMessageSyncDisabled:
+		case DeferBusy, DeferAuthorization, DeferAssociation, DeferMessageSyncDisabled, DeferStorePaused:
 			reason = deferred.Reason
 			delay = min(max(deferred.Delay, time.Second), time.Hour)
 			refund = true
@@ -377,7 +389,7 @@ func (w *Worker) retry(ctx context.Context, j Job, cause error) error {
 			      ELSE $4*interval '1 second' END,
 			    attempts=CASE WHEN generation<>$9 THEN 0 WHEN $6::boolean THEN greatest(attempts-1,0) ELSE attempts END,
 			    dead_at=CASE WHEN generation<>$9 THEN NULL
-			                 WHEN $7::boolean OR ($6::boolean AND pending_since <= clock_timestamp()-interval '24 hours')
+			                 WHEN $7::boolean OR ($6::boolean AND $3<>'store_paused' AND pending_since <= clock_timestamp()-interval '24 hours')
 			                      OR (NOT $6::boolean AND attempts >= $5) THEN clock_timestamp() END
 			WHERE id=$1 AND lease_token=$2 AND lease_until > clock_timestamp()`,
 			j.ID, j.leaseToken, reason, delay.Seconds(), maxAttempts, refund, terminal, backoff, j.generation)

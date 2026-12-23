@@ -39,6 +39,15 @@ func TestOrderProfitConfirmationAndCostRevision(t *testing.T) {
 		before.FX == nil || before.FX.CNYPerUSD != "6.6" {
 		t.Fatalf("initial order profit=%+v error=%v", before, err)
 	}
+	if _, err := s.SetStoreOperationPreference(ctx, owner, store, "read_only", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.SaveOrderProfit(ctx, owner, store, scope, "2000019697477114", before.Revision, "7.90", "2.00", false, true); !errors.Is(err, ErrStoreReadOnly) {
+		t.Fatal("protected profit edited", err)
+	}
+	if _, err := s.SetStoreOperationPreference(ctx, owner, store, "read_only", false); err != nil {
+		t.Fatal(err)
+	}
 	got, err := s.SaveOrderProfit(ctx, owner, store, scope, "2000019697477114",
 		before.Revision, "7.90", "2.00", false, true)
 	if err != nil || got.Profit == nil || got.Profit.ProfitCNY != "33.34" ||

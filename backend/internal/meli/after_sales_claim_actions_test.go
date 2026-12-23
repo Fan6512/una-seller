@@ -245,6 +245,15 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 	}
 	valid := claimActionRequest(c, "partial_refund", "22222222-2222-4222-8222-222222222222")
 	valid.Percentage, valid.Amount, valid.CurrencyID = "50.125", "10.10125", "USD"
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, valid); !errors.Is(err, ErrStoreReadOnly) || state.posts.Load() != 0 {
+		t.Fatalf("protected refund sent: %v posts=%d", err, state.posts.Load())
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", false); err != nil {
+		t.Fatal(err)
+	}
 	result, err := c.service.ExecuteClaimAction(ctx, c.owner, valid)
 	if err != nil || result.State != "submitted" || result.Amount == "" || result.Percentage == "" || state.posts.Load() != 1 {
 		t.Fatalf("partial offer should be submitted, not marked refunded: %+v err=%v posts=%d", result, err, state.posts.Load())
@@ -256,6 +265,24 @@ func TestClaimActionOptionsAndPartialRefundUsesExactPlatformOfferPostgres(t *tes
 	other := claimActionRequest(c, "refund", "33333333-3333-4333-8333-333333333333")
 	if _, err := c.service.ExecuteClaimAction(ctx, c.owner, other); !errors.Is(err, ErrClaimActionUnknown) || state.posts.Load() != 1 {
 		t.Fatalf("active partial refund did not fence a second action: %v posts=%d", err, state.posts.Load())
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "operations", false); err != nil {
+		t.Fatal(err)
+	}
+	reads := len(c.calls())
+	paused, err := c.service.RecheckClaimAction(ctx, c.owner, target)
+	if !errors.Is(err, ErrStoreOperationsPaused) || paused.State != result.State || paused.CheckReason != result.CheckReason || len(c.calls()) != reads {
+		t.Fatalf("paused readback changed receipt or sent request: %+v %v", paused, err)
+	}
+	recovered, err := c.service.RecoverClaimAction(ctx, c.owner, target, valid.RequestID)
+	if err != nil || recovered.Operation == nil || recovered.Operation.State != result.State || recovered.Operation.CheckReason != result.CheckReason || len(c.calls()) != reads {
+		t.Fatalf("paused recovery lost original receipt: %+v %v", recovered, err)
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "operations", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.service.SetStoreOperationPreference(ctx, c.owner, c.store, "read_only", true); err != nil {
+		t.Fatal(err)
 	}
 	state.mu.Lock()
 	state.expected[1]["status"] = "rejected"

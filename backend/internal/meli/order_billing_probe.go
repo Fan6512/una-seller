@@ -114,6 +114,7 @@ func (s *Service) ProbeBillingByPack(ctx context.Context, owner, store string, s
 
 // A collector can supply a sanitized batch item instead of re-fetching Billing.
 func (s *Service) probeBillingByPack(ctx context.Context, owner, store string, scope OrderScope, packID string, preloaded *BillingOrderPreview) (BillingProbeReport, error) {
+	ctx = withStoreOperationScope(ctx, owner, store, false)
 	if !validUUID(owner) || !validUUID(store) || !orderScopeValid(scope) || !billingIDsValid([]string{packID}) {
 		return BillingProbeReport{}, ErrOrderBillingInvalid
 	}

@@ -95,6 +95,15 @@ func TestAfterSalesRefreshInitialLocalUnknownAndTwoPageBackfillPostgres(t *testi
 			t.Fatalf("invalid scope contacted upstream or returned %v", err)
 		}
 	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := refresh(); !errors.Is(err, ErrStoreOperationsPaused) || len(c.calls()) != 0 {
+		t.Fatalf("paused refresh: %v", err)
+	}
+	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, true); err != nil {
+		t.Fatal(err)
+	}
 	badTail.Store(true)
 	if err := refresh(); !errors.Is(err, notifications.ErrScope) {
 		t.Fatalf("mismatched tail should fail: %v", err)

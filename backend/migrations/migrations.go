@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 )
 
 //go:embed 0001_source_collections.sql
@@ -147,6 +149,18 @@ var meliClaimActionsSQL string
 //go:embed 0047_store_mode_evidence.sql
 var storeModeEvidenceSQL string
 
+//go:embed 0048_wb06e_worker_control_foundation.sql
+var wb06eWorkerControlFoundationSQL string
+
+//go:embed 0049_wb06e_batch_continuation.sql
+var wb06eBatchContinuationSQL string
+
+//go:embed 0050_after_sales_unread_hints.sql
+var afterSalesUnreadHintsSQL string
+
+//go:embed 0051_store_operation_settings.sql
+var storeOperationSettingsSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -167,6 +181,33 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}()
 	if _, err := conn.Exec(ctx, "SELECT pg_advisory_lock($1::bigint)", migrationLockKey); err != nil {
 		return fmt.Errorf("acquire migration lock: %w", err)
+	}
+	// The migration lock serializes migrators. The separate copy-worker lock
+	// excludes cooperating workers before any historical SQL is replayed.
+	// Old binaries do not participate: deployment must stop them first.
+	workerSession, err := copycontrol.TryWorkerLock(ctx, conn)
+	if err != nil {
+		return fmt.Errorf("enter copy worker maintenance: %w", err)
+	}
+	// Commit maintenance before replay, so a failure in any later SQL file
+	// leaves the contract closed. A fresh database gets the inert row in 0048.
+	// This B1 foundation intentionally does not publish a usable contract.
+	var hasControl bool
+	if err := conn.QueryRow(ctx, "SELECT to_regclass('app.meli_copy_worker_epoch') IS NOT NULL").Scan(&hasControl); err != nil {
+		return fmt.Errorf("inspect copy worker maintenance schema: %w", err)
+	}
+	if hasControl {
+		tag, err := conn.Exec(ctx, `UPDATE app.meli_copy_worker_epoch
+ SET maintenance=true,mode='off',healthy_until=NULL WHERE singleton`)
+		if err != nil {
+			return fmt.Errorf("persist copy worker maintenance: %w", err)
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("persist copy worker maintenance: expected one control row")
+		}
+	}
+	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); err != nil {
+		return err
 	}
 	_, err = conn.PgConn().Exec(ctx, initialSQL).ReadAll()
 	if err != nil {
@@ -349,5 +390,20 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	if _, err = conn.PgConn().Exec(ctx, storeModeEvidenceSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply independent store mode evidence: %w", err)
 	}
-	return nil
+	if err := copycontrol.VerifyWorkerLock(ctx, conn, workerSession); err != nil {
+		return err
+	}
+	if _, err = conn.PgConn().Exec(ctx, wb06eWorkerControlFoundationSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply WB-06E worker control foundation: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, wb06eBatchContinuationSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply WB-06E continuation schema: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, afterSalesUnreadHintsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply after-sales unread hints: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, storeOperationSettingsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply store operation settings: %w", err)
+	}
+	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

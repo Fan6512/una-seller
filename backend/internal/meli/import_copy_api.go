@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -51,6 +52,12 @@ type CopyTaskStatus struct {
 }
 
 func (s *Service) CopyTasksEnabled() bool { return s != nil && s.cfg.CopyTasksEnabled }
+
+// CopyTaskLocalAPIsEnabled is independent of dispatch readiness only for
+// the controlled candidate; each read/control rechecks DB access policy.
+func (s *Service) CopyTaskLocalAPIsEnabled() bool {
+	return s.CopyTasksEnabled() || (s != nil && s.copyWorkerAccess != nil)
+}
 
 // DisableCopyTasks is a startup-only, monotonic downgrade. Call before the
 // HTTP handler serves requests or either copy worker is started.
@@ -101,14 +108,29 @@ func (s *Service) StartCopyTask(ctx context.Context, owner string, in CopyTaskIn
 }
 
 func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskStatus, error) {
-	if !s.CopyTasksEnabled() {
+	if !s.CopyTaskLocalAPIsEnabled() {
 		return CopyTaskStatus{}, ErrCopyTasksDisabled
 	}
 	if !validUUID(owner) || !validUUID(id) {
 		return CopyTaskStatus{}, ErrCopyTaskNotFound
 	}
+	q := copyTaskReader(s.db)
+	if p := s.copyWorkerAccess; p != nil {
+		tx, err := s.db.Begin(ctx)
+		if err != nil {
+			return CopyTaskStatus{}, err
+		}
+		defer tx.Rollback(ctx)
+		if err := p.lock(ctx, tx, false, ErrCopyTasksDisabled); err != nil {
+			return CopyTaskStatus{}, err
+		}
+		if err := p.lockSingle(ctx, tx, owner, id); err != nil {
+			return CopyTaskStatus{}, err
+		}
+		q = tx
+	}
 	var out CopyTaskStatus
-	err := s.db.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
+	err := q.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='pending'),
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id AND r.state='ready'),
@@ -133,7 +155,7 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 }
 
 func (s *Service) CancelCopyTask(ctx context.Context, owner, id string) (CopyTaskStatus, error) {
-	if !s.CopyTasksEnabled() {
+	if !s.CopyTaskLocalAPIsEnabled() {
 		return CopyTaskStatus{}, ErrCopyTasksDisabled
 	}
 	current, err := s.GetCopyTask(ctx, owner, id)
@@ -167,7 +189,9 @@ func (s *Service) checkBatchWorkerSchema(ctx context.Context) error {
  JOIN pg_trigger d ON d.tgrelid=g.tgrelid AND d.tgname=r.integrity
  WHERE g.tgenabled IN ('O','A') AND d.tgenabled IN ('O','A') AND d.tgdeferrable AND d.tginitdeferred
  AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_coordinator_idx') AND i.indisvalid AND i.indisunique)
- AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_group_child_idx') AND i.indisvalid AND i.indisunique)`).Scan(&ready)
+ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_tasks_one_group_child_idx') AND i.indisvalid AND i.indisunique)
+ AND EXISTS (SELECT 1 FROM pg_index i WHERE i.indexrelid=to_regclass('app.meli_copy_batch_one_successor_idx') AND i.indisvalid AND i.indisunique)
+ AND EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgrelid=to_regclass('app.meli_copy_batches') AND g.tgname='meli_copy_batch_parent_immutable' AND g.tgenabled IN ('O','A'))`).Scan(&ready)
 	if err != nil {
 		return err
 	}
@@ -178,7 +202,7 @@ func (s *Service) checkBatchWorkerSchema(ctx context.Context) error {
 }
 
 func (s *Service) runCopyBatchCoordinatorStep(parent context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(parent, 100*time.Second)
+	ctx, cancel := copyWorkerStepContext(parent)
 	defer cancel()
 	ctx = withImportSourceLane(ctx, importSourceLaneCoordinator)
 	task, err := s.claimCopyBatchCoordinatorTask(ctx)
@@ -223,6 +247,29 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	}
 	if logger == nil {
 		logger = log.Default()
+	}
+	// Formal deployment configuration selects the controlled runtime. It
+	// never falls through to the legacy worker on policy, schema or lock
+	// failure; batch-only schema failures keep the single lane running.
+	if s.copyControl != nil {
+		if s.copyControl.mode == "off" {
+			return
+		}
+		if err := s.runCopyWorkerFormal(ctx, logger); err != nil && ctx.Err() == nil {
+			logger.Print("controlled copy worker stopped or unavailable")
+		}
+		return
+	}
+	// Only internal isolated callers can put this unexported mode key in
+	// the root context. No deployment configuration opens the new contract.
+	if mode, isolated := ctx.Value(copyWorkerEpochModeKey{}).(copycontrol.SessionMode); isolated {
+		if err := s.runCopyWorkerWithEpoch(ctx, logger, mode); err != nil && ctx.Err() == nil {
+			logger.Print("controlled copy worker stopped or unavailable")
+		}
+		return
+	}
+	if s.copyWorkerAccess != nil {
+		return // controlled policy must never fall through to the old worker
 	}
 	batch := s.CopyBatchCoordinatorEnabled()
 	if batch {

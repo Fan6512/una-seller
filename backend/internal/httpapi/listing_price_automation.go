@@ -35,6 +35,8 @@ func (a storeAPI) publishedListingPriceAutomation(w http.ResponseWriter, r *http
 	status, code := http.StatusBadGateway, "listing_price_automation_unavailable"
 	var platform meli.ListingPlatformError
 	switch {
+	case errors.Is(err, meli.ErrStoreOperationsPaused):
+		status, code = http.StatusConflict, "store_operations_paused"
 	case errors.Is(err, meli.ErrListingPriceAutomationListingMissing):
 		status, code = http.StatusNotFound, "listing_price_automation_listing_missing"
 	case errors.Is(err, meli.ErrStoreNotFound):

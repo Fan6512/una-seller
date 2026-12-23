@@ -43,7 +43,7 @@ export function storeToolbarModes(store: StoreConnection): string {
 }
 
 export function shouldEnsureStoreMode(store: StoreConnection, now = Date.now()): boolean {
-  if (store.status !== "connected" || store.marketplaces_status !== "verified" || !store.marketplaces.length) return false;
+  if (store.operations_enabled === false || store.status !== "connected" || store.marketplaces_status !== "verified" || !store.marketplaces.length) return false;
   if (store.operation_mode_status === "pending") return true;
   return (store.operation_mode_status === "failed" || store.operation_mode_status === "verifying") &&
     Number.isFinite(Date.parse(store.operation_mode_retry_at ?? "")) && Date.parse(store.operation_mode_retry_at ?? "") <= now;
@@ -60,7 +60,7 @@ export function storeModeStatusLabel(store: StoreConnection, checking = false): 
 
 // Original publication recovery is independent of automatic operating evidence.
 export function canRecoverPublicationMode(store: StoreConnection): boolean {
-  return store.status === "connected" && store.marketplaces_status === "verified" &&
+  return store.operations_enabled !== false && store.status === "connected" && store.marketplaces_status === "verified" &&
     store.marketplaces.length > 0 && (!store.publication_mode_checked_at ||
       !store.publication_mode || store.publication_mode === "undetermined");
 }

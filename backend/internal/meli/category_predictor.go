@@ -19,7 +19,7 @@ var cbtCategoryID = regexp.MustCompile(`^CBT[0-9]{1,15}$`)
 // Never skip it and incorrectly claim that no store is connected.
 func preferredCBTStore(stores []Store) string {
 	for _, store := range stores {
-		if store.Status == "connected" || store.Status == "token_expired" {
+		if store.OperationsEnabled && (store.Status == "connected" || store.Status == "token_expired") {
 			return store.ID
 		}
 	}
@@ -53,6 +53,7 @@ func (s *Service) PredictCBTCategories(ctx context.Context, owner, editedEnglish
 	if storeID == "" {
 		return nil, ErrCBTPredictorStore
 	}
+	readCtx = withStoreOperationScope(readCtx, owner, storeID, false)
 	auth, err := s.RequireStoreConnection(readCtx, owner, storeID)
 	if err != nil {
 		return nil, err

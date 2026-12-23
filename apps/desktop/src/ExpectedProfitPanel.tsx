@@ -24,10 +24,10 @@ const reasons: Record<string, string> = {
   ready: "已核算（非实际结算）",
 };
 
-const collectionReasons: Record<string, string> = {attempts_exhausted:"采集重试已耗尽",provider_read_failed:"平台读取失败",request_busy:"请求繁忙",rate_limited:"平台限流",request_interrupted:"请求中断",billing_unavailable:"账单尚不可用",invalid_saved_preview:"缓存证据无效",estimate_gate_rejected:"费用或归属证据不足"};
+const collectionReasons: Record<string, string> = {attempts_exhausted:"采集重试已耗尽",provider_read_failed:"平台读取失败",store_paused:"店铺已暂停",request_busy:"请求繁忙",rate_limited:"平台限流",request_interrupted:"请求中断",billing_unavailable:"账单尚不可用",invalid_saved_preview:"缓存证据无效",estimate_gate_rejected:"费用或归属证据不足"};
 
-export default function ExpectedProfitPanel({order, scope, disabled, billingChecked}: {
-  order: OrderRecord; scope: OrderScope | null; disabled: boolean; billingChecked: number | null;
+export default function ExpectedProfitPanel({order, scope, disabled, billingChecked,protectedManual=false}: {
+  order: OrderRecord; scope: OrderScope | null; disabled: boolean; billingChecked: number | null; protectedManual?:boolean;
 }) {
   const [data,setData]=useState<ExpectedProfit|null>(null);
   const [net,setNet]=useState("");
@@ -64,7 +64,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
   },[path,order.status,order.last_updated,order.purchase_cost_cny,billingChecked,refresh]);
   useEffect(()=>()=>{action.current?.abort();},[path]);
   async function save(clear: boolean) {
-    if (!path || loadedPath.current!==path || !data || disabled || loading || needsRefresh || action.current) return;
+    if (!path || loadedPath.current!==path || !data || disabled || protectedManual || loading || needsRefresh || action.current) return;
     const onlyCost=costOnly && !clear;
     if (!clear && ((!onlyCost && (!data.can_confirm || !/^-?(0|[1-9][0-9]{0,15})(\.[0-9]{1,8})?$/.test(net))) ||
         (onlyCost && !(data.can_set_packing_cost || data.can_set_extra_cost)) || !/^(0|[1-9][0-9]{0,11})(\.[0-9]{1,2})?$/.test(extra))) {
@@ -78,7 +78,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     try {
       const value=await storeRequest<ExpectedProfit>(path,"POST",AbortSignal.any([request.signal,AbortSignal.timeout(10000)]),false,
         JSON.stringify({revision:data.revision,net_usd:clear||onlyCost?"":net,packing_cost_cny:clear?"":extra,clear,confirmed:true,...(onlyCost?{packing_cost_only:true}:{})}),
-        (_code,status)=>status===409?"订单、账单或确认记录已变化，请刷新核对":"预计净额保存未确认，请刷新核对");
+        (code,status)=>code==="store_operations_paused"?"店铺已停用，本次未保存":code==="store_read_only"?"店铺处于只读保护，本次未保存": status===409?"订单、账单或确认记录已变化，请刷新核对":"预计净额保存未确认，请刷新核对");
       if (!request.signal.aborted) {setData(value);setEditing(false);setCostOnly(false);}
     } catch(problem) {
       if (!request.signal.aborted) {setError(problem instanceof Error?problem.message:"保存结果未确认，请刷新核对");setNeedsRefresh(true);}
@@ -121,27 +121,27 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     <div className="orders-finance-actions">
       <button type="button" className="orders-table-action" disabled={disabled || busy || loading || !path}
         onClick={()=>setRefresh(n=>n+1)}>刷新</button>
-      {data?.can_confirm && !editing && <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+      {data?.can_confirm && !editing && <button type="button" className="orders-table-action" disabled={protectedManual || disabled || busy || loading || needsRefresh}
         onClick={()=>{if(!data)return;setCostOnly(false);setNet(isEstimate?"":data.net_usd??"");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>核实净额</button>}
       {(data?.can_set_packing_cost || data?.can_set_extra_cost) && !editing && <button type="button" className="orders-table-action"
-        disabled={disabled || busy || loading || needsRefresh}
+        disabled={protectedManual || disabled || busy || loading || needsRefresh}
         onClick={()=>{if(!data)return;setCostOnly(true);setNet("");setExtra(data.packing_cost_cny??data.extra_cny??"");setEditing(true);}}>编辑打包成本</button>}
       {data?.has_confirmation && !editing && <details className="orders-finance-more">
         <summary>更多</summary>
-        <button type="button" className="orders-table-action" disabled={disabled || busy || loading || needsRefresh}
+        <button type="button" className="orders-table-action" disabled={protectedManual || disabled || busy || loading || needsRefresh}
           onClick={()=>void save(true)}>清除净额确认</button>
       </details>}
     </div>
     {editing && (costOnly?(data?.can_set_packing_cost || data?.can_set_extra_cost):data?.can_confirm) &&
       <div className="orders-finance-editor">
         {!costOnly && <label>预计净回款（USD）
-          <input value={net} inputMode="decimal" disabled={busy||disabled} onChange={e=>setNet(e.target.value)}/>
+          <input value={net} inputMode="decimal" disabled={busy||disabled||protectedManual} onChange={e=>setNet(e.target.value)}/>
         </label>}
         <label>打包成本（CNY）
-          <input value={extra} inputMode="decimal" placeholder="0" disabled={busy||disabled} onChange={e=>setExtra(e.target.value)}/>
+          <input value={extra} inputMode="decimal" placeholder="0" disabled={busy||disabled||protectedManual} onChange={e=>setExtra(e.target.value)}/>
         </label>
         <div className="orders-finance-actions">
-          <button type="button" className="orders-table-action" disabled={busy||disabled||loading||needsRefresh}
+          <button type="button" className="orders-table-action" disabled={busy||disabled||protectedManual||loading||needsRefresh}
             onClick={()=>void save(false)}>保存</button>
           <button type="button" className="orders-table-action" disabled={busy} onClick={()=>setEditing(false)}>取消</button>
         </div>

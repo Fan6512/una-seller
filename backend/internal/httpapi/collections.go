@@ -67,6 +67,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
 	mux.HandleFunc("/api/v1/account/store-site-visibility", s.storeSiteVisibility)
+	mux.HandleFunc("/api/v1/account/store-operation-settings", s.storeOperationSettings)
 	if translator != nil {
 		s.localizeCategoryAttributes = func(ctx context.Context, rules meli.CategoryRules) map[string]string {
 			return translator.translateCategoryRules(ctx, rules)
@@ -78,9 +79,14 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/stores/copy-tasks", api.copyTaskRoute(storeService, "start"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}", api.copyTaskRoute(storeService, "status"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}/cancel", api.copyTaskRoute(storeService, "cancel"))
-	mux.HandleFunc("/api/v1/stores/copy-batches", api.copyBatchRoute(storeService, "create"))
+	mux.HandleFunc("POST /api/v1/stores/copy-batches", api.copyBatchRoute(storeService, "create"))
+	mux.HandleFunc("GET /api/v1/stores/copy-batches", api.copyBatchHistoryRoute(storeService))
+	mux.HandleFunc("GET /api/v1/stores/copy-batches/capabilities", api.copyBatchCapabilitiesRoute(storeService))
 	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}", api.copyBatchRoute(storeService, "status"))
 	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/cancel", api.copyBatchRoute(storeService, "cancel"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/pause", api.copyBatchRoute(storeService, "pause"))
+	mux.HandleFunc("/api/v1/stores/copy-batches/{batch}/resume", api.copyBatchRoute(storeService, "resume"))
+	mux.HandleFunc("POST /api/v1/stores/copy-batches/{batch}/continue", api.copyBatchContinueRoute(storeService))
 	mux.HandleFunc("/api/v1/stores", s.stores)
 	mux.HandleFunc("/api/v1/stores/operations-summary", s.operationsSummary)
 	mux.HandleFunc("/api/v1/stores/oauth/start", s.start)

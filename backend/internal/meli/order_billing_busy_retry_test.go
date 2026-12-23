@@ -222,3 +222,10 @@ func TestBillingPassRemainingBudget(t *testing.T) {
 		}
 	})
 }
+
+func TestBillingStorePauseBeforeRequestRefundable(t *testing.T) {
+	reason, refundable := billingCollectionFailureReason(ErrStoreOperationsPaused)
+	if reason != "store_paused" || !refundable {
+		t.Fatalf("unsent pause must refund: %s/%t", reason, refundable)
+	}
+}

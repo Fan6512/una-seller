@@ -14,6 +14,7 @@ import (
 // Use the established CBT pack-envelope search parser and official request
 // coordinator. Only IDs are returned; every detail is re-read by the worker.
 func (s *Service) SearchDiscoveryOrders(ctx context.Context, scope notifications.DiscoveryScope, from, to time.Time, offset int) (notifications.DiscoveryPage, error) {
+	ctx = withStoreOperationScope(ctx, scope.OwnerID, scope.StoreID, false)
 	ctx = backgroundOrderRead(ctx)
 	if !orderScopeValid(OrderScope{Site: scope.Site, Logistic: scope.Logistic}) || !from.Before(to) || offset < 0 {
 		return notifications.DiscoveryPage{}, ErrOrderInvalidResponse

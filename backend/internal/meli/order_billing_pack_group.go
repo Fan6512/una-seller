@@ -339,7 +339,7 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 		return out, ErrOrderBusy
 	}
 	var row tokenSnapshot
-	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,refresh_lock::text,marketplaces,marketplaces_status FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.lock, &row.marketsJSON, &row.marketsStatus)
+	err = tx.QueryRow(ctx, `SELECT seller_id,status,access_token_ciphertext,access_token_expires_at,refresh_lock::text,marketplaces,marketplaces_status,NOT operations_enabled FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid`, store, owner).Scan(&row.sellerID, &row.status, &row.accessCipher, &row.expires, &row.lock, &row.marketsJSON, &row.marketsStatus, &row.operationsPaused)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrOrderNotFound
 	}
@@ -370,6 +370,9 @@ func (s *Service) ProbeBillingPackGroup(ctx context.Context, owner, store string
 		current, err := s.snapshot(ctx, owner, store)
 		if err != nil {
 			return packGroupSnapshotError(err)
+		}
+		if current.operationsPaused {
+			return ErrStoreOperationsPaused
 		}
 		if current.lock != nil || current.status != row.status ||
 			current.sellerID != row.sellerID || current.marketsStatus != row.marketsStatus ||

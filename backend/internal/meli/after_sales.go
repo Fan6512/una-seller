@@ -41,9 +41,11 @@ type AfterSalesItem struct {
 }
 
 type AfterSalesPage struct {
-	Items      []AfterSalesItem `json:"items"`
-	NextCursor string           `json:"next_cursor,omitempty"`
-	CanRefresh bool             `json:"can_refresh,omitempty"`
+	Items       []AfterSalesItem       `json:"items"`
+	NextCursor  string                 `json:"next_cursor,omitempty"`
+	CanRefresh  bool                   `json:"can_refresh,omitempty"`
+	CanOpen     bool                   `json:"can_open,omitempty"`
+	UnreadHints []AfterSalesUnreadHint `json:"unread_hints,omitempty"`
 }
 
 type afterSalesCursor struct {
@@ -114,7 +116,11 @@ func validAfterSalesSiteID(siteID string) bool {
 // ListAfterSales reads only locally persisted, owner-scoped webhook projections.
 // It never calls Mercado Libre and does not mark messages or questions as read.
 func (s *Service) ListAfterSales(ctx context.Context, owner, storeID, siteID, kind, status string, limit int, cursor string) (AfterSalesPage, error) {
-	return s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+	page, err := s.listAfterSales(ctx, owner, storeID, siteID, kind, status, "", "", limit, cursor)
+	if err == nil && s.cfg.AfterSalesExplicitOpenEnabled && kind == "message" && cursor == "" {
+		page.UnreadHints, err = s.listAfterSalesUnreadHints(ctx, owner, storeID, siteID)
+	}
+	return page, err
 }
 
 // ListAfterSalesConversation reads only an exact local seller/site/pack slice.
@@ -125,7 +131,12 @@ func (s *Service) ListAfterSalesConversation(ctx context.Context, owner, storeID
 		return AfterSalesPage{}, ErrInvalidAfterSalesFilter
 	}
 	page, err := s.listAfterSales(ctx, owner, storeID, siteID, "message", "", sellerID, packID, limit, cursor)
-	page.CanRefresh = s.cfg.AfterSalesConversationSyncEnabled
+	messageAllowed := err == nil && s.requireStoreMessages(ctx, owner, storeID) == nil
+	page.CanRefresh = messageAllowed && s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
+	if messageAllowed && s.cfg.AfterSalesExplicitOpenEnabled && s.requireStoreAction(ctx, owner, storeID, storePlatformSideEffect, true) == nil {
+		_, proofErr := exactAfterSalesOrderPack(ctx, s.db, owner, storeID, packScope{siteID, sellerID, packID})
+		page.CanOpen = proofErr == nil
+	}
 	return page, err
 }
 
@@ -204,7 +215,8 @@ SELECT kind,store_id,site_id,seller_id,resource_id,related_id,status,stage,claim
  WHERE a.owner_user_id=e.owner_user_id AND a.store_id=e.store_id::uuid AND a.site_id=e.site_id AND a.seller_id=e.seller_id AND a.kind=e.kind
  AND a.conversation_id=CASE WHEN e.kind='message' THEN e.related_id ELSE e.resource_id END
  AND (a.revision=e.resource_id OR a.state IN ('unknown','reserved','verifying'))
- ORDER BY (a.state IN ('unknown','reserved','verifying')) DESC,a.created_at DESC LIMIT 1),'')
+ ORDER BY (a.state IN ('unknown','reserved','verifying')) DESC,a.created_at DESC LIMIT 1),''),
+ COALESCE((SELECT c.operations_enabled AND NOT c.read_only_protection AND (e.kind<>'message' OR c.messages_enabled) FROM app.meli_store_connections c WHERE c.owner_user_id=e.owner_user_id AND c.id=e.store_id::uuid),false)
 FROM events e
 WHERE owner_user_id=$1::uuid
   AND ($2='' OR store_id=$2)
@@ -222,17 +234,23 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 	items := make([]AfterSalesItem, 0, limit+1)
 	for rows.Next() {
 		var item AfterSalesItem
+		var allowed bool
 		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.SellerID, &item.ResourceID, &item.RelatedID,
 			&item.Status, &item.Stage, &item.ClaimType, &item.ReasonCode, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
 			&item.CreatedAt, &item.CheckedAt, &item.TimeKind, &item.DueAt, &item.DueKind, &item.SellerMandatory, &item.ActionResponsible,
-			&item.ClaimEvidence, &item.EvidenceCurrent, &item.ReplyState); err != nil {
+			&item.ClaimEvidence, &item.EvidenceCurrent, &item.ReplyState, &allowed); err != nil {
 			return AfterSalesPage{}, err
 		}
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
 		item.CanClaimActions = item.Kind == "claim" && s.cfg.AfterSalesClaimActionsEnabled
 		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
 		if packID != "" && after == nil && len(items) == 0 && item.Direction == "incoming" && item.Status == "available" && item.Body != "" {
-			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled
+			item.CanReply = s.cfg.AfterSalesPackRepliesEnabled && s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled
+		}
+		if !allowed {
+			item.CanReadClaim = false
+			item.CanClaimActions = false
+			item.CanReply = false
 		}
 		if item.ReplyState != "" {
 			item.CanReply = false

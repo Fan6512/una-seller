@@ -222,6 +222,7 @@ func validateCustomerNotice(n customerNotice) (customerNotice, error) {
 }
 
 func (s *Service) prepareCustomerNotification(ctx context.Context, job notifications.Job) (notifications.VerifiedResource, error) {
+	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, job.Topic == messageTopic)
 	ctx = backgroundOrderRead(ctx)
 	if !notifications.ValidResourceID(job.Topic, job.ResourceID) {
 		return notifications.VerifiedResource{}, notifications.ErrScope
@@ -231,12 +232,17 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	case "marketplace_questions":
 		prefix = "/marketplace/questions/"
 	case messageTopic:
-		if !s.cfg.AfterSalesConversationSyncEnabled {
+		if !s.cfg.AfterSalesConversationSyncEnabled && !s.cfg.AfterSalesExplicitOpenEnabled {
 			// Never fall back to an upstream read with unknown read-receipt behavior.
 			return notifications.VerifiedResource{}, &notifications.Deferred{Cause: ErrAfterSalesSyncDisabled, Reason: notifications.DeferMessageSyncDisabled, Delay: time.Minute}
 		}
 	default:
 		return notifications.VerifiedResource{}, notifications.ErrScope
+	}
+	if job.Topic == messageTopic {
+		if err := s.requireStoreMessages(ctx, job.OwnerID, job.StoreID); err != nil {
+			return notifications.VerifiedResource{}, notificationAuthError(err)
+		}
 	}
 	auth, err := s.RequireStoreConnection(ctx, job.OwnerID, job.StoreID)
 	if err != nil {
@@ -246,6 +252,9 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
 	if job.Topic == messageTopic {
+		if s.cfg.AfterSalesExplicitOpenEnabled {
+			return s.prepareUnreadHints(ctx, job, auth)
+		}
 		return s.preparePackNotification(ctx, job, auth)
 	}
 	checked := time.Now().UTC().Truncate(time.Microsecond)

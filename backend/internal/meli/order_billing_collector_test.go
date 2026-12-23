@@ -580,6 +580,8 @@ func TestBillingCollectorMultiScopeFailureIsolation(t *testing.T) {
 		delay  time.Duration
 		reason string
 	}{
+		{"unsent_pause", false, ErrStoreOperationsPaused, 0, billing.Interval, "store_paused"},
+		{"partial_sent_pause", true, ErrStoreOperationsPaused, 1, billing.RetryInterval, "store_paused"},
 		{"unsent_timeout", false, context.DeadlineExceeded, 0, billing.Interval, "request_interrupted"},
 		{"sent_timeout", true, context.DeadlineExceeded, 1, billing.RetryInterval, "request_interrupted"},
 		{"unsent_429", false, &OrderRateLimitError{}, 0, billing.RetryInterval, "rate_limited"},

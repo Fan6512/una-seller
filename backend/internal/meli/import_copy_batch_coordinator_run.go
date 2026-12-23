@@ -262,7 +262,7 @@ func (p *copyBatchProbe) migrated(owner string, a importSelectionAnchors, get im
 func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoordinatorTask) error {
 	ctx = withImportSourceLane(ctx, importSourceLaneCoordinator)
 	budget := s.newCopyBatchCoordinatorGETBudget(task)
-	step, cancel := context.WithTimeoutCause(ctx, copyBatchCoordinatorStepTimeout, ErrCopyBatchCoordinatorStepYield)
+	step, cancel := copyWorkerReadContext(ctx, time.Now().Add(copyBatchCoordinatorStepTimeout), ErrCopyBatchCoordinatorStepYield)
 	defer cancel()
 	var created time.Time
 	var reserved int
@@ -313,7 +313,7 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 	if len(task.Checkpoint) > 0 {
 		// Children may have transferred planning proofs to final evidence
 		// since the last checkpoint. Reconcile under the batch guard before I/O.
-		tx, err := s.db.Begin(step)
+		tx, err := s.beginCopyWorkerTx(step)
 		if err != nil {
 			return err
 		}
@@ -376,6 +376,11 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		p := copyBatchProbe{work: &w, budget: budget, reserved: reserved, remaining: len(pending) - i - 1, merchant: r.merchant}
 		previous := w.Progress
 		result, err := s.readCopyBatchIdentityMode(step, task.Owner, r.selection, &w.Progress, nil, &p)
+		if errors.Is(err, ErrStoreOperationsPaused) {
+			w.Progress = previous
+			code = "store_paused"
+			break
+		}
 		if err != nil {
 			return err
 		}
@@ -383,6 +388,11 @@ func (s *Service) runCopyBatchCoordinator(ctx context.Context, task copyBatchCoo
 		var remote ListingPlatformError
 		if errors.Is(cause, errCopyBatchCoordinatorLeaseLost) || errors.Is(cause, errCopyBatchGETReservationUnknown) {
 			return cause
+		}
+		if errors.Is(cause, ErrStoreOperationsPaused) {
+			w.Progress = previous
+			code = "store_paused"
+			break
 		}
 		if errors.Is(cause, ErrCopyBatchCapacityExceeded) {
 			code = "batch_capacity_exceeded"
@@ -556,13 +566,18 @@ func (s *Service) saveCopyBatchWork(parent context.Context, task copyBatchCoordi
 }
 
 func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyBatchCoordinatorTask, pending []copyBatchPending, w copyBatchWork, code string, delay time.Duration, commit func(pgx.Tx, context.Context) error) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+	ctx, cancel := copyWorkerLocalCleanupContext(parent, 5*time.Second)
 	defer cancel()
-	tx, err := s.db.Begin(ctx)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback(ctx)
+	if copyWorkerEpochFromContext(ctx) != nil {
+		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return err
+		}
+	}
 	var ids []string
 	partitions := map[string][]copyBatchPending{}
 	incomplete := map[string]bool{}
@@ -768,12 +783,15 @@ func (s *Service) saveCopyBatchWorkWithCommit(parent context.Context, task copyB
 		outcome = "partial"
 	}
 	if _, err = tx.Exec(ctx, `UPDATE app.meli_copy_batches SET identity_evidence_bytes=$3,state=$4,
- finished_at=CASE WHEN $4 IN ('resolving','copying') THEN NULL ELSE clock_timestamp() END,updated_at=clock_timestamp()
+ finished_at=CASE WHEN $4 IN ('resolving','copying') THEN NULL ELSE clock_timestamp() END,
+ paused_at=CASE WHEN $4 IN ('resolving','copying') THEN paused_at ELSE NULL END,
+ control_version=control_version+CASE WHEN $4 NOT IN ('resolving','copying') AND paused_at IS NOT NULL THEN 1 ELSE 0 END,
+ updated_at=clock_timestamp()
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, total, outcome); err != nil {
 		return err
 	}
 	if err = commit(tx, ctx); err != nil {
-		readCtx, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		readCtx, stop := copyWorkerCleanupContext(parent, 5*time.Second)
 		defer stop()
 		_ = tx.Rollback(readCtx)
 		var saved bool
@@ -841,7 +859,21 @@ func releaseCopyBatchMerchant(ctx context.Context, tx pgx.Tx, task copyBatchCoor
  WHERE owner_user_id=$1::uuid AND id=$2::uuid`, task.Owner, task.BatchID, p); err != nil {
 		return err
 	}
+	proofSet, proofErr := loadContinuationProofSet(ctx, tx, task.Owner, task.BatchID)
+	if proofErr != nil && !errors.Is(proofErr, ErrCopyBatchContinuationBlocked) {
+		return proofErr
+	}
 	for _, group := range plan.Groups {
+		for _, sel := range group.Selections {
+			a := w.Rows[ordinals[sel]].Anchor
+			proof := w.Proofs[merchant+"/"+a.Identity.Key.ID]
+			if err := errors.Join(proofErr, proofSet.check(a, proof)); err != nil {
+				if !errors.Is(err, ErrCopyBatchContinuationBlocked) {
+					return err
+				}
+				blockCopyBatchGroup(&group, "identity_conflict")
+			}
+		}
 		key := group.Key.Source
 		representative := ordinals[group.Representative]
 		proof := w.Proofs[merchant+"/"+key.ID]
