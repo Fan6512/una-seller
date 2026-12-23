@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
@@ -32,8 +33,8 @@ func (a storeAPI) importPublishedListingDraft(w http.ResponseWriter, r *http.Req
 		Site     string `json:"site_id"`
 		Logistic string `json:"logistic_type"`
 	}
-	if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
-		writeError(w, 400, "invalid import source")
+	if !collections.ValidUserID(store) || dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF {
+		writeJSON(w, 400, map[string]string{"error": "listing_import_identity", "code": "listing_import_identity"})
 		return
 	}
 	result, err := a.service.ImportPublishedListingDraft(r.Context(), owner, store, meli.ListingScope{Site: in.Site, Logistic: in.Logistic}, item)

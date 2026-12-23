@@ -1,6 +1,6 @@
 # 已刊登商品导入产品库
 
-状态：首版隔离研发候选，待精确 CI、独立审核及负责人合并批准；未生产验收。涉及现有 WB-02（产品库）、PUB-06A（已刊登同步）及 WB-06（可复用的复制能力）。不新增固定功能 ID。
+状态：#302 已合并、待真实验收；涉及 WB-02（产品库）、PUB-06A（已刊登同步）和 WB-06（复用的复制识别能力），不新增固定功能 ID。
 
 ## 目标与操作流程
 
@@ -31,3 +31,9 @@
 - 桌面支持失败后同源重试、原草稿回读、查看并继续现有产品编辑器；保留已刊登编辑器脏稿守卫。产品来源区展示明确缺项，原始描述和来源报价不作为刊登事实。Windows 原生、真实平台、生产 DB/迁移、正式发布均 NOT RUN。
 
 - 本地 Go 定向投影、站点刊登缺项回归及变更包编译通过；历史 98e9b6d3 常规 CI [51239811639](https://github.com/Fan6512/una-seller/actions/runs/51239811639) 全绿，仅证明旧纯缓存候选，不能替代本轮。新增 HTTP PG17 模拟官方 GET 测试：选定 Legacy/UP 七字段、图片和规格关联、并发同源、跨 owner、UUID、读保护/暂停、读中停用、官方身份冲突拒绝、编辑后重入零 GET、零POST且零 Worker；另在既有模拟刊登 PG fixture 添加“真实导入草稿→缺项拒绝零POST/预留→现有 CAS 补齐同一草稿→新目标审批→一 POST/真实回读”验收3。新 PG 用例本机未连接隔离测试数据库，编译通过、实际执行待精确 CI。TypeScript、Vite 构建、原 ordersScope Chromium 行为测试通过（503 后同一来源重试只打开原草稿）；未修改已有门槛。
+
+## #302 final verified evidence
+
+- Final HEAD `f45f0bf981f261322caa51610c88b860c4f161df`: [exact CI 51243260628](https://github.com/Fan6512/una-seller/actions/runs/51243260628) SUCCESS; independent review passed. The selected-source import checks live owner/store/site/merchant/child mapping, token and expiry before each GET; explicit identity contradictions fail closed. The isolated import, incomplete-draft rejection and same-draft simulated publication/readback tests passed.
+- Squash merged as `9bf9cadc2e50c64327759e26c281ee4a30ad60bb`: [main CI 51248326080](https://github.com/Fan6512/una-seller/actions/runs/51248326080) SUCCESS. Earlier CI and review evidence above remain historical, not the final candidate.
+- Real platform, independent original-image asset retention, native Windows and production migration/deployment remain NOT RUN; no automatic publication or Worker activation.

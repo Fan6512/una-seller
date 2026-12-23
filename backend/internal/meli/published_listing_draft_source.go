@@ -185,7 +185,7 @@ func (s *Service) enrichPublishedDraft(ctx context.Context, owner string, snap p
 		q := url.Values{"site_id": {src.SiteID}, "logistic_type": {src.LogisticType}}
 		descPath = "/marketplace/items/" + anchors.parentID + "/description?" + q.Encode()
 	}
-	if draft.Description == "" {
+	if draft.Description == "" || slices.Contains(draft.PublishedListingSource.Missing, "description_language") {
 		if err = get(descPath, &desc); err != nil {
 			if errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrListingAuthorizationChanged) {
 				return collections.OwnProduct{}, err

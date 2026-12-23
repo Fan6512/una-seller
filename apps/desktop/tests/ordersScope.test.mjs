@@ -135,6 +135,7 @@ window.fetch = (path, options) => {
     importRequests.push({pathname,method:options.method,body:JSON.parse(options.body)});
     return Promise.resolve(importRequests.length===1
       ? Response.json({error:"listing_import_unavailable"}, {status:503})
+      : importRequests.length===2 ? Response.json({error:"listing_import_unverified",code:"listing_import_unverified"}, {status:403})
       : Response.json({product_id:"imported-draft",created:false}));
   }
   if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
@@ -1105,13 +1106,16 @@ try {
   await waitFor(()=>importButton()&&!importButton().disabled,"import draft action missing");
   flushSync(()=>importButton().click());
   await waitFor(()=>document.body.textContent.includes("不会重复导入"),"uncertain import recovery missing");
+  assert(!document.querySelector('[role="alert"]').textContent.includes("。。"),"duplicate punctuation");
+  flushSync(()=>importButton().click());
+  await waitFor(()=>document.querySelector('[role="alert"]')?.textContent==="来源店铺或站点授权尚未核实。","known authorization error should give exact Chinese guidance");
   flushSync(()=>importButton().click());
   await waitFor(()=>document.body.textContent.includes("已存在草稿，未覆盖人工修改"),"same source import readback missing");
   const readDraft=[...document.querySelectorAll("button")].find(b=>b.textContent==="查看草稿");
   flushSync(()=>readDraft.click());
-  assert(openedDraft==="imported-draft"&&importRequests.length===2&&
+  assert(openedDraft==="imported-draft"&&importRequests.length===3&&
     importRequests[0].method==="POST"&&importRequests[0].body.site_id==="MLB"&&
-    JSON.stringify(importRequests[0])===JSON.stringify(importRequests[1]),"retry did not retain exact source or open prior draft");
+    JSON.stringify(importRequests[0])===JSON.stringify(importRequests[1])&&JSON.stringify(importRequests[0])===JSON.stringify(importRequests[2]),"retry did not retain exact source or open prior draft");
   const editor = document.querySelector("textarea.published-edit-textarea");
   flushSync(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, "Unsaved listing title");

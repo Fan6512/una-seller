@@ -19,6 +19,7 @@ var ErrIndependentCopyInvalid = errors.New("invalid independent product copy")
 // It is immutable through normal product draft edits.
 type PublishedListingSource struct {
 	StoreID           string     `json:"store_id"`
+	StoreName         string     `json:"store_name,omitempty"` // Current owner-scoped display label, populated only on read.
 	SiteID            string     `json:"site_id"`
 	LogisticType      string     `json:"logistic_type"`
 	MerchantID        string     `json:"merchant_id"`

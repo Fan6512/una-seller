@@ -82,13 +82,18 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	}
 	var p OwnProduct
 	var bullets, images, variants, listingJSON, publishedSource []byte
+	var sourceStoreName string
 	err := s.DB.QueryRow(ctx, `SELECT id::text,source_product_id::text,source_platform,source_site,source_url,source_title,
     title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
-    EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed'), published_listing_source
-    FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
+    EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed'), published_listing_source,
+    COALESCE((SELECT COALESCE(NULLIF(BTRIM(c.display_name),''),NULLIF(BTRIM(c.nickname),''),'')
+        FROM app.meli_store_connections c WHERE c.owner_user_id=$2::uuid
+        AND c.id::text=p.published_listing_source->>'store_id'
+        AND c.seller_id=p.published_listing_source->>'merchant_id'),'')
+    FROM app.own_products p WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
 		Scan(&p.ID, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
 			&p.Title, &p.Description, &p.Notes, &p.Price, &p.Currency, &p.Category, &bullets, &images, &variants,
-			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &publishedSource)
+			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &publishedSource, &sourceStoreName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwnProduct{}, ErrNotFound
 	}
@@ -110,6 +115,9 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	if len(publishedSource) > 0 {
 		if err = json.Unmarshal(publishedSource, &p.PublishedListingSource); err != nil {
 			return OwnProduct{}, err
+		}
+		if p.PublishedListingSource != nil {
+			p.PublishedListingSource.StoreName = sourceStoreName
 		}
 	}
 	return p, nil

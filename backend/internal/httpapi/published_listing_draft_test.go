@@ -71,8 +71,11 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
    VALUES($1::uuid,$2,'connected',$3,$3,now()+interval '1 hour','[{"user_id":678903,"site_id":"MLB","logistic_type":"remote"},{"user_id":678904,"site_id":"MLM","logistic_type":"remote"}]'::jsonb,'verified',true,false) RETURNING id::text`, owner, seller, access).Scan(id); err != nil {
 			t.Fatal(err)
 		}
+		if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET display_name=$2,nickname=$3 WHERE id=$1::uuid", *id, []string{"Source shop", ""}[i], []string{"Nickname A", "Nickname B"}[i]); err != nil {
+			t.Fatal(err)
+		}
 		if _, err = db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
-   VALUES ($1::uuid,'MLB','remote','MLB1','{"id":"MLB1","site_id":"MLB","seller_id":678903,"partial":true,"title":"Source title","category_id":"MLB123","price":123.45,"currency_id":"BRL","available_quantity":7,"pictures":[{"id":"PIC","secure_url":"https://example.invalid/pic.jpg"}],"attributes":[{"id":"BRAND","value_name":"Example"}],"variations":[{"id":99,"seller_custom_field":"SKU1","attribute_combinations":[{"id":"COLOR","value_name":"Black"}]}]}'::jsonb),
+   VALUES ($1::uuid,'MLB','remote','MLB1','{"id":"MLB1","site_id":"MLB","seller_id":678903,"partial":true,"title":"Source title","description":"Cached raw description","category_id":"MLB123","price":123.45,"currency_id":"BRL","available_quantity":7,"pictures":[{"id":"PIC","secure_url":"https://example.invalid/pic.jpg"}],"attributes":[{"id":"BRAND","value_name":"Example"}],"variations":[{"id":99,"seller_custom_field":"SKU1","attribute_combinations":[{"id":"COLOR","value_name":"Black"}]}]}'::jsonb),
    ($1::uuid,'MLM','remote','MLM2','{"id":"MLM2","site_id":"MLM","seller_id":678904,"partial":true}'::jsonb),
    ($1::uuid,'MLB','remote','MLB3','{"id":"MLB3","site_id":"MLB","seller_id":999999}'::jsonb),
    ($1::uuid,'MLB','remote','MLB5','{"id":"MLB5","site_id":"MLB","seller_id":678903}'::jsonb),
@@ -180,8 +183,11 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 	if status, _ := call(h, "GET", url, body); status != 405 {
 		t.Fatalf("GET: %d", status)
 	}
-	if status, _ := call(h, "POST", url, `{"site_id":"MLB","logistic_type":"remote","title":"fake"}`); status != 400 {
-		t.Fatalf("unknown field: %d", status)
+	if status, result := call(h, "POST", url, `{"site_id":"MLB","logistic_type":"remote","title":"fake"}`); status != 400 || result["error"] != "listing_import_identity" || result["code"] != result["error"] {
+		t.Fatalf("unknown field: %d %v", status, result)
+	}
+	if status, result := call(h, "POST", path("not-a-uuid", "MLB1"), body); status != 400 || result["error"] != "listing_import_identity" || result["code"] != result["error"] {
+		t.Fatalf("invalid UUID: %d %v", status, result)
 	}
 	otherHandler := HandlerWithCollections(cs, stubVerifier{id: other}, service)
 	if status, _ := call(otherHandler, "POST", url, body); status != 404 {
@@ -209,7 +215,7 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	if p.Title != "Source title" || p.Price != nil || p.Currency != nil || p.ListingFields.CategoryID != "CBT416197" || p.ListingFields.Titles.Preferred() != "" ||
-		p.PublishedListingSource == nil || p.PublishedListingSource.ListingID != "MLB1" || p.PublishedListingSource.SourcePrice != "123.45" ||
+		p.PublishedListingSource == nil || p.PublishedListingSource.ListingID != "MLB1" || p.PublishedListingSource.StoreName != "Source shop" || p.PublishedListingSource.SourcePrice != "123.45" ||
 		len(p.Images) != 1 || len(p.PublishedListingSource.SourceImages) != 1 || p.ListingFields.WeightG != "200" || p.ListingFields.LengthCM != "10" || p.Description != "Original source details" || p.ListingFields.Descriptions == nil || p.ListingFields.Descriptions.Portuguese != "Descrição certa" || p.PublishedListingSource.OfficialReads != 3 || p.ManagedCopyImages || p.ListingFields.Variants == nil || len(*p.ListingFields.Variants) != 1 || len((*p.ListingFields.Variants)[0].ImageURLs) != 1 {
 		t.Fatalf("imported product projection: %+v", p)
 	}
@@ -232,6 +238,21 @@ func TestPublishedListingDraftImportPostgres(t *testing.T) {
 	}
 	if status, result := call(h, "POST", path(secondStore, "MLB1"), body); status != 200 || result["product_id"] == id {
 		t.Fatalf("separate store %d %v", status, result)
+	} else {
+		second, err := cs.GetOwnProduct(ctx, owner, result["product_id"].(string))
+		if err != nil || second.PublishedListingSource == nil || second.PublishedListingSource.StoreName != "Nickname B" {
+			t.Fatalf("nickname fallback: %+v %v", second, err)
+		}
+		if _, err = cs.GetOwnProduct(ctx, other, second.ID); err != collections.ErrNotFound {
+			t.Fatalf("cross owner product detail: %v", err)
+		}
+		if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET nickname=NULL WHERE id=$1::uuid", secondStore); err != nil {
+			t.Fatal(err)
+		}
+		second, err = cs.GetOwnProduct(ctx, owner, second.ID)
+		if err != nil || second.PublishedListingSource == nil || second.PublishedListingSource.StoreName != "" {
+			t.Fatalf("missing shop name should not fabricate: %+v %v", second, err)
+		}
 	}
 	if status, result := call(h, "POST", path(store, "MLM2"), `{"site_id":"MLM","logistic_type":"remote"}`); status != 200 || result["product_id"] == id {
 		t.Fatalf("incomplete draft %d %v", status, result)

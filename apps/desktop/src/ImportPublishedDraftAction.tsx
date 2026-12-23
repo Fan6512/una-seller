@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { authLifetime } from "./auth";
-import { storeRequest } from "./stores";
+import { storeRequest, StoreRequestError } from "./stores";
 import { Button } from "./ui";
 
 type Props={store:string;site:string;logistic:string;item:string;disabled?:boolean;onOpenProduct:(id:string)=>void};
@@ -10,7 +10,7 @@ const errors:Record<string,string>={
   listing_import_not_found:"未在当前授权店铺与站点找到此商品。",
   listing_import_identity:"来源商品身份无法确认，请先核实已刊登资料。",
   listing_import_unverified:"来源店铺或站点授权尚未核实。",
-  listing_import_unavailable:"暂时无法确认导入结果。可按原商品再次查找或导入，不会重复创建。",
+  listing_import_unavailable:"暂时无法确认导入结果。可按同一商品重试查找原草稿，不会重复导入。",
 };
 export default function ImportPublishedDraftAction({store,site,logistic,item,disabled,onOpenProduct}:Props){
   const [busy,setBusy]=useState(false);
@@ -29,7 +29,7 @@ export default function ImportPublishedDraftAction({store,site,logistic,item,dis
       if(typeof value.product_id!=="string"||!value.product_id)throw new Error("未能取得产品库草稿编号，请按原商品重新查找。");
       setResult(value);
     }catch(e){
-      if(!lifetime.aborted)setError((e instanceof Error ? e.message+"。" : "")+"可按同一商品重试查找原草稿，不会重复导入。");
+      if(!lifetime.aborted)setError((e instanceof StoreRequestError && e.status===401) ? e.message : (e instanceof StoreRequestError && e.code && errors[e.code]) ? errors[e.code] : errors.listing_import_unavailable);
     }finally{active.current=false;setBusy(false)}
   }
   return <div>
