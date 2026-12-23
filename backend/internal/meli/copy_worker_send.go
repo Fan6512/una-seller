@@ -138,6 +138,9 @@ func (s *Service) reserveCopyWorkerCoordinatorSend(ctx context.Context, task cop
 		if err := lockCopyStore(ctx, tx, task.Owner, selection.StoreID, row, time.Second); err != nil {
 			return err
 		}
+		if err := requireLockedCopyBatchOperations(ctx, tx, task.Owner, task.BatchID); err != nil {
+			return err
+		}
 		// Bind actual selected coordinate before reserving the original
 		// Batch GET budget. Selection coordinates are immutable in 0043.
 		var selected bool
@@ -168,6 +171,9 @@ func (s *Service) reserveCopyWorkerChildSend(ctx context.Context, c *copyBatchCh
 			return ErrListingAuthorizationChanged
 		}
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, time.Second); err != nil {
+			return err
+		}
+		if err := requireLockedCopyBatchOperations(ctx, tx, c.Owner, c.Batch); err != nil {
 			return err
 		}
 		tag, err := tx.Exec(ctx, copyBatchChildGETReservationSQL,

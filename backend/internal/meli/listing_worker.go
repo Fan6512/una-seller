@@ -93,8 +93,17 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 			persistDuration.Milliseconds(), time.Since(started).Milliseconds(), timing.failedPhase)
 	}()
 
+	if err := parent.Err(); err != nil {
+		return false, err
+	}
 	claimStarted := time.Now()
-	claim, claimErr := s.claimListingTask(parent)
+	// An already-started claim must be allowed to return its exact lease, even
+	// if shutdown races its autocommit. Otherwise a second worker slot can
+	// acquire a just-released row but lose the lease token to parent cancellation.
+	// This bounded DB-only admission does not extend any provider request.
+	claimCtx, stopClaim := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+	claim, claimErr := s.claimListingTask(claimCtx)
+	stopClaim()
 	claimDuration = time.Since(claimStarted)
 	if errors.Is(claimErr, pgx.ErrNoRows) {
 		return false, nil
@@ -115,6 +124,9 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 			logger.Printf("listing sync shutdown lease cleanup failed: %s", listingWorkerErrorCode(cleanupErr))
 		}
 	}()
+	if err := parent.Err(); err != nil {
+		return true, err
+	}
 	ctx, cancel := context.WithTimeout(parent, 45*time.Second)
 	defer cancel()
 	ctx = withListingWorkerRequestGate(ctx)

@@ -64,7 +64,12 @@ func (w *CopyImageWorker) claim(ctx context.Context) (copyImageClaim, error) {
  FROM app.media_refs r
  JOIN app.meli_copy_tasks t ON t.owner_user_id=r.owner_user_id AND t.product_id=r.own_product_id
  AND t.state='completed'
- WHERE r.state='pending' AND r.copy_next_due_at<=clock_timestamp()
+ JOIN app.meli_store_connections sc ON sc.id=t.store_id AND sc.owner_user_id=t.owner_user_id
+ WHERE sc.operations_enabled AND NOT EXISTS (
+ SELECT 1 FROM app.meli_copy_tasks ct LEFT JOIN app.meli_store_connections cs ON cs.id=ct.store_id AND cs.owner_user_id=ct.owner_user_id
+ WHERE ct.owner_user_id=r.owner_user_id AND ct.product_id=r.own_product_id AND ct.state='completed'
+ AND NOT COALESCE(cs.operations_enabled,false))
+ AND r.state='pending' AND r.copy_next_due_at<=clock_timestamp()
  AND (r.copy_lease_until IS NULL OR r.copy_lease_until<=clock_timestamp())
  ORDER BY r.copy_next_due_at,r.created_at,r.own_product_id,r.variant_key,r.position
  LIMIT 1 FOR UPDATE OF r SKIP LOCKED)
@@ -81,6 +86,34 @@ func (w *CopyImageWorker) claim(ctx context.Context) (copyImageClaim, error) {
 		&c.owner, &c.product, &c.variant, &c.position, &c.source, &c.lease, &c.attempts, &state)
 	c.closed = state == "failed"
 	return c, err
+}
+
+// A fresh owner/product/source permit is checked immediately before download.
+// Once this read admits work, completion of that attempt is in-flight and the
+// ordinary immutable asset/lease receipt can settle even if the store pauses.
+func (w *CopyImageWorker) downloadPermitted(ctx context.Context, c copyImageClaim) (bool, error) {
+	var ok bool
+	err := w.db.QueryRow(ctx, `SELECT COALESCE(bool_and(COALESCE(sc.operations_enabled,false)),false)
+ FROM app.meli_copy_tasks t LEFT JOIN app.meli_store_connections sc ON sc.id=t.store_id AND sc.owner_user_id=t.owner_user_id
+ WHERE t.owner_user_id=$1::uuid AND t.product_id=$2::uuid AND t.state='completed'
+ AND EXISTS (SELECT 1 FROM app.media_refs r WHERE r.owner_user_id=$1::uuid AND r.own_product_id=$2::uuid
+ AND r.variant_key=$3 AND r.position=$4 AND r.source_url=$5 AND r.copy_lease_token=$6::uuid
+ AND r.state='pending' AND r.copy_lease_until>clock_timestamp())`, c.owner, c.product, c.variant, c.position, c.source, c.lease).Scan(&ok)
+	return ok, err
+}
+func (w *CopyImageWorker) releaseBeforeDownload(ctx context.Context, c copyImageClaim) error {
+	tag, err := w.db.Exec(ctx, `UPDATE app.media_refs SET copy_lease_token=NULL,copy_lease_until=NULL,
+ copy_attempts=copy_attempts-1,copy_next_due_at=clock_timestamp(),copy_error_code='store_paused'
+ WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND variant_key=$3 AND position=$4
+ AND source_url=$5 AND copy_lease_token=$6::uuid AND state='pending' AND copy_attempts=$7 AND copy_attempts>0`,
+		c.owner, c.product, c.variant, c.position, c.source, c.lease, c.attempts)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errors.New("copy image lease lost")
+	}
+	return nil
 }
 
 // Lock the product and then fence the exact pending slot by owner, URL and
@@ -119,6 +152,15 @@ func (w *CopyImageWorker) step(parent context.Context) (bool, error) {
 	}
 	if err != nil || c.closed {
 		return err == nil, err
+	}
+	allowed, err := w.downloadPermitted(ctx, c)
+	if err != nil {
+		return true, err
+	}
+	if !allowed {
+		cleanup, stop := context.WithTimeout(context.WithoutCancel(parent), 5*time.Second)
+		defer stop()
+		return true, w.releaseBeforeDownload(cleanup, c)
 	}
 	var asset *string
 	code, retry := "download_retry", true

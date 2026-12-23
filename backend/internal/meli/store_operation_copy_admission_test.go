@@ -66,6 +66,22 @@ func TestStorePauseCopyAdmissionPostgres(t *testing.T) {
 	if err != nil || coordinator.BatchID != batch {
 		t.Fatalf("resumed coordinator: %+v %v", coordinator, err)
 	}
+	if _, err := s.updateStoreOperationPreference(ctx, owner, store, false, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, coordinator); !errors.Is(err, ErrStoreOperationsPaused) {
+		t.Fatalf("paused claimed coordinator reserved: %v", err)
+	}
+	var reserved int
+	if err := db.QueryRow(ctx, `SELECT provider_get_attempts_reserved FROM app.meli_copy_batches WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, batch).Scan(&reserved); err != nil || reserved != 0 {
+		t.Fatalf("paused reservation charged: %d %v", reserved, err)
+	}
+	if _, err := s.updateStoreOperationPreference(ctx, owner, store, false, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.reserveCopyBatchCoordinatorGET(ctx, coordinator); err != nil {
+		t.Fatalf("resumed claim reservation: %v", err)
+	}
 	if _, err = s.enqueueCopyTask(ctx, owner, store, "db000000-0000-4000-8000-000000000003", scope, "MLB900704"); err != nil {
 		t.Fatalf("resumed single: %v", err)
 	}

@@ -22,9 +22,15 @@ func seedCopyImageProduct(t *testing.T, ctx context.Context, tx pgx.Tx, owner st
  VALUES ($1::uuid,'mercadolibre','MLB','https://example.invalid/product','source','copy image fixture') RETURNING id::text`, owner).Scan(&product); err != nil {
 		t.Fatal(err)
 	}
+	// The worker now checks the actual store's persisted operation setting.
+	var store, merchant string
+	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,status)
+ VALUES($1::uuid,(10000000000000000000::numeric+abs(hashtextextended(gen_random_uuid()::text,0)::numeric))::text,'disconnected') RETURNING id::text,seller_id`, owner).Scan(&store, &merchant); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := tx.Exec(ctx, `INSERT INTO app.meli_copy_tasks
  (owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,state,product_id,finished_at)
- VALUES ($1::uuid,gen_random_uuid(),gen_random_uuid(),'123','456','MLB','remote','MLB123','completed',$2::uuid,clock_timestamp())`, owner, product); err != nil {
+ VALUES ($1::uuid,gen_random_uuid(),$3::uuid,$4,'456','MLB','remote','MLB123','completed',$2::uuid,clock_timestamp())`, owner, product, store, merchant); err != nil {
 		t.Fatal(err)
 	}
 	return product
@@ -99,10 +105,34 @@ func TestCopyImageWorkerPostgres(t *testing.T) {
 		}
 		return asset
 	}
-	for i := 0; i < 2; i++ {
-		seedCopyImageRef(t, ctx, tx, owner, product, i)
-		step()
+	seedCopyImageRef(t, ctx, tx, owner, product, 0)
+	setEnabled := func(enabled bool) {
+		t.Helper()
+		if _, err := tx.Exec(ctx, `UPDATE app.meli_store_connections SET operations_enabled=$3 WHERE owner_user_id=$1::uuid AND id=(SELECT store_id FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND product_id=$2::uuid)`, owner, product, enabled); err != nil {
+			t.Fatal(err)
+		}
 	}
+	setEnabled(false)
+	if worked, err := w.step(ctx); worked || err != nil || calls != 0 {
+		t.Fatalf("paused image claim: %t %v calls=%d", worked, err, calls)
+	}
+	setEnabled(true)
+	claimed, err := w.claim(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	setEnabled(false)
+	if ok, err := w.downloadPermitted(ctx, claimed); ok || err != nil {
+		t.Fatalf("paused claimed image permit: %t %v", ok, err)
+	}
+	if err := w.releaseBeforeDownload(ctx, claimed); err != nil {
+		t.Fatal(err)
+	}
+	check(0, "pending", "store_paused", 0)
+	setEnabled(true)
+	step()
+	seedCopyImageRef(t, ctx, tx, owner, product, 1)
+	step()
 	first, second := check(0, "ready", "", 1), check(1, "ready", "", 1)
 	if *first != *second {
 		t.Fatal("same owner original not deduplicated")

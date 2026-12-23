@@ -69,7 +69,7 @@ func (p PostgresInbox) CompensationSweep(ctx context.Context, appID string) erro
 	)
 	SELECT store_id::text,owner_user_id::text,parent_id,child_id,topic,resource FROM due
 	WHERE NOT EXISTS (SELECT 1 FROM app.meli_order_read_coordination WHERE application_id=$1 AND retry_until>now())
-	  AND (SELECT count(*) FROM app.meli_notification_jobs WHERE application_id=$1 AND dead_at IS NULL)<32
+	  AND (SELECT count(*) FROM app.meli_notification_jobs j WHERE j.application_id=$1 AND j.dead_at IS NULL AND `+activeNotificationJobSQL+`)<32
 	ORDER BY checked ASC NULLS FIRST,store_id,topic,resource LIMIT 8`, appID)
 	if err != nil {
 		return err

@@ -432,6 +432,10 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 		result.Cause = err
 		return result, nil
 	}
+	if row.operationsPaused {
+		result.Cause = ErrStoreOperationsPaused
+		return result, nil
+	}
 	if row.marketsStatus != "verified" || !sellerID.MatchString(row.sellerID) || !sellerID.MatchString(child) {
 		result.Cause = ErrSiteNotAuthorized
 		return result, nil
@@ -539,7 +543,7 @@ func (s *Service) readCopyBatchIdentityMode(ctx context.Context, owner string, s
 	// outcome. Do not issue a second query on its expired context or risk
 	// obscuring whether the GET budget was charged.
 	var joinedReadError interface{ Unwrap() []error }
-	if errors.Is(readErr, errCopyBatchGETReservationUnknown) ||
+	if errors.Is(readErr, ErrStoreOperationsPaused) || errors.Is(readErr, errCopyBatchGETReservationUnknown) ||
 		errors.Is(readErr, errCopyBatchCoordinatorLeaseLost) || errors.Is(readErr, context.Canceled) ||
 		errors.As(readErr, &joinedReadError) {
 		result.Cause = readErr

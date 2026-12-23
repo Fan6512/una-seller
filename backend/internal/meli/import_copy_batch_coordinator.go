@@ -339,10 +339,11 @@ func (s *Service) reserveCopyBatchCoordinatorGETWithCommit(ctx context.Context, 
 	}
 	defer tx.Rollback(ctx)
 
-	if copyWorkerEpochFromContext(ctx) != nil {
-		if _, err := lockCopyWorkerBatchStores(ctx, tx, task.Owner, task.BatchID); err != nil {
-			return err
-		}
+	if err := s.lockCopyBatchOperationStores(ctx, tx, task.Owner, task.BatchID); err != nil {
+		return err
+	}
+	if err := requireLockedCopyBatchOperations(ctx, tx, task.Owner, task.BatchID); err != nil {
+		return err
 	}
 	reserved, err := reserveCopyBatchCoordinatorGETTx(ctx, tx, task)
 	if err != nil {

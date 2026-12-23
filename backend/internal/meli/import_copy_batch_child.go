@@ -98,9 +98,22 @@ func (s *Service) reserveCopyBatchChildGET(ctx context.Context, c *copyBatchChil
 	if c.Reserved >= copyBatchCoordinatorMaxGET {
 		return errCopyBatchGETCapacity
 	}
-	tag, err := s.copyWorkerChildMutationExec(ctx, c, copyBatchChildGETReservationSQL,
-		c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+	tx, err := s.beginCopyWorkerTx(ctx)
 	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	if err := s.lockCopyBatchOperationStores(ctx, tx, c.Owner, c.Batch); err != nil {
+		return err
+	}
+	if err := requireLockedCopyBatchOperations(ctx, tx, c.Owner, c.Batch); err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, copyBatchChildGETReservationSQL, c.Owner, c.Batch, c.Group, c.ID, c.Lease, c.Reserved, c.Digest)
+	if err != nil {
+		return errors.Join(errCopyBatchGETReservationUnknown, err)
+	}
+	if err := tx.Commit(ctx); err != nil {
 		return errors.Join(errCopyBatchGETReservationUnknown, err)
 	}
 	if tag.RowsAffected() != 1 {
@@ -178,6 +191,9 @@ func (s *Service) readCopyBatchChild(ctx context.Context, c *copyBatchChild) err
 		}
 		return copyBatchChildLocalReadError(ctx, err)
 	}
+	if row.operationsPaused {
+		return ErrStoreOperationsPaused
+	}
 	if child != c.Child || row.sellerID != c.Merchant || row.marketsStatus != "verified" {
 		return ErrListingAuthorizationChanged
 	}
@@ -237,7 +253,7 @@ func (c *copyBatchChild) readAndProve(markets []Marketplace, fresh importGetter,
 			if err == nil && (dst.Plain != nil || dst.Translated != nil || dst.Text != nil) {
 				return nil
 			}
-			if err != nil && (importSegmentRetryable(err) || errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, errCopyBatchGETReservationUnknown) || errors.Is(err, ErrCopyBatchCapacityExceeded) || errors.Is(err, ErrImportCheckpointLimit)) {
+			if err != nil && (errors.Is(err, ErrStoreOperationsPaused) || importSegmentRetryable(err) || errors.Is(err, ErrCopyBatchCoordinatorStepYield) || errors.Is(err, errCopyBatchGETReservationUnknown) || errors.Is(err, ErrCopyBatchCapacityExceeded) || errors.Is(err, ErrImportCheckpointLimit)) {
 				return err
 			}
 			// A broken description changes no identity links.
@@ -823,6 +839,9 @@ func (s *Service) processCopyBatchChild(parent context.Context) (bool, error) {
 		case errors.Is(cause, errCopyBatchGETReservationUnknown):
 			// Only a new, fenced claim can recover an unconfirmed reservation.
 			return true, cause
+		case errors.Is(cause, ErrStoreOperationsPaused):
+			// Preserve the last durable checkpoint and original migration/retry reason.
+			return true, s.releaseCopyBatchChild(ctx, &c, c.ErrorCode, time.Second, c.Checkpoint, false)
 		case errors.Is(cause, errCopyLeaseLost):
 			return true, nil
 		case waiting:

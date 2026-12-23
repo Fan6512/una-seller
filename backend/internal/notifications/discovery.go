@@ -174,7 +174,7 @@ func (p PostgresInbox) reserveDiscovery(ctx context.Context, appID string) (disc
 			  AND NOT EXISTS (SELECT 1 FROM app.meli_notification_cooldowns x
 			    WHERE x.store_id=d.store_id AND x.owner_user_id=d.owner_user_id AND x.parent_seller_id=d.parent_seller_id
 			      AND x.application_id=$1 AND x.available_at>now())
-			  AND (SELECT count(*) FROM app.meli_notification_jobs WHERE application_id=$1 AND dead_at IS NULL)<32
+			  AND (SELECT count(*) FROM app.meli_notification_jobs j WHERE j.application_id=$1 AND j.dead_at IS NULL AND `+activeNotificationJobSQL+`)<32
 			  AND (d.window_to IS NOT NULL OR d.completed_to<date_trunc('second',now())-interval '2 minutes')
 			ORDER BY d.next_due_at,d.store_id,d.site_id,d.logistic_type,d.seller_id
 			LIMIT 1 FOR UPDATE OF d SKIP LOCKED

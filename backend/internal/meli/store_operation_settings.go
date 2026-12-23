@@ -62,6 +62,42 @@ const copyBatchStoresEnabledSQL = `NOT EXISTS (
  JOIN app.meli_store_connections sc ON sc.owner_user_id=bs.owner_user_id AND sc.id=bs.store_id
  WHERE bs.owner_user_id=b.owner_user_id AND bs.batch_id=b.id AND NOT sc.operations_enabled)`
 
+// Legacy reservations previously validated the exact batch/lease themselves.
+// Acquire existing source rows for the pause fence without silently changing
+// their missing-batch or authorization error contract. Controlled reservations
+// retain the stronger existing epoch and allowlist lock.
+func (s *Service) lockCopyBatchOperationStores(ctx context.Context, tx pgx.Tx, owner, batch string) error {
+	if copyWorkerEpochFromContext(ctx) != nil {
+		_, err := lockCopyWorkerBatchStores(ctx, tx, owner, batch)
+		return err
+	}
+	ids, err := copyBatchChainStoreIDs(ctx, tx, owner, batch)
+	if err != nil {
+		return err
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	_, err = lockCopyBatchPartitionStores(ctx, tx, owner, ids)
+	return err
+}
+
+// The caller has already locked the batch chain's store rows in UUID order.
+// A rejected reservation has sent nothing; an earlier committed permit remains
+// in-flight and must finish with its original response/unknown receipt.
+func requireLockedCopyBatchOperations(ctx context.Context, tx pgx.Tx, owner, batch string) error {
+	var enabled bool
+	err := tx.QueryRow(ctx, `SELECT NOT EXISTS (SELECT 1 FROM app.meli_copy_batches b
+ WHERE b.owner_user_id=$1::uuid AND b.id=$2::uuid AND NOT (`+copyBatchStoresEnabledSQL+`))`, owner, batch).Scan(&enabled)
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return ErrStoreOperationsPaused
+	}
+	return nil
+}
+
 // checkLockedStoreOperations reads the preference under the same transaction
 // that already holds the store row for the existing admission/send contract.
 // Do not use a transaction lock across external HTTP.
