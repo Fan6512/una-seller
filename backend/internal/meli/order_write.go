@@ -20,7 +20,7 @@ func upsertOrderRecord(ctx context.Context, tx orderWriter, store string, scope 
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO app.meli_orders
+	tag, err := tx.Exec(ctx, `INSERT INTO app.meli_orders
 (store_id,site_id,logistic_type,seller_id,order_id,pack_id,status,currency_id,total_amount,date_created,last_updated,shipment_id,order_items)
 VALUES($1::uuid,$2,$3,$4,$5,NULLIF($6,''),$7,$8,$9::numeric,$10,$11,NULLIF($12,''),$13::jsonb)
 ON CONFLICT (store_id,site_id,logistic_type,seller_id,order_id) DO UPDATE
@@ -32,5 +32,8 @@ order_items=`+orderItemsWithSavedImages("EXCLUDED.order_items", "meli_orders.ord
 WHERE app.meli_orders.last_updated<=EXCLUDED.last_updated`,
 		store, scope.Site, scope.Logistic, childSeller, rec.ID, rec.PackID, rec.Status,
 		rec.CurrencyID, rec.TotalAmount, rec.DateCreated, rec.LastUpdated, rec.ShipmentID, string(items))
-	return err
+	if err != nil || tag.RowsAffected() == 0 {
+		return err
+	}
+	return enqueueOrderListingBackfills(ctx, tx, store, scope, childSeller, rec)
 }

@@ -381,6 +381,11 @@ func (timing listingGETTiming) attrs(ctx context.Context) []any {
 	}
 }
 
+// A scoped read can revalidate its exact authorization at the dispatch
+// boundary after pacing, without holding a transaction across HTTP.
+type listingReadPermitKey struct{}
+type listingReadPermit func(context.Context) error
+
 func (s *Service) listingGET(ctx context.Context, token, path string, target any, timing *listingGETTiming) (int, error) {
 	return s.listingGETWithClient(ctx, s.client, token, path, target, timing)
 }
@@ -426,7 +431,7 @@ func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client,
 	// Controlled copy already owns a durable per-send permit. Do not turn a
 	// committed slot into an artificial UNKNOWN by checking a second policy here.
 	if copyWorkerEpochFromContext(ctx) == nil {
-		if permit, ok := ctx.Value(publishedDraftReadPermitKey{}).(publishedDraftReadPermit); ok {
+		if permit, ok := ctx.Value(listingReadPermitKey{}).(listingReadPermit); ok {
 			if err := permit(ctx); err != nil {
 				return 0, err
 			}

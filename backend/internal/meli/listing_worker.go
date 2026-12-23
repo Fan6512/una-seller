@@ -13,8 +13,9 @@ import (
 )
 
 // RunListingWorker runs one bounded worker process with two scope slots.
-// Both goroutines share the same request gate and upstream cooldown; the
-// database claim excludes a scope that already has an active lease.
+// Both goroutines share the same request gate and upstream cooldown. The
+// full-scan claim excludes overlapping full scans; independent one-item
+// backfill work uses the very same two slots and admission cadence.
 func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	if logger == nil {
 		logger = log.Default()
@@ -25,13 +26,26 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 	var workers sync.WaitGroup
 	for i := 0; i < listingWorkerMaxInFlight; i++ {
 		workers.Add(1)
-		go func() {
+		go func(preferBackfill bool) {
 			defer workers.Done()
 			for ctx.Err() == nil {
 				if err := s.listingWorkerRequests.waitCooldown(ctx); err != nil {
 					return
 				}
-				worked, err := s.runListingTaskStepWithLogger(ctx, logger)
+				var worked bool
+				var err error
+				if preferBackfill {
+					worked, err = s.runOrderListingBackfillStep(ctx)
+					if !worked && err == nil {
+						worked, err = s.runListingTaskStepWithLogger(ctx, logger)
+					}
+				} else {
+					worked, err = s.runListingTaskStepWithLogger(ctx, logger)
+					if !worked && err == nil {
+						worked, err = s.runOrderListingBackfillStep(ctx)
+					}
+				}
+				preferBackfill = !preferBackfill
 				if err != nil && !worked && !errors.Is(err, context.Canceled) {
 					logger.Printf("listing sync worker step failed: %s", listingWorkerErrorCode(err))
 				}
@@ -45,7 +59,7 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 					}
 				}
 			}
-		}()
+		}(i%2 == 0)
 	}
 	<-ctx.Done()
 	workers.Wait()

@@ -70,7 +70,7 @@ func (s *Service) RefreshOneOrder(ctx context.Context, owner, store string, scop
 	if !allowed {
 		return OrderRecord{}, ErrOrderAuthorizationChanged
 	}
-	_, err = tx.Exec(ctx, `UPDATE app.meli_orders SET
+	tag, err := tx.Exec(ctx, `UPDATE app.meli_orders SET
  pack_id=NULLIF($6,''),status=$7,currency_id=$8,total_amount=$9::numeric,
  last_updated=$10,shipment_id=NULLIF($11,''),order_items=`+orderItemsWithSavedImages("$12::jsonb", "meli_orders.order_items")+`,updated_at=now(),
  shipment_snapshot=CASE WHEN shipment_id=NULLIF($11,'') THEN shipment_snapshot END
@@ -81,6 +81,11 @@ func (s *Service) RefreshOneOrder(ctx context.Context, owner, store string, scop
 		record.LastUpdated, record.ShipmentID, string(items))
 	if err != nil {
 		return OrderRecord{}, err
+	}
+	if tag.RowsAffected() != 0 {
+		if err := enqueueOrderListingBackfills(ctx, tx, store, scope, childID, record); err != nil {
+			return OrderRecord{}, err
+		}
 	}
 	if err = tx.Commit(ctx); err != nil {
 		return OrderRecord{}, err

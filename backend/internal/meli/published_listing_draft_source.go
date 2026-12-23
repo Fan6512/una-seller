@@ -16,12 +16,6 @@ import (
 
 const publishedDraftMaxGET = 4
 
-// This permit belongs only to the selected-source import. Like the existing
-// store read permit, it admits a single request without holding a transaction
-// across HTTP. Recheck at dispatch, not before waiting for the request gate.
-type publishedDraftReadPermitKey struct{}
-type publishedDraftReadPermit func(context.Context) error
-
 func (s *Service) checkPublishedDraftReadPermit(ctx context.Context, owner string, snap publishedDraftSnapshot, scope ListingScope) error {
 	row, child, err := listingScopeFromReader(ctx, s.db, owner, snap.source.StoreID, scope)
 	if err != nil {
@@ -70,7 +64,7 @@ func (s *Service) enrichPublishedDraft(ctx context.Context, owner string, snap p
 	// Same shared GET pacing/cooldown as the existing copy reader. No retries
 	// hidden inside the budget; selected item, parent, UP, description only.
 	readScope := withStoreOperationScope(ctx, owner, src.StoreID, false)
-	readScope = context.WithValue(readScope, publishedDraftReadPermitKey{}, publishedDraftReadPermit(func(ctx context.Context) error {
+	readScope = context.WithValue(readScope, listingReadPermitKey{}, listingReadPermit(func(ctx context.Context) error {
 		return s.checkPublishedDraftReadPermit(ctx, owner, snap, scope)
 	}))
 	readCtx, cancel := context.WithTimeout(readScope, 13*time.Second)
