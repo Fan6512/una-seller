@@ -426,7 +426,11 @@ func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client,
 	// Controlled copy already owns a durable per-send permit. Do not turn a
 	// committed slot into an artificial UNKNOWN by checking a second policy here.
 	if copyWorkerEpochFromContext(ctx) == nil {
-		if err := s.checkStoreReadPermit(ctx); err != nil {
+		if permit, ok := ctx.Value(publishedDraftReadPermitKey{}).(publishedDraftReadPermit); ok {
+			if err := permit(ctx); err != nil {
+				return 0, err
+			}
+		} else if err := s.checkStoreReadPermit(ctx); err != nil {
 			return 0, err
 		}
 	}
