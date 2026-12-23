@@ -161,6 +161,9 @@ var afterSalesUnreadHintsSQL string
 //go:embed 0051_store_operation_settings.sql
 var storeOperationSettingsSQL string
 
+//go:embed 0052_published_listing_drafts.sql
+var publishedListingDraftsSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -404,6 +407,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, storeOperationSettingsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply store operation settings: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publishedListingDraftsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply published listing drafts: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

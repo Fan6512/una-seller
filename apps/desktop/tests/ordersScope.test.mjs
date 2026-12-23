@@ -97,6 +97,7 @@ let cloudHiddenSites = [];
 let cloudSiteUnavailable = false;
 const cloudSiteWrites = [];
 const operationWrites = [];
+const importRequests = [];
 let holdSiteWrite = false;
 let denySiteWrite = false;
 let pendingSiteFailure;
@@ -129,6 +130,12 @@ window.fetch = (path, options) => {
     if (!item) return Promise.resolve(Response.json({}, {status:404}));
     item.display_name=JSON.parse(options.body).display_name;
     return Promise.resolve(Response.json({display_name:item.display_name}));
+  }
+  if (pathname.endsWith("/published-listings/MLB123/import-draft")) {
+    importRequests.push({pathname,method:options.method,body:JSON.parse(options.body)});
+    return Promise.resolve(importRequests.length===1
+      ? Response.json({error:"listing_import_unavailable"}, {status:503})
+      : Response.json({product_id:"imported-draft",created:false}));
   }
   if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
   if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
@@ -332,6 +339,7 @@ try {
   const backgroundSample={id:"r",title:"Long shop name ".repeat(10),description:"发现 100/100 · 处理 24/100",progress:.62,status:"running",
     scopes:[{id:"s",label:"MLB",description:"处理 24/100",status:"运行中",progress:.62}]};
   let listingNav=0, storeSettingsNav=0;
+  let openedDraft="";
   const openStoreSettings=()=>{storeSettingsNav++;};
   const storeSettingsButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="前往店铺管理"&&!b.closest("[hidden]"));
   function Shell({ page = "orders", visible = true }) {
@@ -344,7 +352,7 @@ try {
             React.createElement("div", {hidden: !visible}, page === "orders"
               ? React.createElement(OrdersPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { active++; return () => active--; }})
               : page === "stores" ? React.createElement(StoresPage)
-                : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { return () => {}; }})),
+                : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, onOpenOwnProduct:(id,guard)=>{if(guard())openedDraft=id;}, installingUpdate: false, beginSync() { return () => {}; }})),
             React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
               React.createElement("button", {id: "toolbar-focus-target"}, "Focus target"),
               React.createElement("div", {style: {height: 900}}))))));
@@ -1093,6 +1101,17 @@ try {
     !document.querySelector(".published-top-filters select"), "duplicate published scope");
   flushSync(() => document.querySelector(".published-cover-button").click());
   await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
+  const importButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="导入产品库");
+  await waitFor(()=>importButton()&&!importButton().disabled,"import draft action missing");
+  flushSync(()=>importButton().click());
+  await waitFor(()=>document.body.textContent.includes("不会重复导入"),"uncertain import recovery missing");
+  flushSync(()=>importButton().click());
+  await waitFor(()=>document.body.textContent.includes("已存在草稿，未覆盖人工修改"),"same source import readback missing");
+  const readDraft=[...document.querySelectorAll("button")].find(b=>b.textContent==="查看草稿");
+  flushSync(()=>readDraft.click());
+  assert(openedDraft==="imported-draft"&&importRequests.length===2&&
+    importRequests[0].method==="POST"&&importRequests[0].body.site_id==="MLB"&&
+    JSON.stringify(importRequests[0])===JSON.stringify(importRequests[1]),"retry did not retain exact source or open prior draft");
   const editor = document.querySelector("textarea.published-edit-textarea");
   flushSync(() => {
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(editor, "Unsaved listing title");

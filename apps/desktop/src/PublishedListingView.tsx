@@ -7,6 +7,7 @@ import { hasPublishedImageRecord, publishedCardImageFallbackUrl, publishedCardIm
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
 import CopyToOwnProductAction from "./CopyToOwnProductAction";
+import ImportPublishedDraftAction from "./ImportPublishedDraftAction";
 import type { CopyTaskStore } from "./copyTaskStore";
 import { BatchCheckbox } from "./CopyBatchActions";
 import { copyBatchEnabled } from "./stores";
@@ -302,7 +303,10 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
       </section>
       {active && selected && <aside className="published-detail-wrap" ref={detailRef} aria-label="商品详情">
         <div className="published-detail-toolbar"><strong>商品详情</strong>
-          <div className="published-detail-actions">{copyTaskStore&&onOpenOwnProduct&&<CopyToOwnProductAction key={store+":"+site+":"+logistic+":"+selected.id} taskStore={copyTaskStore}
+          <div className="published-detail-actions">{onOpenOwnProduct&&site!=="CBT"&&logistic&&<ImportPublishedDraftAction key={"draft:"+store+":"+site+":"+logistic+":"+selected.id}
+            store={store} site={site} logistic={logistic} item={selected.id} disabled={!!copyDisabled}
+            onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
+          {copyTaskStore&&onOpenOwnProduct&&<CopyToOwnProductAction key={store+":"+site+":"+logistic+":"+selected.id} taskStore={copyTaskStore}
             selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
             disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
