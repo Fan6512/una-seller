@@ -89,19 +89,24 @@ func (s *Service) ProbeListingScan(ctx context.Context, expectedNickname string)
 	}
 
 	var matches int
+	var operationsPaused bool
 	var owner, nickname, parentSeller, status, marketsStatus string
 	var accessCipher, marketsJSON []byte
 	var expires *time.Time
 	if err := s.db.QueryRow(ctx, `SELECT count(*) OVER(),owner_user_id::text,nickname,seller_id,status,
-		access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status
+		access_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status,NOT operations_enabled
 		FROM app.meli_store_connections WHERE nickname=$1 ORDER BY id LIMIT 2`, expectedNickname).
-		Scan(&matches, &owner, &nickname, &parentSeller, &status, &accessCipher, &expires, &marketsJSON, &marketsStatus); err != nil {
+		Scan(&matches, &owner, &nickname, &parentSeller, &status, &accessCipher, &expires, &marketsJSON, &marketsStatus, &operationsPaused); err != nil {
 		finish()
 		return report, errors.New("listing scan probe store lookup failed")
 	}
 	if matches != 1 || nickname != expectedNickname || !sellerID.MatchString(parentSeller) {
 		finish()
 		return report, errors.New("listing scan probe store nickname is not unique or identity is invalid")
+	}
+	if operationsPaused {
+		finish()
+		return report, ErrStoreOperationsPaused
 	}
 	if err := tokenStatusError(status); err != nil {
 		finish()

@@ -80,6 +80,9 @@ func (s *Service) OpenAfterSalesConversation(ctx context.Context, owner, store, 
 	}
 	ctx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
+	if err := s.requireStoreMessages(ctx, owner, store); err != nil {
+		return AfterSalesRefreshResult{}, err
+	}
 	parent, err := exactAfterSalesOrderPack(ctx, s.db, owner, store, p)
 	if err != nil {
 		return AfterSalesRefreshResult{}, err

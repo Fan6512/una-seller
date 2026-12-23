@@ -57,10 +57,22 @@ VALUES ($1,gen_random_uuid()::text,'disconnected') RETURNING id::text`, owner).S
 		t.Fatal(err)
 	}
 	assert(StoreOperationSettings{true, false})
+	if err := s.requireStoreMessages(ctx, owner, store); !errors.Is(err, ErrStoreMessagesPaused) {
+		t.Fatalf("disabled message gate: %v", err)
+	}
 	if _, err := s.updateStoreOperationPreference(ctx, owner, store, false, false); err != nil {
 		t.Fatal(err)
 	}
 	assert(StoreOperationSettings{false, false})
+	if _, err := s.RequireStoreConnection(ctx, owner, store); !errors.Is(err, ErrStoreOperationsPaused) {
+		t.Fatalf("paused store connection: %v", err)
+	}
+	if err := s.ForceRefresh(ctx, owner, store); !errors.Is(err, ErrStoreOperationsPaused) {
+		t.Fatalf("paused forced refresh: %v", err)
+	}
+	if err := s.requireStoreMessages(ctx, owner, store); !errors.Is(err, ErrStoreOperationsPaused) {
+		t.Fatalf("paused store message gate: %v", err)
+	}
 	if _, err := s.updateStoreOperationPreference(ctx, owner, store, false, true); err != nil {
 		t.Fatal(err)
 	}

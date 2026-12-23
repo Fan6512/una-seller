@@ -29,7 +29,7 @@ func (p PostgresInbox) CompensationSweep(ctx context.Context, appID string) erro
 		LEFT JOIN app.meli_order_dispatch_sla sla ON
 		  (sla.store_id,sla.site_id,sla.logistic_type,sla.seller_id,sla.order_id)=
 		  (o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)
-		WHERE c.status='connected' AND c.marketplaces_status='verified' AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
+		WHERE c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND o.status IN ('paid','payment_required','payment_in_process','confirmed')
 		  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 		    WHERE m.value->>'user_id'=o.seller_id AND m.value->>'site_id'=o.site_id
 		      AND m.value->>'logistic_type'=o.logistic_type)

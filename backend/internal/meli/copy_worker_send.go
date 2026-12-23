@@ -119,6 +119,9 @@ func (s *Service) reserveCopyWorkerSingleSend(ctx context.Context, c copyTask, r
 		if err := lockCopyStore(ctx, tx, c.Owner, c.Store, row, time.Second); err != nil {
 			return err
 		}
+		if err := checkLockedStoreOperations(ctx, tx, c.Owner, c.Store); err != nil {
+			return err
+		}
 		return lockCopyLease(ctx, tx, c)
 	})
 }

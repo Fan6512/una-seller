@@ -9,6 +9,11 @@ import (
 
 // StoreOperationSettings is the local account-and-store preference, not
 // OAuth connection state, platform capability, or WB-06 deployment policy.
+var (
+	ErrStoreOperationsPaused = errors.New("store operations paused")
+	ErrStoreMessagesPaused   = errors.New("store message intake paused")
+)
+
 type StoreOperationSettings struct {
 	OperationsEnabled bool `json:"operations_enabled"`
 	MessagesEnabled   bool `json:"messages_enabled"`
@@ -47,4 +52,38 @@ RETURNING operations_enabled,messages_enabled`, owner, store, messagesOnly, enab
 		return out, ErrStoreNotFound
 	}
 	return out, err
+}
+
+// checkLockedStoreOperations reads the preference under the same transaction
+// that already holds the store row for the existing admission/send contract.
+// Do not use a transaction lock across external HTTP.
+func checkLockedStoreOperations(ctx context.Context, q copyTaskReader, owner, store string) error {
+	var enabled bool
+	err := q.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, store).Scan(&enabled)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrStoreNotFound
+	}
+	if err != nil {
+		return err
+	}
+	if !enabled {
+		return ErrStoreOperationsPaused
+	}
+	return nil
+}
+
+// requireStoreMessages blocks fetching new platform message content or hints.
+// Local history and setting management intentionally do not use this gate.
+func (s *Service) requireStoreMessages(ctx context.Context, owner, store string) error {
+	settings, err := s.readStoreOperationSettings(ctx, owner, store)
+	if err != nil {
+		return err
+	}
+	if !settings.OperationsEnabled {
+		return ErrStoreOperationsPaused
+	}
+	if !settings.MessagesEnabled {
+		return ErrStoreMessagesPaused
+	}
+	return nil
 }

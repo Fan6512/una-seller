@@ -150,7 +150,7 @@ func (p PostgresInbox) reserveDiscovery(ctx context.Context, appID string) (disc
 			(store_id,owner_user_id,parent_seller_id,application_id,site_id,logistic_type,seller_id)
 			SELECT DISTINCT c.id,c.owner_user_id,c.seller_id,$1,m.value->>'site_id',m.value->>'logistic_type',m.value->>'user_id'
 			FROM app.meli_store_connections c CROSS JOIN LATERAL jsonb_array_elements(c.marketplaces) m(value)
-			WHERE c.status='connected' AND c.marketplaces_status='verified'
+			WHERE c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled
 			  AND c.seller_id ~ '^[1-9][0-9]{0,29}$'
 			  AND m.value->>'user_id' ~ '^[1-9][0-9]{0,29}$'
 			  AND m.value->>'site_id' ~ '^[A-Z]{3,8}$' AND m.value->>'site_id'<>'CBT'
@@ -166,7 +166,7 @@ func (p PostgresInbox) reserveDiscovery(ctx context.Context, appID string) (disc
 			FROM app.meli_order_discovery d JOIN app.meli_store_connections c ON c.id=d.store_id
 			WHERE d.application_id=$1 AND d.next_due_at<=now()
 			  AND c.owner_user_id=d.owner_user_id AND c.seller_id=d.parent_seller_id
-			  AND c.status='connected' AND c.marketplaces_status='verified'
+			  AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled
 			  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m(value)
 			    WHERE m.value->>'site_id'=d.site_id AND m.value->>'logistic_type'=d.logistic_type AND m.value->>'user_id'=d.seller_id)
 			  AND NOT EXISTS (SELECT 1 FROM app.meli_order_read_coordination

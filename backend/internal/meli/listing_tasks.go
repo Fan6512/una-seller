@@ -131,7 +131,8 @@ func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error
 		FROM app.meli_listing_tasks t
 		WHERE ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
 			OR (t.state='running' AND t.lease_until<=clock_timestamp()))
-			AND NOT EXISTS (
+			AND NOT EXISTS (SELECT 1 FROM app.meli_store_connections c WHERE c.id=t.store_id AND c.owner_user_id=t.owner_user_id AND NOT c.operations_enabled)
+            AND NOT EXISTS (
 				SELECT 1 FROM app.meli_listing_tasks active
 				WHERE active.id<>t.id AND active.store_id=t.store_id
 					AND active.site_id=t.site_id AND active.logistic_type=t.logistic_type

@@ -238,6 +238,11 @@ func (s *Service) prepareCustomerNotification(ctx context.Context, job notificat
 	default:
 		return notifications.VerifiedResource{}, notifications.ErrScope
 	}
+	if job.Topic == messageTopic {
+		if err := s.requireStoreMessages(ctx, job.OwnerID, job.StoreID); err != nil {
+			return notifications.VerifiedResource{}, notificationAuthError(err)
+		}
+	}
 	auth, err := s.RequireStoreConnection(ctx, job.OwnerID, job.StoreID)
 	if err != nil {
 		return notifications.VerifiedResource{}, notificationAuthError(err)

@@ -131,6 +131,9 @@ func (s *Service) RefreshAfterSalesConversation(ctx context.Context, owner, stor
 	}
 	ctx, cancel := context.WithTimeout(ctx, 11*time.Second)
 	defer cancel()
+	if err := s.requireStoreMessages(ctx, owner, store); err != nil {
+		return AfterSalesRefreshResult{}, err
+	}
 	known, err := s.hasLocalPack(ctx, owner, store, p)
 	if err != nil {
 		return AfterSalesRefreshResult{}, err

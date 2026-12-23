@@ -100,6 +100,9 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 	if err != nil {
 		return copyTaskResult{}, err
 	}
+	if row.operationsPaused {
+		return copyTaskResult{}, ErrStoreOperationsPaused
+	}
 	if row.marketsStatus != "verified" {
 		return copyTaskResult{}, ErrListingAuthorizationChanged
 	}
@@ -114,6 +117,9 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 		defer tx.Rollback(ctx)
 	}
 	if err := lockCopyStore(ctx, tx, owner, store, row, importSegmentMinTokenLifetime); err != nil {
+		return copyTaskResult{}, err
+	}
+	if err := checkLockedStoreOperations(ctx, tx, owner, store); err != nil {
 		return copyTaskResult{}, err
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_copy_tasks(owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,task_kind)
@@ -176,7 +182,7 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
 			var id, owner, store string
 			err := tx.QueryRow(ctx, `SELECT t.id::text,t.owner_user_id::text,t.store_id::text
  FROM app.meli_copy_tasks t JOIN app.meli_store_connections s ON s.id=t.store_id AND s.owner_user_id=t.owner_user_id
- WHERE t.task_kind='single_copy' AND (t.owner_user_id::text||'/'||t.store_id::text)=ANY($1::text[])
+ WHERE t.task_kind='single_copy' AND s.operations_enabled AND (t.owner_user_id::text||'/'||t.store_id::text)=ANY($1::text[])
  AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp()) OR (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY t.next_due_at,t.id LIMIT 1`, p.keys).Scan(&id, &owner, &store)
 			if err != nil {
@@ -191,7 +197,8 @@ func (s *Service) claimCopyTask(ctx context.Context) (copyTask, error) {
  SELECT id,state='running' AS expired,
  (state='running' AND failures+1 >= $1) AS exhausted,
  (error_code='uptin_migrating' AND created_at+interval '24 hours'<=clock_timestamp()) AS migration_expired
- FROM app.meli_copy_tasks WHERE task_kind='single_copy' AND ($2::uuid IS NULL OR id=$2::uuid) AND
+ FROM app.meli_copy_tasks t0 WHERE task_kind='single_copy' AND ($2::uuid IS NULL OR id=$2::uuid) AND
+ NOT EXISTS (SELECT 1 FROM app.meli_store_connections c WHERE c.id=t0.store_id AND c.owner_user_id=t0.owner_user_id AND NOT c.operations_enabled) AND
  ((state IN ('queued','retry_wait') AND next_due_at<=clock_timestamp()) OR
  (state='running' AND lease_until<=clock_timestamp()))
  ORDER BY next_due_at,id LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -503,6 +510,9 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`, c.ID, c.Owner, c.Lease)
 	}()
 	row, child, err := s.listingScope(ctx, c.Owner, c.Store, c.Scope)
+	if row.operationsPaused && err == nil {
+		err = ErrStoreOperationsPaused
+	}
 	if err == nil && (row.sellerID != c.Merchant || child != c.Child || row.marketsStatus != "verified") {
 		err = ErrListingAuthorizationChanged
 	}
@@ -527,6 +537,22 @@ func (s *Service) runCopyTaskStep(parent context.Context) (bool, error) {
 			}
 			return true, err
 		}
+	}
+	if errors.Is(err, ErrStoreOperationsPaused) {
+		// No permanent authorization loss or provider failure: keep the
+		// checkpoint, original deadline reason and all existing evidence.
+		cleanup, stop := copyWorkerLocalCleanupContext(ctx, 5*time.Second)
+		defer stop()
+		tag, releaseErr := s.copyWorkerSingleMutationExec(cleanup, c, `UPDATE app.meli_copy_tasks SET state='retry_wait',
+ lease_token=NULL,lease_until=NULL,next_due_at=clock_timestamp(),updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND task_kind='single_copy' AND state='running' AND lease_token=$3::uuid AND lease_until>clock_timestamp()`, c.ID, c.Owner, c.Lease)
+		if releaseErr != nil {
+			return true, releaseErr
+		}
+		if tag.RowsAffected() != 1 {
+			return true, errCopyLeaseLost
+		}
+		return true, nil
 	}
 	if finishErr := s.finishCopyStep(ctx, c, row, next, err); finishErr != nil {
 		return true, errors.Join(err, finishErr)

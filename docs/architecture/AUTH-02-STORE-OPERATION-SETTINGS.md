@@ -1,5 +1,5 @@
 # AUTH-02 · 店铺功能设置与完全暂停（需求及实施契约）
-> 2026-12-23（北京时间）：负责人确认「接受消息」与「启用／停用整个店铺」为两个独立选项；店铺停用时暂停所有同步及业务操作。研发基线 `4cf8ab035f37bbd9a5211890304b8a1eb18baa1b`（Beta.4，同源候选 `c05dc739`）。本稿为 Draft，尚未实现、部署或验收；不是生产停用授权。
+> 2026-12-23（北京时间）：负责人确认「接受消息」与「启用／停用整个店铺」为两个独立选项；店铺停用时暂停所有同步及业务操作。研发基线 `4cf8ab035f37bbd9a5211890304b8a1eb18baa1b`（Beta.4，同源候选 `c05dc739`）。本稿为 Draft，已实现部分基础及准入门禁，尚未完成、部署或验收；不是生产停用授权。
 >
 > 复用现有 AUTH-02、CS-02/WH-04、WB-06 和 DS-06 店铺管理合同，不增加固定功能 ID，不改变 #228 的站点显示偏好、#305 的复制白名单或 #306 的显式读取设计。
 
@@ -55,3 +55,9 @@
 - 无实际生产写入；没有真实平台/Windows验收证据时标 NOT RUN，不以 CI/浏览器模拟冒充通过。
 
 相关：[AUTH-02 / CS-02 功能状态](../product/FEATURE-STATUS.md)、[领域契约](DOMAIN_AND_EXECUTION.md)、[模块架构 V2](MODULE-ARCHITECTURE-V2.md)、[WB-06E 生产发布方案](WB-06E-PRODUCTION-RELEASE-PLAN.md)、[视觉规范](../product/UNA-DESIGN-SYSTEM-V1.0.md)。
+
+## 6. 当前实现进度（Draft / HOLD）
+
+- 0051 与私有 owner/store 设置原语已接入；共享 token snapshot/refresh 领取、售后显式打开与旧刷新/通知入口、账单/物流补偿/订单发现、已刊登任务领取、单件复制领取及发送预留和新单/批次准入中已开始使用暂停状态。历史查询、旧 idempotency receipt 保留；复制正式 allowlist 不变。
+- 任务领取层已按暂停状态跳过部分队列，新增双店铺和消息独立开关、复制已入队 replay/新入队拒绝的 PG 用例。**还不是完整暂停**：尚需闭环所有已持有授权的出网发送入口、批次协调器/子任务/图片链及独立回执、所有手动刊登/回复/索赔操作、本地历史和主动执行入口差异、停用期间通知容量/有界补偿、跨进程在途与恢复。尤其不能让暂停积压占满全局通知容量；原有凭据不得伪记成功。未接公開设置 API 或客户端控件，禁止生产使用。
+- 本地定向 meli/notifications/migrations 编译及无 PG 单元测试通过（隔离 PG 用例未本地执行）。上一候选 3f0e412b 的 [CI 51202606954](https://github.com/Fan6512/una-seller/actions/runs/51202606954) Core FAIL：旧并发测试 TestWHPerfB1B03ConcurrentBudgetAndRecoveryTerminal 假定 resource 100 必然赢得 2/4 并发 claim，实际 no rows；已在本 Draft 只修该测试选择真实 committed proof，保留所有预算/恢复断言和失败记录。不改变 #304 或 B1B 生产逻辑。

@@ -34,6 +34,9 @@ type notifiedOrder struct {
 }
 
 func notificationAuthError(err error) error {
+	if errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
+		return &notifications.Deferred{Cause: err, Reason: notifications.DeferStorePaused, Delay: time.Minute}
+	}
 	if errors.Is(err, ErrOrderBusy) {
 		return &notifications.Deferred{Cause: err, Reason: notifications.DeferBusy, Delay: 2 * time.Second}
 	}

@@ -124,6 +124,10 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	row, auth, authErr := s.authorizeListingTask(ctx, claim)
 	authorizeDuration = time.Since(authorizeStarted)
 	if authErr != nil {
+		if errors.Is(authErr, ErrStoreOperationsPaused) {
+			phase, result = "store_paused", "retry_wait"
+			return true, s.releaseListingTaskBeforeSend(ctx, claim)
+		}
 		if permanentListingTaskAuthError(authErr) {
 			phase = "authorization_failure"
 			result = "failed"
@@ -351,4 +355,20 @@ func listingRetryDelay(failures int, retryAfter string) time.Duration {
 		failures = 9
 	}
 	return time.Duration(1<<failures) * time.Second
+}
+
+// Before-send suspension releases only the existing lease and leaves scan
+// cursor, completed items and failure budget intact. A stale cursor will be
+// handled by the normal restart guard when the store is resumed.
+func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTaskClaim) error {
+	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
+ next_due_at=clock_timestamp(),error_code='store_paused',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return errListingTaskLease
+	}
+	return nil
 }
