@@ -274,7 +274,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
               {product.source_url&&<a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a>}
               {product.published_listing_source&&<details><summary>已刊登来源与待完善资料</summary>
                 <small>刊登 {product.published_listing_source.listing_id} · {product.published_listing_source.site_id} · {product.published_listing_source.logistic_type}</small>
-                <small>店铺 {product.published_listing_source.store_id} · 卖家 {product.published_listing_source.seller_id}</small>
+                <small>店铺 {product.published_listing_source.store_name||product.published_listing_source.store_id} · 卖家 {product.published_listing_source.seller_id}</small>
                 <small>同步时间：{product.published_listing_source.synced_at??"未记录"} · {product.published_listing_source.partial?"部分或历史快照":"同步快照"}</small>
                 {product.published_listing_source.enriched_at&&<small>已按选定商品补读：{product.published_listing_source.enriched_at}（{product.published_listing_source.official_reads??0} 次）</small>}
                 {product.published_listing_source.selected_up_only&&<small>仅导入选定 UP 规格，不代表整 Family 完整资料。</small>}
