@@ -1,3 +1,4 @@
+import { isUnknownWriteOutcome, unknownWriteOutcomeCode, unknownWriteOutcomeMessage } from "./apiErrors";
 import { explicitOpenFailure, type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
@@ -295,9 +296,9 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
     if (response.status===503) {
       const detail=await response.clone().json().catch(()=>null) as {code?:string}|null;
       assertActive();
-      if(detail?.code==="OPERATION_OUTCOME_UNKNOWN"){
-        diagnostic?.("failed",response,detail.code);
-        throw new StoreRequestError("操作结果待核实，请先重新读取或到平台核对，勿重复提交",503,detail.code);
+      if(isUnknownWriteOutcome(detail)){
+        diagnostic?.("failed",response,unknownWriteOutcomeCode);
+        throw new StoreRequestError(unknownWriteOutcomeMessage,503,unknownWriteOutcomeCode);
       }
     }
     if (listing) {

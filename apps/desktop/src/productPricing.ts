@@ -1,4 +1,5 @@
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
+import { isUnknownWriteOutcome, unknownWriteOutcomeMessage } from "./apiErrors";
 import { apiBase } from "./collections";
 
 export type ProductPricingTier = {
@@ -67,7 +68,10 @@ async function request<T>(method: "GET" | "PUT", body?: unknown, signal?: AbortS
   }
   signal?.throwIfAborted();
   const data = await response.json().catch(() => null) as (T & { error?: string }) | null;
+  lifetime.throwIfAborted();
+  signal?.throwIfAborted();
   if (!response.ok) {
+    if (method === "PUT" && isUnknownWriteOutcome(data)) throw new Error(unknownWriteOutcomeMessage);
     if (response.status === 409) {
       throw new ProductPricingConflictError(data?.error || "商品定价设置已在其他位置更新，请重新读取后再保存。");
     }
