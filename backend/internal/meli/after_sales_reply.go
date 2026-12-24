@@ -350,6 +350,13 @@ func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string
 	return s.recoverReply(ctx, owner, kind, target)
 }
 
+// Only claimed receipt recovery opts into a distinct, proven predispatch error.
+type replyRecoveryReadKey struct{}
+
+var errReplyRecoveryReadNotDispatched = errors.New("reply recovery local permit unavailable before dispatch")
+
+const replyRecoveryReadNotDispatchedReason = "local_permit_not_dispatched"
+
 func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind string, target AfterSalesTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
@@ -408,20 +415,24 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 		job := notifications.Job{OwnerID: owner, StoreID: r.Store, NotificationUserID: r.Seller, ParentSellerID: auth.SellerID, Topic: "marketplace_questions", ResourceID: r.Resource}
 		r.checkReason = "scope_unverified"
 		if err == nil && recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site) == nil {
+			readCtx := context.WithValue(ctx, replyRecoveryReadKey{}, true)
 			if r.Kind == "message" {
 				job.Topic = messageTopic
-				r.checkReason = s.verifiedPackReply(ctx, job, auth, packScope{r.Site, r.Seller, conversation}, r.sourceHash, content)
+				r.checkReason = s.verifiedPackReply(readCtx, job, auth, packScope{r.Site, r.Seller, conversation}, r.sourceHash, content)
 				if r.checkReason == "" {
 					state = "accepted"
 				}
 			} else {
-				r.checkReason = s.verifiedQuestionReplyReadback(ctx, auth, job, r, r.sourceHash, content)
+				r.checkReason = s.verifiedQuestionReplyReadback(readCtx, auth, job, r, r.sourceHash, content)
 				if r.checkReason == "" {
 					state = "accepted"
 				}
 			}
 			// Both verification paths issue at most one GET; this reason means
 			// the new permit was denied before any request was admitted.
+			if r.checkReason == replyRecoveryReadNotDispatchedReason {
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrReplyUnknown)
+			}
 			if r.checkReason == "store_paused" || r.checkReason == "store_messages_paused" {
 				cause := ErrStoreOperationsPaused
 				if r.checkReason == "store_messages_paused" {
@@ -457,6 +468,9 @@ func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth Author
 	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, false)
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
+	if errors.Is(err, errReplyRecoveryReadNotDispatched) {
+		return replyRecoveryReadNotDispatchedReason
+	}
 	if errors.Is(err, ErrStoreOperationsPaused) {
 		return "store_paused"
 	}
@@ -499,6 +513,8 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 	}
 	notices, err := reader.replyPage(ctx, packMessagePageSize)
 	switch {
+	case errors.Is(err, errReplyRecoveryReadNotDispatched):
+		return replyRecoveryReadNotDispatchedReason
 	case errors.Is(err, ErrStoreOperationsPaused):
 		return "store_paused"
 	case errors.Is(err, ErrStoreMessagesPaused):

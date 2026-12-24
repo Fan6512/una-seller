@@ -714,3 +714,70 @@ func TestRecoverReplyLocalPermitFailureRefundsAttemptPostgres(t *testing.T) {
 		})
 	}
 }
+
+func TestRecoverReplyFinalPermitFailureRefundsAttemptPostgres(t *testing.T) {
+	for _, kind := range []string{"question", "message"} {
+		t.Run(kind, func(t *testing.T) {
+			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("recovery resent POST")
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			})
+			ctx := t.Context()
+			if _, err := c.db.Exec(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,checks,manual_checks,last_manual_check_at,last_manual_check_state,retry_at,source_hash,content_hash,check_reason)
+ VALUES($1,$2,'MLB','987654',$3,'123','123','unknown',5,2,now()-interval '2 minutes','unknown',now(),$4,$5,'not_observed')`, c.store, c.owner, kind, replyHash("source"), replyHash("answer")); err != nil {
+				t.Fatal(err)
+			}
+			// Reach the actual order pacing gate (only after the first permit,
+			// authorization snapshot and scope checks), then fail the second SELECT.
+			c.service.orderNextRequest = time.Now().Add(3 * time.Second)
+			result := make(chan error, 1)
+			go func() { result <- c.service.RecoverReply(ctx) }()
+			deadline := time.Now().Add(2 * time.Second)
+			for {
+				c.service.orderRequests.mu.Lock()
+				busy := c.service.orderRequests.busy
+				c.service.orderRequests.mu.Unlock()
+				if busy {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("readback never reached pacing after first permit")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if _, err := c.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN read_only_protection TO reply_test_final_read_unavailable"); err != nil {
+				t.Fatal(err)
+			}
+			restored := false
+			defer func() {
+				if !restored {
+					_, _ = c.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN reply_test_final_read_unavailable TO read_only_protection")
+				}
+			}()
+			if err := <-result; !errors.Is(err, ErrReplyUnknown) || len(c.calls()) != 0 {
+				t.Fatalf("final permit did not hold unknown before dispatch: %v, requests=%d", err, len(c.calls()))
+			}
+			if _, err := c.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN reply_test_final_read_unavailable TO read_only_protection"); err != nil {
+				t.Fatal(err)
+			}
+			restored = true
+			var state, reason string
+			var checks, manual int
+			var retry *time.Time
+			if err := c.db.QueryRow(ctx, "SELECT state,checks,manual_checks,retry_at,check_reason FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state, &checks, &manual, &retry, &reason); err != nil || state != "unknown" || checks != 5 || manual != 2 || retry == nil || reason != "not_observed" {
+				t.Fatalf("final local permit consumed budget: %v %s %d %d %s", err, state, checks, manual, reason)
+			}
+			if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET retry_at=now() WHERE store_id=$1", c.store); err != nil {
+				t.Fatal(err)
+			}
+			if err := c.service.RecoverReply(ctx); !errors.Is(err, ErrReplyUnknown) || len(c.calls()) != 1 {
+				t.Fatalf("provider error not dispatched once: %v calls=%d", err, len(c.calls()))
+			}
+			if err := c.db.QueryRow(ctx, "SELECT state,checks,retry_at FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state, &checks, &retry); err != nil || state != "unknown" || checks != 6 || retry != nil {
+				t.Fatalf("provider failure lost actual budget: %v %s %d", err, state, checks)
+			}
+		})
+	}
+}
