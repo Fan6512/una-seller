@@ -76,6 +76,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/account/operating-reminders/channels/{channel}", api.reminderChannels(accounts))
 	mux.HandleFunc("/api/v1/account/operating-reminders/channels/{channel}/test", api.reminderChannels(accounts))
 	mux.HandleFunc("/api/v1/account/product-pricing", api.productPricingSettings)
+	mux.HandleFunc("/api/v1/account/title-preferences", api.titlePreferences)
 	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
@@ -373,12 +374,21 @@ func (a collectionAPI) collections(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		inboxOnly := r.URL.Query().Get("inbox") == "1"
-		items, err := a.store.ListWithInboxFilter(r.Context(), ownerID, q, limit, offset, inboxOnly)
+		platform := r.URL.Query().Get("source_platform")
+		if platform != "" && platform != "amazon" {
+			writeError(w, 400, "invalid source platform")
+			return
+		}
+		items, total, err := a.store.ListSourceProductPage(r.Context(), ownerID, q, limit, offset, inboxOnly, platform, r.URL.Query().Get("include_total") == "1")
 		if err != nil {
 			writeError(w, 500, "collections unavailable")
 			return
 		}
-		writeJSON(w, 200, map[string]any{"items": items, "limit": limit, "offset": offset})
+		response := map[string]any{"items": items, "limit": limit, "offset": offset}
+		if total != nil {
+			response["total"] = *total
+		}
+		writeJSON(w, 200, response)
 	default:
 		w.Header().Set("Allow", "GET, POST")
 		writeError(w, http.StatusMethodNotAllowed, "method not allowed")

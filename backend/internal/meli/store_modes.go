@@ -112,7 +112,7 @@ func aggregateStoreModes(modes []string) string {
 	return result
 }
 
-// Only actual C0 observations may supply these fields. A returned unknown or
+// Only validated current account/mapping observations may supply these fields. A returned unknown or
 // absent enum is a real observation, not evidence of a specific business type.
 func validStoreModeSites(markets []Marketplace, sites []storeModeSite) bool {
 	if len(markets) == 0 || len(markets) != len(sites) {

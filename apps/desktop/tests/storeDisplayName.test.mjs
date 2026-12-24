@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { storeDisplayName } from "../src/storeDisplayName.ts";
-import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode } from "../src/storeModes.ts";
+import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode, historicalPublicationEvidence } from "../src/storeModes.ts";
 
 test("custom store display name takes precedence over official nickname", () => {
   assert.equal(storeDisplayName({ display_name: "巴西主店", nickname: "Long CBT Seller Nickname", seller_id: "123" }), "巴西主店");
@@ -100,4 +100,20 @@ test("store performance distinguishes unknown, true zero, ratio units and unlimi
   assert.equal(performanceCapacity({quota:0,used:3,remaining:null}),"不限额 · 已使用 3");
   assert.equal(performanceCapacity({quota:5,used:5,remaining:0}),"总额度 5 · 已使用 5 · 剩余 0");
   assert.equal(performanceLevel(null,null),"待核实 · 勋章待核实");
+});
+
+
+test("failed operating check does not turn old publication proof into current UP",()=>{
+  const store=storeFixture();
+  const timestamp="2026-12-19T06:00:00Z";
+  const failed={...store,operation_mode_status:"failed",operation_mode:"undetermined",listing_mode:"undetermined",
+    publication_mode:"standard_up",publication_mode_checked_at:timestamp,
+    publication_evidence:{...store.publication_evidence,publication_mode:"standard_up",
+      mode_evidence_level:"c0_read_only_not_publish_approved",checked_at:timestamp}};
+  assert.equal(storeListingLabel(failed).short,"刊登待核");
+  assert.match(historicalPublicationEvidence(failed),/历史.*UP.*仍需核实/);
+  assert.equal(historicalPublicationEvidence({...failed,status:"disconnected"}),"");
+  assert.equal(historicalPublicationEvidence({...failed,marketplaces:failed.marketplaces.slice(1)}),"");
+  assert.equal(historicalPublicationEvidence(failed,Date.parse("2026-12-18T00:00:00Z")),"");
+  assert.equal(storeListingLabel({...failed,listing_mode:undefined}).short,"刊登待核");
 });

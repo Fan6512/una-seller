@@ -410,13 +410,19 @@ func getProductGroup(ctx context.Context, q productGroupQuerier, owner, groupID 
 }
 
 func (s *Store) ListProductGroups(ctx context.Context, owner string, limit, offset int) ([]ProductGroup, error) {
+	return listProductGroups(ctx, s.DB, owner, limit, offset)
+}
+
+const productGroupListPredicate = `FROM app.product_groups g
+		WHERE g.owner_user_id=$1::uuid
+		  AND EXISTS (SELECT 1 FROM app.product_group_members m
+			WHERE m.group_id=g.id AND m.owner_user_id=g.owner_user_id AND m.lifecycle='active')`
+
+func listProductGroups(ctx context.Context, db productGroupQuerier, owner string, limit, offset int) ([]ProductGroup, error) {
 	if !ValidUserID(owner) || limit < 1 || limit > 100 || offset < 0 || offset > 100000 {
 		return nil, ErrProductGroupInvalid
 	}
-	rows, err := s.DB.Query(ctx, `SELECT g.id::text FROM app.product_groups g
-		WHERE g.owner_user_id=$1::uuid
-		  AND EXISTS (SELECT 1 FROM app.product_group_members m
-			WHERE m.group_id=g.id AND m.owner_user_id=g.owner_user_id AND m.lifecycle='active')
+	rows, err := db.Query(ctx, `SELECT g.id::text `+productGroupListPredicate+`
 		ORDER BY g.updated_at DESC,g.id LIMIT $2 OFFSET $3`,
 		owner, limit, offset)
 	if err != nil {
@@ -438,7 +444,7 @@ func (s *Store) ListProductGroups(ctx context.Context, owner string, limit, offs
 	}
 	groups := make([]ProductGroup, 0, len(ids))
 	for _, id := range ids {
-		group, getErr := s.GetProductGroup(ctx, owner, id)
+		group, getErr := getProductGroup(ctx, db, owner, id)
 		if getErr != nil {
 			return nil, getErr
 		}
@@ -447,6 +453,30 @@ func (s *Store) ListProductGroups(ctx context.Context, owner string, limit, offs
 	return groups, nil
 }
 
+func (s *Store) ListProductGroupPage(ctx context.Context, owner string, limit, offset int, includeTotal bool) ([]ProductGroup, *int64, error) {
+	if !includeTotal {
+		items, err := s.ListProductGroups(ctx, owner, limit, offset)
+		return items, nil, err
+	}
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback(ctx)
+	items, err := listProductGroups(ctx, tx, owner, limit, offset)
+	if err != nil {
+		return nil, nil, err
+	}
+	var total int64
+	err = tx.QueryRow(ctx, `SELECT count(*) `+productGroupListPredicate, owner).Scan(&total)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return items, &total, nil
+}
 func (s *Store) UpdateProductGroup(ctx context.Context, owner, groupID string, in ProductGroupInput) (ProductGroup, error) {
 	if !ValidUserID(owner) || !ValidUserID(groupID) || in.Validate(false) != nil {
 		return ProductGroup{}, ErrProductGroupInvalid

@@ -1,4 +1,5 @@
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
+import { isUnknownWriteOutcome, unknownWriteOutcomeMessage } from "./apiErrors";
 import { apiBase } from "./collections";
 
 export type AccountServiceKind = "ai" | "translation";
@@ -64,6 +65,9 @@ async function accountRequest<T>(
   signal?.throwIfAborted();
   if (!response.ok) {
     const details = await response.json().catch(() => null) as { error?: string } | null;
+    lifetime.throwIfAborted();
+    signal?.throwIfAborted();
+    if (method !== "GET" && isUnknownWriteOutcome(details)) throw new Error(unknownWriteOutcomeMessage);
     const message = response.status === 503 ? "云端密钥功能尚未启用或暂不可用"
       : response.status === 412 ? "请先保存服务配置再测试连接"
         : response.status === 422 ? (details?.error && details.error.length < 150

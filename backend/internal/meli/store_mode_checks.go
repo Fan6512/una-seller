@@ -1,9 +1,11 @@
 package meli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -60,6 +62,106 @@ func claimStoreMode(ctx context.Context, db storeModeQueryRower, owner, storeID 
 		return "", nil
 	}
 	return lease, err
+}
+
+// Automatic admission snapshots the exact preclaim record under the same store
+// lock used by claim/finish/reauthorization. No transaction survives dispatch.
+func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID string, auth AuthorizedStore) (string, storeModeRecord, error) {
+	var prior storeModeRecord
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return "", prior, err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_ = tx.Rollback(cleanup)
+	}()
+	var enabled bool
+	if err = tx.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, storeID, owner).Scan(&enabled); err != nil {
+		return "", prior, err
+	}
+	if !enabled {
+		return "", prior, ErrStoreOperationsPaused
+	}
+	prior, err = readStoreModeRecord(ctx, tx, owner, storeID)
+	if err != nil {
+		return "", prior, err
+	}
+	current := Store{ID: storeID, SellerID: auth.SellerID, Status: "connected", MarketsStatus: "verified", Marketplaces: auth.Markets}
+	applyStoreModes(&current, owner, prior)
+	if current.OperationModeStatus != "pending" {
+		return "", prior, nil
+	}
+	var invalidAt *time.Time
+	if prior.state == "verified" {
+		invalidAt = prior.checkedAt
+	}
+	lease, err := claimStoreMode(ctx, tx, owner, storeID, auth, invalidAt)
+	if err != nil || lease == "" {
+		return lease, prior, err
+	}
+	// Return the known lease even if COMMIT acknowledgement is uncertain, so
+	// the caller can safely try exact neutral cleanup under an independent context.
+	return lease, prior, tx.Commit(ctx)
+}
+
+// Undo only this automatic reservation. No token comparison: a token refresh
+// is one reason the attempt is neutral. The immutable lease/scope/version
+// fence prevents changing a newer attempt, another owner's row, or verified data.
+func (s *Service) abandonStoreMode(ctx context.Context, owner, storeID string, auth AuthorizedStore, lease string, prior storeModeRecord) error {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	scope := storeModeScope(owner, storeID, auth.SellerID, auth.Markets)
+	count := prior.attemptCount
+	restore := prior.scopeKey == scope && prior.version == storeModeEvidenceVersion && count >= 1 && count <= 4 && (prior.state == "verifying" || (prior.state == "failed" && prior.retryAt != nil))
+	var affected int64
+	var err error
+	if restore {
+		// A prior expired verifying attempt may already have reached the
+		// provider: retain its count and a conservative original-tier backoff.
+		// Never restore its old lease ID, which could revive a stale claimant.
+		command, e := s.db.Exec(cleanup, `WITH current_store AS (
+ SELECT id,owner_user_id FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE
+ )
+ UPDATE app.meli_store_mode_checks m SET state='failed',attempt_count=$6::integer,lease_id=NULL,lease_until=NULL,
+ retry_at=COALESCE($7::timestamptz,clock_timestamp()+CASE $6::integer WHEN 1 THEN interval '5 minutes' WHEN 2 THEN interval '15 minutes' WHEN 3 THEN interval '30 minutes' ELSE interval '60 minutes' END),checked_at=NULL,sites=NULL
+ FROM current_store c WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.lease_id=$3::uuid AND m.scope_key=$4 AND m.evidence_version=$5 AND m.state='verifying'`, storeID, owner, lease, scope, storeModeEvidenceVersion, count, prior.retryAt)
+		affected, err = command.RowsAffected(), e
+	} else {
+		command, e := s.db.Exec(cleanup, `WITH current_store AS (
+ SELECT id,owner_user_id FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE
+ )
+ DELETE FROM app.meli_store_mode_checks m USING current_store c WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.lease_id=$3::uuid AND m.scope_key=$4 AND m.evidence_version=$5 AND m.state='verifying'`, storeID, owner, lease, scope, storeModeEvidenceVersion)
+		affected, err = command.RowsAffected(), e
+	}
+	if err != nil {
+		log.Print("independent store mode neutral cleanup unavailable; lease expiry will recover")
+		return errors.New("could not clear independent store mode reservation")
+	}
+	if affected != 1 {
+		return ErrCBTProbeStale
+	}
+	return nil
+}
+
+// Only a typed failure from a dispatched provider read (or validation of
+// its actual response) spends an attempt. The caller's own cancellation and
+// local permit/snapshot errors are neutral, including local deadline expiry.
+func storeModeProviderFailure(parent context.Context, err error) bool {
+	var failure cbtReadFailure
+	if !errors.As(err, &failure) {
+		return false
+	}
+	switch failure.category {
+	case "http_rejected", "identity_mismatch", "invalid_response_size", "invalid_response_shape":
+		// A response was actually observed. A later page exit does not erase it.
+		return true
+	case "deadline", "unavailable":
+		return parent.Err() == nil
+	default:
+		return false
+	}
 }
 
 // The lease is also a CAS fence. Changed authorization/mapping and expired or
@@ -149,6 +251,9 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 	if err != nil {
 		return "", err
 	}
+	if row.operationsPaused {
+		return "", ErrStoreOperationsPaused
+	}
 	if err := tokenStatusError(row.status); err != nil {
 		return "", err
 	}
@@ -187,13 +292,20 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 	if err != nil {
 		return "", err
 	}
-	defer s.releaseCBTReadLease(ctx, owner, storeID, readLease)
-	var invalidAt *time.Time
-	if rec.state == "verified" {
-		invalidAt = rec.checkedAt
-	}
-	lease, err := claimStoreMode(probeCtx, s.db, owner, storeID, auth, invalidAt)
+	keepReadLease := false
+	defer func() {
+		if !keepReadLease {
+			s.releaseCBTReadLease(ctx, owner, storeID, readLease)
+		}
+	}()
+	lease, prior, err := s.claimAutomaticStoreMode(probeCtx, owner, storeID, auth)
 	if err != nil {
+		keepReadLease = true
+		if lease != "" {
+			if cleanupErr := s.abandonStoreMode(ctx, owner, storeID, auth, lease, prior); cleanupErr != nil {
+				return "", cleanupErr
+			}
+		}
 		return "", err
 	}
 	if lease == "" {
@@ -204,9 +316,34 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 		applyStoreModes(&st, owner, rec)
 		return st.OperationModeStatus, nil
 	}
-	proof, probeErr := s.collectPublicationEvidence(probeCtx, auth)
+	proof, probeErr := s.collectStoreModeEvidence(probeCtx, auth, func() error {
+		return s.verifyStoreModeReadScope(probeCtx, owner, storeID, auth)
+	})
+	// Do not cancel probeCtx before checking the parent; the internal 8s
+	// deadline after an actual HTTP dispatch is still a provider failure.
+	abandon := func() (string, error) {
+		// Keep the shared 30s admission lease until natural expiry. Repeated
+		// local cancel/leave events cannot create an unbounded GET loop.
+		keepReadLease = true
+		if err := s.abandonStoreMode(ctx, owner, storeID, auth, lease, prior); err != nil {
+			return "", err
+		}
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		if errors.Is(probeErr, ErrStoreOperationsPaused) {
+			return "", probeErr
+		}
+		return "pending", nil
+	}
+	if (probeErr == nil && ctx.Err() != nil) || (probeErr != nil && !storeModeProviderFailure(ctx, probeErr)) {
+		return abandon()
+	}
 	cancel()
 	if err := s.finishStoreMode(ctx, owner, storeID, auth, lease, proof, probeErr); err != nil {
+		if errors.Is(err, ErrCBTProbeStale) {
+			return abandon()
+		}
 		return "", err
 	}
 	rec, err = readStoreModeRecord(ctx, s.db, owner, storeID)
@@ -215,4 +352,49 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 	}
 	applyStoreModes(&st, owner, rec)
 	return st.OperationModeStatus, nil
+}
+
+// Recheck the same durable authorization snapshot between GETs; a pause,
+// revoke, token or mapping change cannot authorize a later request.
+func (s *Service) verifyStoreModeReadScope(ctx context.Context, owner, storeID string, auth AuthorizedStore) error {
+	row, err := s.snapshot(ctx, owner, storeID)
+	if err != nil {
+		return err
+	}
+	if row.operationsPaused {
+		return ErrStoreOperationsPaused
+	}
+	if row.status != "connected" || row.sellerID != auth.SellerID || row.marketsStatus != "verified" || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) || !bytes.Equal(row.accessCipher, auth.accessCipher) || !bytes.Equal(row.marketsJSON, auth.marketsJSON) {
+		return ErrCBTProbeStale
+	}
+	return nil
+}
+
+// Display-only observations do not require parent product tags. They cannot
+// become C0 route evidence or authorize publication. The full C0 path remains
+// a separate three-GET probe and may still reuse its successful mapping.
+func (s *Service) collectStoreModeEvidence(ctx context.Context, auth AuthorizedStore, verify func() error) (PublicationEvidence, error) {
+	failed := func(phase string, err error) (PublicationEvidence, error) {
+		var failure cbtReadFailure
+		if errors.As(err, &failure) && failure.status != 0 {
+			log.Printf("independent store mode read failed: phase=%s category=%s http_status=%d", phase, cbtReadCategory(err), failure.status)
+		} else {
+			log.Printf("independent store mode read failed: phase=%s category=%s", phase, cbtReadCategory(err))
+		}
+		return PublicationEvidence{}, err
+	}
+	if err := verify(); err != nil {
+		return failed("users_me", err)
+	}
+	if _, err := s.readCBTAccountSelf(ctx, auth); err != nil {
+		return failed("users_me", err)
+	}
+	if err := verify(); err != nil {
+		return failed("marketplace_mapping", err)
+	}
+	sites, err := s.readCBTMarketplaceSites(ctx, auth)
+	if err != nil {
+		return failed("marketplace_mapping", err)
+	}
+	return PublicationEvidence{Mode: publicationUnverified, Sites: sites, CheckedAt: time.Now().UTC()}, nil
 }

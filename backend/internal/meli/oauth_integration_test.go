@@ -51,8 +51,10 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	const callback = "https://example.test" + CallbackPath
 
 	var challenge, sellerSite atomic.Value
-	var autoTagCalls atomic.Int32
+	var autoTagCalls, mappingCalls, selfCalls atomic.Int32
 	var failAuto atomic.Bool
+	var modeFailure atomic.Int32
+	var afterSelf atomic.Pointer[func()]
 	sellerSite.Store("CBT")
 	mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -77,15 +79,19 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"access_token":"fake-access-token","refresh_token":"fake-refresh-token","expires_in":10800}`))
 		case "/users/me":
+			selfCalls.Add(1)
 			if r.Header.Get("Authorization") != "Bearer "+accessToken {
 				http.Error(w, "invalid token", 401)
 				return
+			}
+			if hook := afterSelf.Swap(nil); hook != nil {
+				(*hook)()
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{"id": json.Number(sellerID), "nickname": "Synthetic CBT Seller", "site_id": sellerSite.Load(), "status": map[string]any{"sell": map[string]bool{"allow": true}}})
 		case "/users/" + sellerID:
 			autoTagCalls.Add(1)
 			if failAuto.Load() {
-				http.Error(w, "temporary failure", http.StatusServiceUnavailable)
+				http.Error(w, "synthetic denied tags", http.StatusForbidden)
 				return
 			}
 			if r.Method != http.MethodGet || r.Header.Get("Authorization") != "Bearer "+accessToken {
@@ -93,6 +99,19 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"tags":["user_product_seller"]}`))
 		case "/marketplace/users/" + sellerID:
+			mappingCalls.Add(1)
+			switch status := modeFailure.Load(); status {
+			case 0:
+			case -1:
+				<-r.Context().Done()
+				return
+			case 200:
+				_, _ = w.Write([]byte("synthetic bad JSON"))
+				return
+			default:
+				http.Error(w, "synthetic mapping failure", int(status))
+				return
+			}
 			if r.Header.Get("Authorization") != "Bearer "+accessToken {
 				http.Error(w, "invalid marketplace token", http.StatusUnauthorized)
 				return
@@ -168,13 +187,19 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
 		t.Fatal(err)
 	}
-	before := autoTagCalls.Load()
+	before := mappingCalls.Load()
+	beforeTags, beforeSelf := autoTagCalls.Load(), selfCalls.Load()
+	failAuto.Store(true)
 	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
 		t.Fatalf("historical store automatic verification: %s %v", got, err)
 	}
-	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" || autoTagCalls.Load() != before+1 {
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" || mappingCalls.Load() != before+1 {
 		t.Fatalf("persisted evidence triggered another provider read: %s %v", got, err)
 	}
+	if selfCalls.Load() != beforeSelf+1 || autoTagCalls.Load() != beforeTags {
+		t.Fatal("independent display must perform exactly two GETs, even when the tags endpoint is denied")
+	}
+	failAuto.Store(false)
 	if _, err := service.EnsureStoreMode(ctx, owner2, store.ID); !errors.Is(err, ErrStoreNotFound) {
 		t.Fatalf("another owner could verify store: %v", err)
 	}
@@ -186,34 +211,189 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
 		t.Fatal(err)
 	}
-	failAuto.Store(true)
-	before = autoTagCalls.Load()
+	modeFailure.Store(429)
+	before = mappingCalls.Load()
 	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "failed" {
 		t.Fatalf("failed read not persisted: %s %v", got, err)
 	}
-	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "failed" || autoTagCalls.Load() != before+1 {
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "failed" || mappingCalls.Load() != before+1 {
 		t.Fatalf("failure backoff bypassed: %s %v", got, err)
 	}
 	if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET retry_at=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
 		t.Fatal(err)
 	}
-	failAuto.Store(false)
+	modeFailure.Store(0)
+	// A user exit after an actual historic 429 must preserve its exact count
+	// and retry timestamp, not consume attempt two or revive an old lease.
+	priorFailure, err := readStoreModeRecord(ctx, db, owner1, store.ID)
+	if err != nil || priorFailure.state != "failed" || priorFailure.attemptCount != 1 || priorFailure.retryAt == nil {
+		t.Fatal("missing prior 429 evidence")
+	}
+	expireReadLease := func() {
+		if _, err := db.Exec(ctx, "UPDATE app.meli_cbt_read_leases SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cancelProbe, stopProbe := context.WithCancel(ctx)
+	exitPage := func() { stopProbe() }
+	afterSelf.Store(&exitPage)
+	beforeSelf, before = selfCalls.Load(), mappingCalls.Load()
+	if _, err := service.EnsureStoreMode(cancelProbe, owner1, store.ID); !errors.Is(err, context.Canceled) || selfCalls.Load() != beforeSelf+1 || mappingCalls.Load() != before {
+		t.Fatalf("page cancellation did not stop mapping: %v", err)
+	}
+	restored, err := readStoreModeRecord(ctx, db, owner1, store.ID)
+	if err != nil || restored.state != "failed" || restored.attemptCount != 1 || restored.retryAt == nil || !restored.retryAt.Equal(*priorFailure.retryAt) {
+		t.Fatalf("local cancellation erased or consumed historic failure: %+v", restored)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || selfCalls.Load() != beforeSelf+1 {
+		t.Fatal("neutral cancellation bypassed shared read lease")
+	}
+	expireReadLease()
 	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" {
 		t.Fatalf("backoff recovery: %s %v", got, err)
 	}
+	// A pause committed while the first actual provider GET is in flight must
+	// prevent the mapping GET, not just reject its persisted result afterwards.
+	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	pause := func() {
+		if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET operations_enabled=false WHERE id=$1::uuid", store.ID); err != nil {
+			t.Error("fixture pause failed")
+		}
+	}
+	afterSelf.Store(&pause)
+	beforeSelf, before = selfCalls.Load(), mappingCalls.Load()
+	if _, err := service.EnsureStoreMode(ctx, owner1, store.ID); !errors.Is(err, ErrStoreOperationsPaused) || selfCalls.Load() != beforeSelf+1 || mappingCalls.Load() != before {
+		t.Fatalf("pause during first read did not fence the mapping dispatch: %v", err)
+	}
+	restored, err = readStoreModeRecord(ctx, db, owner1, store.ID)
+	if err != nil || restored.state != "" {
+		t.Fatal("new local pause spent an attempt")
+	}
+	if _, err := service.EnsureStoreMode(ctx, owner1, store.ID); !errors.Is(err, ErrStoreOperationsPaused) || selfCalls.Load() != beforeSelf+1 {
+		t.Fatal("paused store claimed or read again")
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET operations_enabled=true WHERE id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || mappingCalls.Load() != before || selfCalls.Load() != beforeSelf+1 {
+		t.Fatalf("pause recovery bypassed shared cooldown: %s %v", got, err)
+	}
+	expireReadLease()
+	// A fresh page exit spends zero attempts on a new mode record.
+	cancelProbe, stopProbe = context.WithCancel(ctx)
+	freshStop := stopProbe
+	freshExit := func() { freshStop() }
+	afterSelf.Store(&freshExit)
+	if _, err := service.EnsureStoreMode(cancelProbe, owner1, store.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("fresh cancellation: %v", err)
+	}
+	restored, err = readStoreModeRecord(ctx, db, owner1, store.ID)
+	if err != nil || restored.state != "" {
+		t.Fatal("fresh cancellation spent an attempt")
+	}
+	expireReadLease()
+	// Cipher rotation changes ciphertext without changing identity or scope.
+	// Cleanup must be able to clear only its old lease, without requiring it.
+	newCipher, err := service.cipher.Seal(accessToken, tokenAAD(owner1, sellerID, "access"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotate := func() {
+		if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_ciphertext=$2 WHERE id=$1::uuid", store.ID, newCipher); err != nil {
+			t.Error("fixture rotation failed")
+		}
+	}
+	afterSelf.Store(&rotate)
+	beforeSelf, before = selfCalls.Load(), mappingCalls.Load()
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || selfCalls.Load() != beforeSelf+1 || mappingCalls.Load() != before {
+		t.Fatalf("cipher drift dispatched mapping or stranded mode lease: %s %v", got, err)
+	}
+	restored, err = readStoreModeRecord(ctx, db, owner1, store.ID)
+	if err != nil || restored.state != "" {
+		t.Fatal("rotation did not clear exact reservation")
+	}
+	expireReadLease()
+	// The same cleanup applies to mapping drift and revocation, without
+	// allowing the old snapshot to send the second request or update a new scope.
+	original, err := service.snapshot(ctx, owner1, store.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []struct{ sql, restore string }{
+		{"UPDATE app.meli_store_connections SET marketplaces=jsonb_set(marketplaces,'{0,user_id}','789012'::jsonb) WHERE id=$1::uuid", "UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1::uuid"},
+		{"UPDATE app.meli_store_connections SET status='reauth_required' WHERE id=$1::uuid", "UPDATE app.meli_store_connections SET status='connected',marketplaces=$2::jsonb WHERE id=$1::uuid"},
+	} {
+		drift := func() {
+			if _, err := db.Exec(ctx, change.sql, store.ID); err != nil {
+				t.Error("fixture drift failed")
+			}
+		}
+		afterSelf.Store(&drift)
+		beforeSelf, before = selfCalls.Load(), mappingCalls.Load()
+		if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || selfCalls.Load() != beforeSelf+1 || mappingCalls.Load() != before {
+			t.Fatalf("scope drift sent mapping: %s %v", got, err)
+		}
+		restored, err = readStoreModeRecord(ctx, db, owner1, store.ID)
+		if err != nil || restored.state != "" {
+			t.Fatal("scope drift did not clear exact reservation")
+		}
+		if _, err := db.Exec(ctx, change.restore, store.ID, string(original.marketsJSON)); err != nil {
+			t.Fatal(err)
+		}
+		expireReadLease()
+	}
+	// A previous expired verifying lease is possible evidence of a prior
+	// dispatch. Preserve its count and conservatively restore its retry tier.
+	currentAuth, err := service.RequireStoreConnection(ctx, owner1, store.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldNeutralLease, err := claimStoreMode(ctx, db, owner1, store.ID, currentAuth, nil)
+	if err != nil || oldNeutralLease == "" {
+		t.Fatal("fixture previous claim missing")
+	}
+	if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+		t.Fatal(err)
+	}
+	cancelProbe, stopProbe = context.WithCancel(ctx)
+	previousStop := stopProbe
+	previousExit := func() { previousStop() }
+	afterSelf.Store(&previousExit)
+	if _, err := service.EnsureStoreMode(cancelProbe, owner1, store.ID); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expired predecessor cancellation: %v", err)
+	}
+	restored, err = readStoreModeRecord(ctx, db, owner1, store.ID)
+	if err != nil || restored.state != "failed" || restored.attemptCount != 1 || restored.retryAt == nil || !restored.retryAt.After(time.Now().Add(4*time.Minute)) {
+		t.Fatal("expired predecessor history lost")
+	}
+	if err := service.abandonStoreMode(ctx, owner1, store.ID, currentAuth, oldNeutralLease, storeModeRecord{}); !errors.Is(err, ErrCBTProbeStale) {
+		t.Fatal("superseded predecessor cleanup altered row")
+	}
+	expireReadLease()
 	// A bounded series of real synthetic failures persists its attempt budget.
 	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
 		t.Fatal(err)
 	}
-	failAuto.Store(true)
-	before = autoTagCalls.Load()
+	originalTimeout := service.client.Timeout
+	before = mappingCalls.Load()
 	for i, minutes := range []int{5, 15, 30, 60, 0} {
+		// Actual 429/403 responses, bad JSON and client-side provider timeout
+		// each spend one attempt; local cancellation above never does.
+		modeFailure.Store([]int32{429, 403, 200, -1, 429}[i])
+		if i == 3 {
+			service.client.Timeout = 500 * time.Millisecond
+		}
 		want := "failed"
 		if minutes == 0 {
 			want = "paused"
 		}
 		if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != want {
 			t.Fatalf("attempt %d: status=%s err=%v", i+1, got, err)
+		}
+		if i == 3 {
+			service.client.Timeout = originalTimeout
 		}
 		var attempts int
 		var seconds *float64
@@ -234,11 +414,11 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 			}
 		}
 	}
-	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "paused" || autoTagCalls.Load() != before+5 {
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "paused" || mappingCalls.Load() != before+5 {
 		t.Fatalf("sixth attempt escaped persisted pause: %s %v", got, err)
 	}
 	// An actual new authorization, unlike a page refresh, resets the budget.
-	failAuto.Store(false)
+	modeFailure.Store(0)
 	resetLink, err := service.Start(ctx, owner1)
 	if err != nil {
 		t.Fatal(err)
@@ -278,19 +458,22 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	otherService.apiURL = mock.URL
-	before = autoTagCalls.Load()
-	if got, err := otherService.EnsureStoreMode(ctx, owner1, strings.ToUpper(store.ID)); err != nil || got != "verifying" || autoTagCalls.Load() != before {
+	before = mappingCalls.Load()
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, strings.ToUpper(store.ID)); err != nil || got != "verifying" || mappingCalls.Load() != before {
 		t.Fatalf("second service bypassed live lease: %s %v", got, err)
 	}
 	// An expired attempt can be recovered because all provider operations are GET.
 	if _, err := db.Exec(ctx, "UPDATE app.meli_store_mode_checks SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" || autoTagCalls.Load() != before+1 {
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "verified" || mappingCalls.Load() != before+1 {
 		t.Fatalf("expired lease was not safely recovered: %s %v", got, err)
 	}
 	if err := service.finishStoreMode(ctx, owner1, store.ID, authorized, lease, *store.PublicationEvidence, nil); !errors.Is(err, ErrCBTProbeStale) {
 		t.Fatalf("old attempt overwrote recovered evidence: %v", err)
+	}
+	if err := service.abandonStoreMode(ctx, owner1, store.ID, authorized, lease, storeModeRecord{}); !errors.Is(err, ErrCBTProbeStale) {
+		t.Fatalf("old neutral cleanup overwrote recovered evidence: %v", err)
 	}
 	// Corrupted site coverage must not be treated as valid merely because
 	// scope and version happen to match.
@@ -321,8 +504,8 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=now()-interval '1 second' WHERE id=$1::uuid", store.ID); err != nil {
 		t.Fatal(err)
 	}
-	before = autoTagCalls.Load()
-	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "unavailable" || autoTagCalls.Load() != before {
+	before = mappingCalls.Load()
+	if got, err := service.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "unavailable" || mappingCalls.Load() != before {
 		t.Fatalf("automatic mode check used expired provider credentials: %s %v", got, err)
 	}
 	if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '3 hours' WHERE id=$1::uuid", store.ID); err != nil {
@@ -371,7 +554,8 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		t.Fatal(err)
 	}
 	before = autoTagCalls.Load()
-	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" {
+	beforeSelf, beforeMapping := selfCalls.Load(), mappingCalls.Load()
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || selfCalls.Load() != beforeSelf || mappingCalls.Load() != beforeMapping {
 		t.Fatalf("shared lease did not defer operating ensure: %s %v", got, err)
 	}
 	if _, err := otherService.ProbePublicationMode(ctx, owner1, store.ID); !errors.Is(err, ErrCBTProbeCooldown) {
@@ -391,7 +575,8 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		busyStore.PublicationEvidence != nil || autoTagCalls.Load() != before {
 		t.Fatalf("grant must succeed without starting a parallel C0: %+v %v", busyStore, err)
 	}
-	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || autoTagCalls.Load() != before {
+	beforeSelf, beforeMapping = selfCalls.Load(), mappingCalls.Load()
+	if got, err := otherService.EnsureStoreMode(ctx, owner1, store.ID); err != nil || got != "pending" || autoTagCalls.Load() != before || selfCalls.Load() != beforeSelf || mappingCalls.Load() != beforeMapping {
 		t.Fatalf("reauthorization removed active common lease: %s %v", got, err)
 	}
 	// Expiry permits a replacement; a stale release may not delete it.

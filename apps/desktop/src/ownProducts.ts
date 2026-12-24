@@ -83,11 +83,11 @@ export type OwnProductListFilters = {
 };
 export async function getOwnProductPage(q:string,offset:number,signal:AbortSignal,filters:OwnProductListFilters={}) {
   const query=new URLSearchParams({q:q.trim().slice(0,200),limit:String(OWN_PRODUCT_PAGE_SIZE+1),offset:String(offset),
-    sort:filters.sort??"created_at_desc"});
+    sort:filters.sort??"created_at_desc", include_total:"1"});
   if(filters.createdFrom)query.set("created_from",filters.createdFrom);
   if(filters.createdTo)query.set("created_to",filters.createdTo);
-  const data=await request<{items:OwnProductSummary[]}>("/api/v1/products?"+query,signal);
-  return {items:data.items.slice(0,OWN_PRODUCT_PAGE_SIZE),hasMore:data.items.length>OWN_PRODUCT_PAGE_SIZE};
+  const data=await request<{items:OwnProductSummary[];total?:number}>("/api/v1/products?"+query,signal);
+  return {items:data.items.slice(0,OWN_PRODUCT_PAGE_SIZE),hasMore:data.items.length>OWN_PRODUCT_PAGE_SIZE,total:data.total};
 }
 export function getOwnProduct(id:string,signal:AbortSignal) {
   return request<OwnProduct>("/api/v1/products/"+encodeURIComponent(id),signal);

@@ -1,3 +1,4 @@
+import { isUnknownWriteOutcome, unknownWriteOutcomeCode, unknownWriteOutcomeMessage } from "./apiErrors";
 import { explicitOpenFailure, type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
@@ -91,7 +92,7 @@ export type PublicationEvidence = {
 };
 
 export type Review = { listing_id?: string; reason: string; skippable: boolean };
-export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null };
+export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; total?:number };
 export type ListingSyncTask = {
   id: string;
   run_id?: string;
@@ -292,6 +293,14 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
     }
   }
   if (!response.ok) {
+    if (response.status===503) {
+      const detail=await response.clone().json().catch(()=>null) as {code?:string}|null;
+      assertActive();
+      if(isUnknownWriteOutcome(detail)){
+        diagnostic?.("failed",response,unknownWriteOutcomeCode);
+        throw new StoreRequestError(unknownWriteOutcomeMessage,503,unknownWriteOutcomeCode);
+      }
+    }
     if (listing) {
       const detail = await response.json().catch((error: unknown) => {
         assertActive();
@@ -784,10 +793,10 @@ export function cachedListingPage(path: string) {
   return entry && entry.expires > Date.now() ? entry.page : undefined;
 }
 
-export async function loadListingPage(path: string, signal: AbortSignal) {
+export async function loadListingPage(path: string, signal: AbortSignal, includeTotal=false) {
   const session = storeSession();
   const revision = session.listingRevision;
-  const page = await storeRequest<ListingPage>(path, "GET", signal, true);
+  const page = await storeRequest<ListingPage>(path+(includeTotal?"&include_total=1":""), "GET", signal, true);
   signal.throwIfAborted();
   if (session.listingRevision === revision) {
     session.pages.delete(path);

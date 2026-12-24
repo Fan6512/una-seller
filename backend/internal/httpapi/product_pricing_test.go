@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"testing"
@@ -450,6 +451,58 @@ func TestProductPricingSettingsHTTPIsOwnerScopedAndRevisioned(t *testing.T) {
 		t.Fatalf("unexpected saved settings: %+v", updated)
 	}
 
+	// Inspect every pool session together, matching session defaults before/after.
+	captureTimeouts := func() string {
+		held := []func(){}
+		defer func() {
+			for _, release := range held {
+				release()
+			}
+		}()
+		var values []string
+		for range store.DB.Stat().MaxConns() {
+			c, e := store.DB.Acquire(ctx)
+			if e != nil {
+				t.Fatal(e)
+			}
+			held = append(held, c.Release)
+			var lock, statement string
+			if e = c.QueryRow(ctx, `SELECT current_setting('lock_timeout'),current_setting('statement_timeout')`).Scan(&lock, &statement); e != nil {
+				t.Fatal(e)
+			}
+			values = append(values, lock+"|"+statement)
+		}
+		sort.Strings(values)
+		return strings.Join(values, ",")
+	}
+	before := captureTimeouts()
+	// A separate session holds the exact owner row. The pre-COMMIT
+	// SQL budget must fail locally without changing revision or billing facts.
+	blocker, err := store.DB.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = blocker.Exec(ctx, `SELECT 1 FROM app.user_product_pricing_settings WHERE owner_user_id=$1::uuid FOR UPDATE`, owner); err != nil {
+		blocker.Rollback(ctx)
+		t.Fatal(err)
+	}
+	start := time.Now()
+	busy := call(owner, http.MethodPut, strings.Replace(body, `"revision":0`, `"revision":1`, 1))
+	elapsed := time.Since(start)
+	if err = blocker.Rollback(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if busy.Code != http.StatusInternalServerError || elapsed >= 5*time.Second {
+		t.Fatalf("pricing CAS lock wait not bounded: HTTP%d", busy.Code)
+	}
+	unchanged := call(owner, http.MethodGet, "")
+	var observed productPricingSettingsResponse
+	if json.Unmarshal(unchanged.Body.Bytes(), &observed) != nil || observed.Revision != 1 {
+		t.Fatal("blocked CAS altered revision")
+	}
+	if after := captureTimeouts(); after != before {
+		t.Fatal("transaction-local timeout leaked into session")
+	}
 	stale := call(owner, http.MethodPut, body)
 	if stale.Code != http.StatusConflict {
 		t.Fatalf("stale revision status=%d body=%s", stale.Code, stale.Body.String())

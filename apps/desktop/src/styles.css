@@ -791,3 +791,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 /* Decorative SVGs inherit the control color and keep their nominal size. */
 .una-icon { flex: none; vertical-align: middle; }
+
+.product-pagination { flex-wrap:wrap; align-items:center; gap:6px; }
+.product-pagination .page-actions { flex-wrap:wrap; align-items:center; }
+.product-pagination input { width:58px; min-height:30px; }
+.product-pagination label { display:flex; align-items:center; gap:4px; }

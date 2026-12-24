@@ -87,6 +87,8 @@ func laterOrderTime(a, b time.Time) time.Time {
 	return b
 }
 
+var ErrOrderCoordinationSchemaUnavailable = errors.New("order coordination migration required")
+
 // EnableSharedOrderCoordination is called before the HTTP server starts, only
 // when Webhook is enabled. Do not mutate this setting during request handling.
 func (s *Service) EnableSharedOrderCoordination(ctx context.Context) error {
@@ -98,7 +100,7 @@ func (s *Service) EnableSharedOrderCoordination(ctx context.Context) error {
 		return err
 	}
 	if !exists {
-		return errors.New("order coordination migration required")
+		return ErrOrderCoordinationSchemaUnavailable
 	}
 	s.sharedOrderCoordination = true
 	return nil

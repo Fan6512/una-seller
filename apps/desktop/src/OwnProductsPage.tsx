@@ -1,3 +1,4 @@
+import { ProductPagination, lastProductPageOffset, validProductTotal } from "./ProductPagination";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "./productDraftStore";
 import CopyImageWall from "./CopyImageWall";
@@ -12,7 +13,7 @@ import { formatMoney } from "./collections";
 import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
 import { publicationTargetKey, publicationStoreUncertain, publicationRecordLabel } from "./publicationRecords";
-import { getSiteTitleMode, type SiteTitleMode } from "./titleModePreference";
+import { getTitlePreferenceSnapshot,reloadTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
 import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
 import { emptyProductPageFallback, saveFailureMessage, saveNeedsReadback, WORKBENCH_SAVE_TIMEOUT_MS } from "./workbenchRules";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
@@ -40,6 +41,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [reload,setReload]=useState(0);
   const [items,setItems]=useState<OwnProductSummary[]>([]);
   const [hasMore,setHasMore]=useState(false);
+  const [total,setTotal]=useState<number|null>(null);
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
   const [selected,setSelected]=useState<string|null>(null);
@@ -93,14 +95,16 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     }
     const c=new AbortController();
     setLoading(true);
+    setTotal(null);
     setListError("");
     void getOwnProductPage(query,offset,c.signal,{
       createdFrom:dateRange.createdFrom,createdTo:dateRange.createdTo,sort:sortOrder,
     }).then(page=>{
       if(c.signal.aborted)return;
+      const count=validProductTotal(page.total);
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
-      if(previous!==null){setOffset(previous);return;}
-      setItems(page.items);setHasMore(page.hasMore);
+      if(previous!==null){setOffset(count===null?previous:lastProductPageOffset(count,OWN_PRODUCT_PAGE_SIZE));return;}
+      setItems(page.items);setHasMore(page.hasMore);setTotal(count);
       const requested=pendingInitialSelection.current;
       pendingInitialSelection.current=null;
       if(requested)setSelected(requested);
@@ -256,9 +260,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             </button>
           </article>)}
         </div>}
-      {(items.length>0||offset>0)&&<div className="list-footer"><span>第 {Math.floor(offset/OWN_PRODUCT_PAGE_SIZE)+1} 页</span>
-        <div className="page-actions"><button disabled={loading||offset===0||dirty||imageBusy||saving} onClick={()=>{pendingInitialSelection.current=null;setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE));}}>上一页</button>
-          <button disabled={loading||!hasMore||dirty||imageBusy||saving} onClick={()=>{pendingInitialSelection.current=null;setOffset(offset+OWN_PRODUCT_PAGE_SIZE);}}>下一页</button></div></div>}
+      {(items.length>0||offset>0||total!==null)&&<ProductPagination offset={offset} pageSize={OWN_PRODUCT_PAGE_SIZE} total={listError?null:total}
+        hasMore={hasMore} disabled={loading||dirty||imageBusy||saving} onChange={value=>{pendingInitialSelection.current=null;setOffset(value);}}/>}
     </section>
     <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
     <section className="detail-pane" aria-label="产品箱编辑详情">
@@ -329,7 +332,12 @@ export function ProductPublication({product,disabled}: {product:OwnProduct;disab
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
   const [selection,setSelection]=useState("");
-  const [mode,setMode]=useState<SiteTitleMode>(getSiteTitleMode);
+  const preference=useTitlePreference();
+  const [manualMode,setManualMode]=useState<{accountEpoch:number;mode:SiteTitleMode}|null>(null);
+  // An explicit per-publication override is not a cloud setting. It survives
+  // a readback for this account but never crosses an account replacement.
+  const selectedMode=manualMode?.accountEpoch===preference.accountEpoch?manualMode.mode:null;
+  const mode=selectedMode??(preference.phase==="ready"?preference.mode:null);
   const [loading,setLoading]=useState(false);
   const [busy,setBusy]=useState(false);
   const [loadMessage,setLoadMessage]=useState("");
@@ -367,16 +375,18 @@ export function ProductPublication({product,disabled}: {product:OwnProduct;disab
   const title=fields.titles?.[regional];
   const regionalDescription=fields.descriptions?.[regional];
   const submit=async()=>{
-    if(!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision)))return;
+    if(!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision||!mode)))return;
+    const livePreference=getTitlePreferenceSnapshot();
+    if(livePreference.accountEpoch!==preference.accountEpoch)return;
+    if(!target.state&&!selectedMode&&(livePreference.phase!=="ready"||livePreference.mode!==mode))return;
+    const createInput=target.state||!mode?undefined:{expected_revision:product.revision,title_mode:mode};
     if(!target.state&&!window.confirm("确认刊登已保存的产品到 "+target.store_name+" · "+target.site_id+" / Remote？"))return;
     const selectedKey=key(target);
     setBusy(true);setLoadMessage("");
     setMessages(old=>({...old,[selectedKey]:""}));
     setResults(old=>({...old,[selectedKey]:null}));
     try{
-      const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]),target.state?undefined:{
-        expected_revision:product.revision,title_mode:mode,
-      });
+      const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]),createInput);
       if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
       setResults(old=>({...old,[selectedKey]:next}));
       if(next.state==="rejected"){
@@ -403,7 +413,7 @@ export function ProductPublication({product,disabled}: {product:OwnProduct;disab
       setMessages(old=>({...old,[selectedKey]:(definiteInputRejection?"刊登失败：":"刊登结果待核实：")+detail.replace("missing required attribute ","缺少必填属性 ")}));
     }finally{setBusy(false);}
   };
-  if(!open)return <button type="button" disabled={disabled} onClick={()=>{setMode(getSiteTitleMode());setOpen(true);}}>准备刊登</button>;
+  if(!open)return <button type="button" disabled={disabled} onClick={()=>{setManualMode(null);setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
     {records.length>0&&<section aria-label="刊登记录">
       <strong>各站点刊登记录（只读）</strong>
@@ -424,11 +434,25 @@ export function ProductPublication({product,disabled}: {product:OwnProduct;disab
     </label>
     {target&&!target.state&&<>
       <label>标题策略
-        <select value={mode} disabled={busy} onChange={e=>setMode(e.target.value as SiteTitleMode)}>
+        <select value={mode??""} disabled={busy} onChange={e=>{
+          const next=e.target.value;
+          if(next==="platform_auto"||next==="localized")setManualMode({accountEpoch:preference.accountEpoch,mode:next});
+        }}>
+          {!mode&&<option value="" disabled>请选择本次标题策略</option>}
           <option value="platform_auto">平台自动生成站点标题</option>
           <option value="localized">使用已保存的站点标题</option>
         </select>
       </label>
+      {!mode&&<p role="status">
+        {preference.phase==="loading"?"正在读取云端标题偏好，也可手动选择本次标题策略。":
+          preference.phase==="saving"?"正在确认标题偏好保存结果，也可手动选择本次标题策略。":"云端标题偏好未确认，请重新读取或手动选择本次标题策略。"}
+        {preference.phase!=="loading"&&preference.phase!=="saving"&&
+          <button type="button" className="refresh-button" onClick={()=>void reloadTitlePreference()}>重新读取标题偏好</button>}
+      </p>}
+      {selectedMode&&preference.phase!=="ready"&&<p role="status">已手动选择本次标题策略；云端偏好仍待核实。
+        {preference.phase!=="loading"&&preference.phase!=="saving"&&
+          <button type="button" className="refresh-button" onClick={()=>void reloadTitlePreference()}>重新读取标题偏好</button>}
+      </p>}
       <p>英文 Family 名 · {fields.titles?.en||"待填写"}</p>
       {mode==="localized"&&<p>站点标题 · {title||"待填写"}。{regionalDescription?.trim()?"使用已保存的站点描述。":"沿用英文描述。"}</p>}
     </>}
@@ -444,7 +468,7 @@ export function ProductPublication({product,disabled}: {product:OwnProduct;disab
     <div className="own-editor-actions">
       <button type="button" disabled={busy||loading} onClick={()=>{setLoadMessage("");setRefresh(n=>n+1);}}>刷新目标</button>
       {target&&target.state!=="rejected"&&<button type="button" className="primary-button"
-        disabled={busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision))}
+        disabled={busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision||!mode))}
         onClick={()=>void submit()}>{busy?"处理中…":target.state?"读取官方结果":"确认刊登"}</button>}
     </div>
   </div>;
