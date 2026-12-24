@@ -323,6 +323,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const imageView = JSON.stringify([scope?.storeId, scope?.site, scope?.logistic,
     storeFilter, siteFilter, logisticFilter, activeQuery, statusFilter, purchaseLink, offset, nonce]);
   const orderRefreshAbort = useRef<AbortController | null>(null);
+  const listAbort = useRef<AbortController | null>(null);
 
   const reviewAbort = useRef<AbortController | null>(null);
   const purchaseRequest = useRef<AbortController | null>(null);
@@ -409,10 +410,17 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   useEffect(() => {
     const controller = new AbortController();
     if (!visible) return () => controller.abort();
+    listAbort.current = controller;
+    const release = () => {
+      if (listAbort.current === controller) {
+        listAbort.current = null;
+        setLoading(false);
+      }
+    };
     const global = !scope || activeQuery !== "";
     if (!storeFilter || !stores.length) {
       setPage({ items: [], has_more: false });
-      setLoading(false);
+      release();
       return () => controller.abort();
     }
     setLoading(true);
@@ -441,10 +449,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       if (controller.signal.aborted) return;
       setListError(displayError(error));
       setPage({ items: [], has_more: false });
-    }).finally(() => {
-      if (!controller.signal.aborted) setLoading(false);
-    });
-    return () => controller.abort();
+    }).finally(release);
+    return () => { controller.abort(); release(); };
   }, [scope?.storeId, scope?.site, scope?.logistic, storeFilter, siteFilter, logisticFilter,
     stores.length, activeQuery, scopeKey, statusFilter, purchaseLink, offset, nonce, imageView, visible]);
 
@@ -584,8 +590,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     } catch (error) {
       if (!controller.signal.aborted) setDetailError(displayError(error));
     } finally {
-      if (orderRefreshAbort.current === controller) orderRefreshAbort.current = null;
-      if (!controller.signal.aborted) setRefreshingOrder(false);
+      if (orderRefreshAbort.current === controller) {
+        orderRefreshAbort.current = null;
+        setRefreshingOrder(false);
+      }
     }
   };
 
@@ -813,7 +821,12 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     if (!visible) {
       imageAbort.current?.abort();
       slaAbort.current?.abort();
-      orderRefreshAbort.current?.abort();
+      const refresh = orderRefreshAbort.current;
+      if (refresh) {
+        orderRefreshAbort.current = null;
+        refresh.abort();
+        setRefreshingOrder(false);
+      }
     }
   }, [visible]);
   useEffect(() => {

@@ -49,8 +49,12 @@ export default function TranslatedOrderTitle({ title, translated, detail, specif
   const translatedTitle = translated?.trim() || title;
   const suffix = specification ? " · " + specification : "";
   if (detail) return <>
-    <strong title={title + suffix}>{translatedTitle === title ? title + suffix : translatedTitle}</strong>
-    {translatedTitle !== title && <small>原标题：{title + suffix}</small>}
+    <strong title={title}>{translatedTitle}</strong>
+    {translatedTitle !== title && <small>原标题：{title}</small>}
+    {specification && <small className="orders-product-spec">{specification}</small>}
   </>;
-  return <span className="orders-product-title" title={title + suffix}>{translatedTitle + suffix}</span>;
+  return <>
+    <span className="orders-product-title" title={title + suffix}>{translatedTitle}</span>
+    {specification && <span className="orders-product-spec">{specification}</span>}
+  </>;
 }

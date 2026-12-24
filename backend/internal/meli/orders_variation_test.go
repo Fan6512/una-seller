@@ -15,7 +15,8 @@ func TestOrderDetailRetainsOfficialVariationAttributes(t *testing.T) {
 		count      int
 		known      bool
 	}{
-		{`[{"name":"Color","value_name":"Red"},{"name":"Size","value_name":"M"},{"name":"Incomplete","value_name":null}]`, 2, true},
+		{`[{"name":"Color","value_name":"Red"},{"name":"Size","value_name":"M"}]`, 2, true},
+		{`[{"name":"Color","value_name":"Red"},{"name":"Incomplete","value_name":null}]`, 0, false},
 		{`null`, 0, false}, {`[]`, 0, true}, {`{"unexpected":42}`, 0, false}, {`[{"name":"Missing","value_name":123}]`, 0, false},
 	} {
 		record, err := parseOrderDetail([]byte(strings.Replace(base, "ATTR", tc.attributes, 1)), "101", "456", "MLB")
@@ -51,6 +52,15 @@ func TestOrderVariationSnapshotPreservesExactLineEvidencePostgres(t *testing.T) 
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const stored = `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"Previous","variation_attributes":[{"name":"Color","value_name":"Red"}],"image_url":"https://example.invalid/image.jpg"}]`
+	// A partial descriptor must not overwrite previously confirmed evidence.
+	invalid, err := parseOrderDetail([]byte(`{"id":101,"site_id":"MLB","seller":{"id":456},"status":"paid","currency_id":"USD","total_amount":20,"date_created":"2026-11-19T12:00:00Z","last_updated":"2026-11-19T12:01:00Z","order_items":[{"element_id":1,"item":{"id":"MLB1","title":"New","variation_id":2,"variation_attributes":[{"name":"Color","value_name":"Blue"},{"name":"Size","value_name":null}]},"quantity":2,"unit_price":10,"currency_id":"USD"}]}`), "101", "456", "MLB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mixed, err := json.Marshal(invalid.Items)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const conflicted = `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"Previous","variation_attributes_conflict":true}]`
 	for _, tc := range []struct {
 		name, incoming, previous string
@@ -58,6 +68,8 @@ func TestOrderVariationSnapshotPreservesExactLineEvidencePostgres(t *testing.T) 
 		absent                   bool
 	}{
 		{"same", `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"New"}]`, stored, "Red", false},
+		{"mixedInvalidPreserves", string(mixed), stored, "Red", false},
+		{"mixedInvalidNoHistory", string(mixed), "[]", "", true},
 		{"differentVariation", `[{"element_id":"1","item_id":"MLB1","variation_id":"3","title":"New"}]`, stored, "", true},
 		{"differentItem", `[{"element_id":"1","item_id":"MLB2","variation_id":"2","title":"New"}]`, stored, "", true},
 		{"noElement", `[{"item_id":"MLB1","variation_id":"2","title":"New"}]`, stored, "", true},
@@ -86,7 +98,7 @@ func TestOrderVariationSnapshotPreservesExactLineEvidencePostgres(t *testing.T) 
 			if strings.Contains(raw, `"variation_attributes_conflict": true`) != expectConflict {
 				t.Fatalf("incorrect conflict persistence: %s", raw)
 			}
-			if tc.name != "same" && strings.Contains(raw, "Red") {
+			if tc.name != "same" && tc.name != "mixedInvalidPreserves" && strings.Contains(raw, "Red") {
 				t.Fatalf("restored stale value: %s", raw)
 			}
 		})

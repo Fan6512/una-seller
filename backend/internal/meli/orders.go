@@ -411,7 +411,7 @@ func parseOrderDetail(data []byte, expectedID, seller, site string) (OrderRecord
 			}
 			// A verified empty array explicitly says no variation attributes.
 			// Malformed or missing input doesn't erase established evidence.
-			if len(attributes) == 0 || len(valid) > 0 {
+			if len(valid) == len(attributes) {
 				line.VariationAttributes = &valid
 			}
 		}
