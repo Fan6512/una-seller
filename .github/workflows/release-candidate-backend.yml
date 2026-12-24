@@ -669,7 +669,7 @@ jobs:
           } 2>&1 | tee "$out/rehearsal.txt"
       - name: Upload candidate artifact and limited evidence
         if: ${{ success() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: una-seller-linux-amd64-candidate-${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
           path: ${{ runner.temp }}/una-release-candidate/
@@ -677,7 +677,7 @@ jobs:
           retention-days: 7
       - name: Upload failure-only rehearsal diagnostics
         if: ${{ failure() }}
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: una-seller-backend-rehearsal-failure-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
