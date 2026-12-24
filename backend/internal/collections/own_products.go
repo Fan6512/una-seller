@@ -124,6 +124,15 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 }
 
 func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter OwnProductListFilter, limit, offset int) ([]OwnProductSummary, error) {
+	return listOwnProducts(ctx, s.DB, owner, q, filter, limit, offset)
+}
+
+const ownProductListPredicate = `FROM app.own_products
+    WHERE owner_user_id=$1::uuid AND ($2='' OR title ILIKE '%'||$2||'%')
+      AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
+      AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)`
+
+func listOwnProducts(ctx context.Context, db productGroupQuerier, owner, q string, filter OwnProductListFilter, limit, offset int) ([]OwnProductSummary, error) {
 	if !ValidUserID(owner) {
 		return nil, ErrNotFound
 	}
@@ -151,13 +160,10 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter Own
 	// Keep optional date bounds in one parameterized query for now. A generic
 	// plan may scan more owner rows for a narrow date range; use conditional
 	// predicates only if measured product-library scale warrants it.
-	rows, err := s.DB.Query(ctx, `SELECT id::text,source_product_id::text,title,source_platform,source_site,price::text,
+	rows, err := db.Query(ctx, `SELECT id::text,source_product_id::text,title,source_platform,source_site,price::text,
     currency,CASE WHEN listing_fields ? 'images'
       THEN NULLIF(listing_fields->'images'->0->>'url','')
-      ELSE images->0->>'url' END,updated_at,created_at FROM app.own_products
-    WHERE owner_user_id=$1::uuid AND ($2='' OR title ILIKE '%'||$2||'%')
-      AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
-      AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)
+      ELSE images->0->>'url' END,updated_at,created_at `+ownProductListPredicate+`
     ORDER BY `+orderBy+` LIMIT $5 OFFSET $6`, owner, q, createdFrom, createdBefore, limit, offset)
 	if err != nil {
 		return nil, err
@@ -173,6 +179,31 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter Own
 		result = append(result, item)
 	}
 	return result, rows.Err()
+}
+
+func (s *Store) ListOwnProductPage(ctx context.Context, owner, q string, filter OwnProductListFilter, limit, offset int, includeTotal bool) ([]OwnProductSummary, *int64, error) {
+	if !includeTotal {
+		items, err := s.ListOwnProducts(ctx, owner, q, filter, limit, offset)
+		return items, nil, err
+	}
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback(ctx)
+	items, err := listOwnProducts(ctx, tx, owner, q, filter, limit, offset)
+	if err != nil {
+		return nil, nil, err
+	}
+	var total int64
+	err = tx.QueryRow(ctx, `SELECT count(*) `+ownProductListPredicate, owner, q, filter.CreatedFrom, filter.CreatedBefore).Scan(&total)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return items, &total, nil
 }
 
 // transferProductGroupMembers removes a promoted source from the active AI input set.

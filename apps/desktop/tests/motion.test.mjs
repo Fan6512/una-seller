@@ -161,7 +161,11 @@ test("DS-02 tracked desktop inventory evidence in repository CI", { skip: proces
 
 test("DS-03A full-store sync action has shared default, hover, pressed and disabled styles", () => {
   const source = read("PublishedListingsPage.tsx");
-  assert.match(source, /<div className="published-sync-actions">\s*<button className="primary-action"[^>]*onClick=\{\(\) => void start\(\)\}/);
+  const actions = source.match(/<div className="published-sync-actions">([\s\S]*?)<\/div>/)?.[1];
+  assert.ok(actions, "full-store sync action container");
+  // The independent collapse control may precede the original primary action.
+  assert.match(actions, /<button className="primary-action" type="button" onClick=\{\(\) => void start\(\)\}\s*disabled=\{store\.operations_enabled===false \|\| !verified \|\| installingUpdate \|\| busy \|\| loading \|\| !!active \|\| !!needsReview\}>/);
+  assert.match(actions, /<Button size="compact" variant="secondary" onClick=\{\(\) => setExpandedRun\(expanded \? null : status!\.id\)\}\s*aria-expanded=\{expanded\}>/);
   // Check selector and declarations in the same rule, not just token presence.
   const css = read("styles.css");
   for (const [suffix, bg, fg] of [
