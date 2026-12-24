@@ -20,7 +20,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
       - name: Verify actual checkout identity
@@ -30,11 +30,13 @@ jobs:
           actual="$(git rev-parse HEAD)"
           [[ "$actual" == "$GITHUB_SHA" ]]
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22.24.0'
           package-manager-cache: false
       - run: node scripts/ci/check-docs.mjs
+      - name: Verify pinned actions and desktop policy isolation
+        run: node --test scripts/ci/security-policy.test.mjs
       - name: Verify rollout reviewer negative controls
         run: node --test scripts/ci/rollout-review.test.mjs
       - name: Verify specialist fixture fail-closed scope
@@ -53,7 +55,7 @@ jobs:
       wb06d34b: ${{ steps.scope.outputs.wb06d34b }}
     steps:
       - name: Check out repository (shallow)
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
       - name: Verify actual checkout identity
@@ -123,7 +125,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -133,7 +135,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -147,7 +149,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -227,7 +229,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -237,7 +239,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -251,7 +253,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -445,7 +447,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -455,7 +457,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -469,7 +471,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -507,7 +509,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -517,7 +519,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -531,7 +533,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -579,7 +581,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -589,7 +591,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -603,7 +605,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -699,7 +701,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -709,7 +711,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -723,7 +725,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -769,7 +771,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -779,7 +781,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -793,7 +795,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -862,7 +864,7 @@ jobs:
         working-directory: backend
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -872,7 +874,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version: '1.26.12'
           cache: false
@@ -886,7 +888,7 @@ jobs:
           printf 'build=%s\nmodules=%s\n' "$(go env GOCACHE)" "$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
 
       - name: Restore lane-specific Go build and module cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ${{ steps.go_cache.outputs.build }}
@@ -946,7 +948,7 @@ jobs:
         working-directory: apps/desktop
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -956,7 +958,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22.24.0'
           package-manager-cache: false
@@ -970,7 +972,7 @@ jobs:
           printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore lane-specific npm cache
         id: cohort_cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.npm_cache.outputs.path }}
           key: ci-perf-rollout-v1-node22.24.0-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
@@ -1068,7 +1070,7 @@ jobs:
         working-directory: apps/desktop
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -1078,7 +1080,7 @@ jobs:
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22.24.0'
           package-manager-cache: false
@@ -1092,7 +1094,7 @@ jobs:
           printf 'path=%s\n' "$(npm config get cache)" >> "$GITHUB_OUTPUT"
       - name: Restore lane-specific npm cache
         id: cohort_cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: ${{ steps.npm_cache.outputs.path }}
           key: ci-perf-rollout-v1-node22.24.0-${{ github.job }}-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('apps/desktop/package-lock.json') }}
@@ -1140,7 +1142,7 @@ jobs:
         working-directory: apps/browser-extension
     steps:
       - name: Check out repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Verify actual checkout identity
         shell: bash
         run: |
@@ -1149,7 +1151,7 @@ jobs:
           [[ "$actual" == "$GITHUB_SHA" ]]
           printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22.24.0'
       - name: Validate manifest, script syntax and parser
@@ -1166,7 +1168,7 @@ jobs:
           zip -9 "una-seller-extension-v${version}.zip" manifest.json amazon-core.js content.js content.css background.js popup.html popup.js popup.css README.md
           echo "version=${version}" >> "$GITHUB_OUTPUT"
       - name: Upload installable extension ZIP
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: una-seller-extension-v${{ steps.package.outputs.version }}
           path: apps/browser-extension/una-seller-extension-v${{ steps.package.outputs.version }}.zip

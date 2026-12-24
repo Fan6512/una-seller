@@ -79,7 +79,7 @@ jobs:
       reuse: ${{ steps.scope.outputs.reuse }}
     steps:
       - name: Check out candidate
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           fetch-depth: 1
 
@@ -217,7 +217,7 @@ jobs:
 
     steps:
       - name: Check out source
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: ${{ github.event_name == 'push' && '0' || '1' }}
@@ -248,7 +248,7 @@ jobs:
       # A dirty checkout must fail QA rather than suppressing Go VCS metadata.
       - name: Set up Go for local API
         if: github.event_name != 'push' && !inputs.desktop_only && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: backend/go.mod
           cache: false
@@ -280,14 +280,16 @@ jobs:
           Get-FileHash -LiteralPath $api -Algorithm SHA256 | Format-List
 
       - name: Set up Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: '22.x'
           cache: npm
           cache-dependency-path: apps/desktop/package-lock.json
 
       - name: Set up Rust
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # stable (master source; explicit stable toolchain)
+        with:
+          toolchain: stable
 
       - name: Install frontend dependencies
         run: npm ci
@@ -309,7 +311,14 @@ jobs:
           (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
         env:
           VITE_UNA_SELLER_DEV_DIAGNOSTICS: '1'
-        run: npm run tauri:build -- --bundles nsis -- --locked
+        run: |
+          if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $env:VITE_API_BASE_URL -eq 'http://127.0.0.1:8787') {
+            Write-Output 'Isolated workflow_dispatch loopback API QA CSP override'
+            npm run tauri:build -- --bundles nsis --config src-tauri/tauri.loopback-qa.conf.json -- --locked
+          } else {
+            npm run tauri:build -- --bundles nsis -- --locked
+          }
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Build signed NSIS installer
         if: >-
@@ -343,7 +352,7 @@ jobs:
               throw 'Configure the owner-approved updater key pair in desktop-production.'
             }
             $publicKey = $env:UPDATER_PUBLIC_KEY.Trim()
-            @{
+            $releaseConfig = @{
               bundle = @{ createUpdaterArtifacts = $true }
               plugins = @{ updater = @{
                 pubkey = $publicKey
@@ -351,7 +360,12 @@ jobs:
                 endpoints = @($endpoint)
                 dangerousInsecureTransportProtocol = $smoke
               }}
-            } | ConvertTo-Json -Depth 6 | Set-Content $config
+            }
+            if ($env:GITHUB_EVENT_NAME -eq 'workflow_dispatch' -and $smoke -and $env:VITE_API_BASE_URL -eq 'http://127.0.0.1:8787') {
+              Write-Output 'Isolated workflow_dispatch signed smoke loopback API QA CSP override'
+              $releaseConfig.app = (Get-Content src-tauri/tauri.loopback-qa.conf.json -Raw | ConvertFrom-Json).app
+            }
+            $releaseConfig | ConvertTo-Json -Depth 6 | Set-Content $config
             npm run tauri:build -- --bundles nsis --config $config -- --locked
             if ($LASTEXITCODE -ne 0) { throw 'Signed NSIS build failed.' }
           } finally {
@@ -379,7 +393,7 @@ jobs:
         if: >-
           (github.event_name == 'workflow_dispatch' && inputs.signed_smoke && !inputs.check_only) ||
           (github.event_name == 'pull_request' && needs.scope.outputs.windows_mode == 'signed_smoke')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: una-seller-updater-smoke
           path: ${{ runner.temp }}/desktop-release/
@@ -388,7 +402,7 @@ jobs:
 
       - name: Stage signed release assets
         if: github.event_name == 'push'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: una-seller-signed-release
           path: ${{ runner.temp }}/desktop-release/
@@ -415,7 +429,7 @@ jobs:
 
       - name: Upload Windows app, installer and local API
         if: github.event_name != 'push' && !inputs.signed_smoke && !inputs.check_only && (github.event_name != 'pull_request' || needs.scope.outputs.windows_mode == 'test_nsis')
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: una-seller-windows-x64
           path: |
@@ -524,7 +538,7 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: una-seller-signed-release
           path: release
