@@ -41,10 +41,10 @@ jobs:
       run:
         working-directory: backend
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - uses: actions/setup-go@v7
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
         with:
           go-version-file: backend/go.mod
           cache: false
@@ -288,7 +288,7 @@ jobs:
           echo "WH-PERF U44 A/B 12/12 runs PASS; raw requests=2400"
       - name: Upload U4.4 A/B raw log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wh-perf-u44-ab-${{ github.sha }}
           path: ${{ runner.temp }}/wh-perf-u44-ab.log
@@ -320,7 +320,7 @@ jobs:
           echo "WH-PERF U45 A/B 12/12 diagnostic runs complete; raw requests=12000"
       - name: Upload U4.5 open_r500 raw log
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wh-perf-u45-r500-${{ github.sha }}
           path: ${{ runner.temp }}/wh-perf-u45-r500.log

@@ -4,13 +4,15 @@ import { useSyncExternalStore } from "react";
 // storage: an old unauthenticated localStorage key cannot establish ownership.
 export type SiteTitleMode = "platform_auto" | "localized";
 export type TitlePreference = {mode: SiteTitleMode; revision: number};
-type Snapshot = TitlePreference & {phase: "loading"|"ready"|"saving"|"unconfirmed"|"unavailable"; notice: string};
+type Snapshot = TitlePreference & {phase: "loading"|"ready"|"saving"|"unconfirmed"|"unavailable"; notice: string; accountEpoch: number; confirmedEpoch: number};
 type PreferenceIO = {
   read(signal: AbortSignal): Promise<TitlePreference>;
   write(input: TitlePreference,signal: AbortSignal): Promise<TitlePreference>;
 };
-const initial: Snapshot = {mode:"localized",revision:0,phase:"loading",notice:""};
+const initial: Snapshot = {mode:"localized",revision:0,phase:"loading",notice:"",accountEpoch:0,confirmedEpoch:0};
 let snapshot = initial;
+let epoch = 0;
+function resetSnapshot(): Snapshot {return {...initial,accountEpoch:++epoch,confirmedEpoch:epoch};}
 let binding: {io:PreferenceIO;controller:AbortController} | undefined;
 const listeners = new Set<() => void>();
 function update(next: Snapshot) {
@@ -39,11 +41,11 @@ export function bindTitlePreference(io:PreferenceIO) {
   binding?.controller.abort();
   const current={io,controller:new AbortController()};
   binding=current;
-  update(initial);
+  update(resetSnapshot());
   void reloadTitlePreference();
   return ()=>{
     current.controller.abort();
-    if(binding===current){binding=undefined;update(initial);}
+    if(binding===current){binding=undefined;update(resetSnapshot());}
   };
 }
 export async function reloadTitlePreference() {
@@ -56,7 +58,7 @@ export async function reloadTitlePreference() {
     const result=await current.io.read(current.controller.signal);
     if(binding!==current||current.controller.signal.aborted||snapshot!==previous)return;
     if(!valid(result))throw Error("invalid title preference");
-    update({...result,phase:"ready",notice:""});
+    update({...result,phase:"ready",notice:"",accountEpoch:previous.accountEpoch,confirmedEpoch:++epoch});
   } catch {
     if(binding!==current||current.controller.signal.aborted||snapshot!==previous)return;
     update({...snapshot,phase:"unavailable",notice:"云端标题偏好暂不可读取，请重新读取。未确认的本机值不会写入账号。"});
@@ -70,7 +72,7 @@ export async function saveTitlePreference(mode:SiteTitleMode) {
     const result=await current.io.write({mode,revision:before.revision},current.controller.signal);
     if(binding!==current||current.controller.signal.aborted)return;
     if(!valid(result)||result.mode!==mode||result.revision!==before.revision+1)throw Error("unconfirmed");
-    update({...result,phase:"ready",notice:"已保存云端标题偏好。"});
+    update({...result,phase:"ready",notice:"已保存云端标题偏好。",accountEpoch:before.accountEpoch,confirmedEpoch:++epoch});
   } catch {
     if(binding!==current||current.controller.signal.aborted)return;
     update({...before,phase:"unconfirmed",notice:"保存未确认或云端版本已变化，请重新读取后核对，勿重复提交。"});

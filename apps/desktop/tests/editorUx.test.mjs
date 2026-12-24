@@ -1091,7 +1091,7 @@ import OwnProductsPage from "/src/OwnProductsPage.tsx";
 import {initialListingFields} from "/src/listingFields.ts";
 import {createFeedback} from "/src/operationFeedback.ts";
 import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
-import {setSiteTitleMode} from "/src/titleModePreference.ts";
+import {bindTitlePreference} from "/src/titleModePreference.ts";
 import "/src/styles.css";
 import "/src/workbench.css";
 let record={id:"own-incomplete",source_product_id:null,source_platform:"amazon",source_site:"US",
@@ -1137,7 +1137,7 @@ window.fetch=async(path,options={})=>{
   throw Error("unexpected fixture fetch "+url.pathname);
 };
 window.confirm=()=>true;
-setSiteTitleMode("localized");
+bindTitlePreference({read:async()=>({mode:"localized",revision:1}),write:async()=>{throw Error("unexpected title setting write")}});
 localStorage.removeItem("una-seller:workbench-split:products");
 localStorage.removeItem("una-seller:workbench-split:products:view");
 const root=createRoot(document.querySelector("main"));

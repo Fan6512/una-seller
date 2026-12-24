@@ -1,13 +1,16 @@
-import { useEffect,useState } from "react";
-import { reloadTitlePreference,saveTitlePreference,useTitlePreference } from "./titleModePreference";
+import { useState } from "react";
+import { reloadTitlePreference,saveTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
 import { Button } from "./ui";
 import "./accountSettings.css";
 import "./titleModeSettings.css";
 
 export default function TitleModeSettingsPage() {
   const snapshot=useTitlePreference();
-  const [mode,setMode]=useState(snapshot.mode);
-  useEffect(()=>{setMode(snapshot.mode)},[snapshot.mode,snapshot.revision,snapshot.phase]);
+  const [draft,setDraft]=useState<{epoch:number;mode:SiteTitleMode}|null>(null);
+  // Keep the user's choice through saving and an unresolved receipt; only a
+  // confirmed new snapshot or account replacement resets this local draft.
+  const mode=draft?.epoch===snapshot.confirmedEpoch?draft.mode:snapshot.mode;
+  const setMode=(mode:SiteTitleMode)=>setDraft({epoch:snapshot.confirmedEpoch,mode});
   const ready=snapshot.phase==="ready";
   return <section className="account-settings" aria-label="刊登与标题偏好">
     <div className="page-heading">
