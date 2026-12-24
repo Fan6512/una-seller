@@ -11,6 +11,7 @@ export type OrderLine = {
   variation_id?: string;
   image_url?: string;
   variation_attributes?: { name: string; value_name: string }[];
+  variation_attributes_conflict?: boolean;
   quantity: number;
   unit_price: string;
   currency_id: string;
@@ -207,11 +208,12 @@ export function shipmentStatusLabel(shipment?: Pick<OrderShipment, "status" | "s
 export function hasProcurement(order: OrderRecord) {
   return Boolean(order.purchase_order_id);
 }
-export function orderVariationText(line?: OrderLine) {
+export function orderVariationText(line?: OrderLine, includeID = true) {
+  if (line?.variation_attributes_conflict === true) return "规格待核实";
   const attributes = line?.variation_attributes?.filter((attr) => attr.name && attr.value_name)
     .map((attr) => attr.name + ":" + attr.value_name);
   if (attributes?.length) return attributes.join(" · ");
-  return line?.variation_id ? "变体 " + line.variation_id + "（属性未返回）" : "";
+  return includeID && line?.variation_id ? "变体 " + line.variation_id + "（属性未返回）" : "";
 }
 
 export function orderDate(value: string) {

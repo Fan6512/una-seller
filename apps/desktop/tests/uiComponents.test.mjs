@@ -1490,7 +1490,8 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   const css = read("src/desktopShell.css");
   assert.match(app, /<DesktopToolbar pageLabel=/);
   assert.match(app, /<PublishedListingsPage[^>]+visible=\{!settings\}/);
-  assert.match(app, /<OrdersPage[^>]+visible=\{!settings\}/);
+  assert.match(app, /\{\(section === "orders" \|\| orderSyncActive\) && <div hidden=\{settings \|\| section !== "orders"\}[^>]*>\s*<OrdersPage beginSync=\{beginOrderSync\}/);
+  assert.match(app, /<OrdersPage[^>]+visible=\{!settings && section === "orders"\}/);
   assert.doesNotMatch(app, /onManageStores=/);
   assert.match(app, /const openStoreSettings = \(\) => requestLeave\(\(\) => \{ setSettings\(true\); setSettingsSection\("stores"\); \}\)/);
   assert.match(app, /<PublishedListingsPage[^>]+onOpenStoreSettings=\{openStoreSettings\}/);
