@@ -451,6 +451,11 @@ func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client,
 				return 0, err
 			}
 		} else if err := s.checkStoreReadPermit(ctx); err != nil {
+			// Preserve all shared reader contracts. Only receipt recovery may
+			// distinguish this local failure that provably preceded client.Do.
+			if ctx.Value(replyRecoveryReadKey{}) == true && !errors.Is(err, ErrStoreOperationsPaused) && !errors.Is(err, ErrStoreMessagesPaused) && !errors.Is(err, ErrStoreNotFound) {
+				return 0, errReplyRecoveryReadNotDispatched
+			}
 			return 0, err
 		}
 	}

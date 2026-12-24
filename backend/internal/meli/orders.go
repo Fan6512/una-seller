@@ -176,7 +176,7 @@ func (s *Service) orderGETWithClient(ctx context.Context, client *http.Client, t
 	}
 	if finish != nil {
 		defer func() {
-			if finishErr := finish(); finishErr != nil {
+			if finishErr := finish(); finishErr != nil && !errors.Is(err, errReplyRecoveryReadNotDispatched) {
 				status, err = 0, finishErr
 			}
 		}()
