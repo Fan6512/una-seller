@@ -252,3 +252,23 @@
 }
 
 .copy-product-source-id { display:block; margin-top:5px; color:var(--ui-muted); font-size:11px; font-variant-numeric:tabular-nums; }
+
+.published-sync-actions { flex-wrap:wrap; gap:8px; }
+
+/* Keep the two settled status summaries in one compact toolbar row when the
+   content width allows it. Running/review details and products keep full width. */
+.published-sync-layout { display:flex; flex-wrap:wrap; align-items:flex-start; gap:8px; min-width:0; }
+.published-sync-layout > * { flex:1 0 100%; min-width:0; max-width:100%; }
+.published-sync-layout > .published-sync-bar { margin:0; }
+.published-sync-bar.is-compact { flex:1 1 auto; align-items:center; gap:6px 10px; padding:6px 10px; border-radius:10px; }
+.published-sync-bar.is-compact .published-sync-main { flex:1 1 auto; }
+.published-sync-bar.is-compact .published-sync-heading { justify-content:flex-start; flex-wrap:wrap; gap:4px 8px; }
+.published-sync-bar.is-compact h2 { font-size:12px; }
+.published-sync-bar.is-compact .published-sync-actions { flex:0 1 auto; flex-wrap:wrap; gap:6px; }
+.published-sync-bar.is-compact .published-sync-actions .primary-action { width:auto; min-height:30px; padding:0 10px; font-size:12px; }
+.published-sync-bar.is-compact .published-sync-state { white-space:normal; }
+.published-sync-context { color:var(--ui-muted); font-size:12px; }
+.published-sync-bar .published-sync-attention { color:var(--ui-warning); font-size:12px; }
+.published-sync-bar.is-compact .published-task-status { flex:0 1 auto; display:flex; gap:5px; padding:0; background:none; }
+.published-sync-bar.is-compact .published-task-status-heading { justify-content:flex-start; flex-wrap:wrap; gap:5px 8px; }
+.published-sync-bar.is-compact .published-sync-time { flex:1 1 auto; }

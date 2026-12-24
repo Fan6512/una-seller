@@ -49,6 +49,7 @@ type ListingPage struct {
 	Items          []json.RawMessage `json:"items"`
 	CBTCategoryIDs []string          `json:"-"`
 	HasMore        bool              `json:"has_more"`
+	Total          *int64            `json:"total,omitempty"`
 	SyncedAt       *time.Time        `json:"synced_at"`
 }
 
@@ -83,21 +84,27 @@ func listingScopeFromReader(ctx context.Context, q copyTaskReader, owner, store 
 
 const ListingPageSize = 20
 
-func (s *Service) ListPublished(ctx context.Context, owner, store string, scope ListingScope, offset int) (ListingPage, error) {
+func (s *Service) ListPublished(ctx context.Context, owner, store string, scope ListingScope, offset int, includeTotal ...bool) (ListingPage, error) {
 	row, seller, err := s.listingScope(ctx, owner, store, scope)
 	if err != nil {
 		return ListingPage{}, err
 	}
-	return s.listPublishedFromSnapshot(ctx, owner, store, scope, offset, row, seller)
+	return s.listPublishedFromSnapshot(ctx, owner, store, scope, offset, row, seller, includeTotal...)
 }
 
-func (s *Service) listPublishedFromSnapshot(ctx context.Context, owner, store string, scope ListingScope, offset int, row tokenSnapshot, seller string) (ListingPage, error) {
+func (s *Service) listPublishedFromSnapshot(ctx context.Context, owner, store string, scope ListingScope, offset int, row tokenSnapshot, seller string, includeTotal ...bool) (ListingPage, error) {
 	page := ListingPage{Items: []json.RawMessage{}}
+	wantTotal := len(includeTotal) > 0 && includeTotal[0]
 	// Recheck the connection in the same SQL statement that reads its private rows.
 	rows, err := s.db.Query(ctx, `SELECT sync.synced_at, item.details,
         CASE WHEN c.operations_enabled AND c.access_token_ciphertext=$10 AND c.access_token_expires_at=$11
           AND c.access_token_expires_at>statement_timestamp() THEN notice.listing_patch END,
-        CASE WHEN $3='CBT' THEN item.details->>'category_id' ELSE parent.details->>'category_id' END
+        CASE WHEN $3='CBT' THEN item.details->>'category_id' ELSE parent.details->>'category_id' END,
+        CASE WHEN $12::boolean THEN (
+          SELECT count(*) FROM app.meli_published_listings counted
+          WHERE (counted.store_id,counted.site_id,counted.logistic_type)=($1::uuid,$3,$4)
+          AND counted.details->>'seller_id'=$9
+        ) END
       FROM app.meli_store_connections c
       LEFT JOIN app.meli_listing_syncs sync ON (sync.store_id,sync.site_id,sync.logistic_type,sync.seller_id)=(c.id,$3,$4,$9)
       LEFT JOIN LATERAL (
@@ -117,7 +124,7 @@ func (s *Service) listPublishedFromSnapshot(ctx context.Context, owner, store st
           CASE WHEN item.details->>'parent_item_id' ~ '^CBT[0-9]{1,30}$' THEN item.details->>'parent_item_id' END)
       WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid AND c.status='connected'
         AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8
-      ORDER BY item.listing_id`, store, owner, scope.Site, scope.Logistic, offset, ListingPageSize+1, row.marketsJSON, row.marketsStatus, seller, row.accessCipher, row.expires)
+      ORDER BY item.listing_id`, store, owner, scope.Site, scope.Logistic, offset, ListingPageSize+1, row.marketsJSON, row.marketsStatus, seller, row.accessCipher, row.expires, wantTotal)
 	if err != nil {
 		return ListingPage{}, err
 	}
@@ -126,7 +133,7 @@ func (s *Service) listPublishedFromSnapshot(ctx context.Context, owner, store st
 	for rows.Next() {
 		var detail, noticePatch json.RawMessage
 		var cbtCategoryID *string
-		if err = rows.Scan(&page.SyncedAt, &detail, &noticePatch, &cbtCategoryID); err != nil {
+		if err = rows.Scan(&page.SyncedAt, &detail, &noticePatch, &cbtCategoryID, &page.Total); err != nil {
 			return ListingPage{}, err
 		}
 		found = true

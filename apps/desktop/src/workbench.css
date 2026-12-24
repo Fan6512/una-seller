@@ -3,7 +3,9 @@
   display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 12px;
   border-bottom: 1px solid var(--ui-outline); padding-bottom: 12px;
 }
-.workbench-tabs { display: flex; align-items: center; gap: 4px; margin-right: auto; }
+.workbench-tabs { display: flex; align-items: center; gap: 4px; margin-right: auto; flex-wrap:wrap; min-width:0; }
+.workbench-header-actions { display:flex; align-items:center; justify-content:flex-end; min-width:0; max-width:100%; }
+.workbench-header-actions .una-segmented { flex-wrap:wrap; }
 .workbench-tabs button {
   border: 1px solid transparent; background: transparent;
   border-radius: var(--ui-radius-control); padding: 9px 14px; color: var(--ui-muted);

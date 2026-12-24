@@ -1,3 +1,4 @@
+import { ProductPagination, lastProductPageOffset, validProductTotal } from "./ProductPagination";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "./productDraftStore";
 import CopyImageWall from "./CopyImageWall";
@@ -40,6 +41,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [reload,setReload]=useState(0);
   const [items,setItems]=useState<OwnProductSummary[]>([]);
   const [hasMore,setHasMore]=useState(false);
+  const [total,setTotal]=useState<number|null>(null);
   const [loading,setLoading]=useState(true);
   const [listError,setListError]=useState("");
   const [selected,setSelected]=useState<string|null>(null);
@@ -93,14 +95,16 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     }
     const c=new AbortController();
     setLoading(true);
+    setTotal(null);
     setListError("");
     void getOwnProductPage(query,offset,c.signal,{
       createdFrom:dateRange.createdFrom,createdTo:dateRange.createdTo,sort:sortOrder,
     }).then(page=>{
       if(c.signal.aborted)return;
+      const count=validProductTotal(page.total);
       const previous=emptyProductPageFallback(offset,page.items.length,OWN_PRODUCT_PAGE_SIZE);
-      if(previous!==null){setOffset(previous);return;}
-      setItems(page.items);setHasMore(page.hasMore);
+      if(previous!==null){setOffset(count===null?previous:lastProductPageOffset(count,OWN_PRODUCT_PAGE_SIZE));return;}
+      setItems(page.items);setHasMore(page.hasMore);setTotal(count);
       const requested=pendingInitialSelection.current;
       pendingInitialSelection.current=null;
       if(requested)setSelected(requested);
@@ -256,9 +260,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             </button>
           </article>)}
         </div>}
-      {(items.length>0||offset>0)&&<div className="list-footer"><span>第 {Math.floor(offset/OWN_PRODUCT_PAGE_SIZE)+1} 页</span>
-        <div className="page-actions"><button disabled={loading||offset===0||dirty||imageBusy||saving} onClick={()=>{pendingInitialSelection.current=null;setOffset(Math.max(0,offset-OWN_PRODUCT_PAGE_SIZE));}}>上一页</button>
-          <button disabled={loading||!hasMore||dirty||imageBusy||saving} onClick={()=>{pendingInitialSelection.current=null;setOffset(offset+OWN_PRODUCT_PAGE_SIZE);}}>下一页</button></div></div>}
+      {(items.length>0||offset>0||total!==null)&&<ProductPagination offset={offset} pageSize={OWN_PRODUCT_PAGE_SIZE} total={listError?null:total}
+        hasMore={hasMore} disabled={loading||dirty||imageBusy||saving} onChange={value=>{pendingInitialSelection.current=null;setOffset(value);}}/>}
     </section>
     <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
     <section className="detail-pane" aria-label="产品箱编辑详情">

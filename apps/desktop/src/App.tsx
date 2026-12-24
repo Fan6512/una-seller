@@ -6,6 +6,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, type Compone
 import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { WorkbenchLeaveRequest, WorkbenchSaveAction } from "./workbenchGuard";
+import { ProductPagination, lastProductPageOffset, validProductTotal } from "./ProductPagination";
 import { MotionValue } from "./motion";
 import { OperationFeedbackToaster, renderOperationFeedback } from "./OperationFeedbackToaster";
 import { OperationFeedbackContext } from "./operationFeedbackContext";
@@ -242,6 +243,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
 
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
+  const [groupHeaderActions,setGroupHeaderActions]=useState<HTMLDivElement|null>(null);
   const inboxSplit = useWorkbenchSplit("una-seller:workbench-split:inbox");
   const [showTransferred,setShowTransferred] = useState(false);
   const [checked,setChecked] = useState<Set<string>>(()=>new Set());
@@ -313,6 +315,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const [refresh, setRefresh] = useState(0);
   const [items, setItems] = useState<CollectionSummary[]>([]);
   const [hasMore, setHasMore] = useState(false);
+  const [total,setTotal]=useState<number|null>(null);
   const [listLoading, setListLoading] = useState(true);
   const [listError, setListError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -681,11 +684,13 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   useEffect(() => {
     const controller = new AbortController();
     setListLoading(true);
+    setTotal(null);
     setListError(null);
     void getCollectionPage(search, offset, controller.signal,!showTransferred).then((page) => {
       if (controller.signal.aborted) return;
+      const count=validProductTotal(page.total);
       if (offset > 0 && page.items.length === 0) {
-        setOffset(Math.max(0, offset - PAGE_SIZE));
+        setOffset(count===null?Math.max(0,offset-PAGE_SIZE):lastProductPageOffset(count,PAGE_SIZE));
         return;
       }
       // A new collection timestamp invalidates any previously viewed detail.
@@ -695,6 +700,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       }
       setItems(page.items);
       setHasMore(page.hasMore);
+      setTotal(count);
       setSelectedId((old) => page.items.some((item) => item.id === old) ? old : page.items[0]?.id ?? null);
     }).catch((error: unknown) => {
       if (controller.signal.aborted) return;
@@ -742,7 +748,6 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
 
   const showDetail = items.length > 0 && !listError;
   const detailAvailable = showDetail && selectedId!==null;
-  const pageNumber = Math.floor(offset / PAGE_SIZE) + 1;
 
   return (
     <div className="app-shell desktop-shell" data-sidebar-collapsed={sidebar.collapsed} data-window-narrow={sidebar.narrow}>
@@ -813,6 +818,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>workspaceTab!=="groups"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
             <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>workspaceTab!=="products"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
           </div>
+          {workspaceTab==="groups" && <div className="workbench-header-actions" ref={setGroupHeaderActions} />}
           {workspaceTab==="inbox" && <>
             <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
             <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>
@@ -822,7 +828,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
               initialSelectedId={initialOwnProductId} onInitialSelectionHandled={()=>setInitialOwnProductId(null)} />
           : workspaceTab==="groups"
-            ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} />
+            ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} headerActions={groupHeaderActions} />
             : <>
         <div className="workbench-approval">
           <label><input type="checkbox" checked={showTransferred} disabled={approving}
@@ -884,15 +890,9 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
                 </div>
               )}
             </div>
-            {items.length > 0 && !listError && (
-              <div className="list-footer">
-                <span>第 <MotionValue value={pageNumber} /> 页</span>
-                <div className="page-actions">
-                  <button type="button" disabled={offset === 0 || listLoading || draftDirty || approving} aria-label="上一页" onClick={() => {setChecked(new Set());setOffset((n) => Math.max(0, n - PAGE_SIZE));}}><Icon name="left" size={16} />上一页</button>
-                  <button type="button" disabled={!hasMore || listLoading || draftDirty || approving} aria-label="下一页" onClick={() => {setChecked(new Set());setOffset((n) => n + PAGE_SIZE);}}>下一页<Icon name="right" size={16} /></button>
-                </div>
-              </div>
-            )}
+            {!listError && (items.length>0 || total!==null || offset>0) && <ProductPagination
+              offset={offset} pageSize={PAGE_SIZE} total={total} hasMore={hasMore}
+              disabled={listLoading||draftDirty||approving} onChange={value=>{setChecked(new Set());setOffset(value);}} />}
           </section>
 
           {showDetail && <WorkbenchSplitter containerRef={inboxWorkspaceRef} ratio={inboxSplit.ratio} onRatioChange={inboxSplit.update} onCommit={inboxSplit.commit} />}

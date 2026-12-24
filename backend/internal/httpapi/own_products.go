@@ -94,13 +94,17 @@ func (a collectionAPI) ownProducts(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "加入产品库时间筛选或排序条件无效")
 		return
 	}
-	items, err := a.store.ListOwnProducts(r.Context(), owner, q, filter, limit, offset)
+	items, total, err := a.store.ListOwnProductPage(r.Context(), owner, q, filter, limit, offset, r.URL.Query().Get("include_total") == "1")
 	if err != nil {
 		writeError(w, 500, "product box unavailable")
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, map[string]any{"items": items, "limit": limit, "offset": offset})
+	response := map[string]any{"items": items, "limit": limit, "offset": offset}
+	if total != nil {
+		response["total"] = *total
+	}
+	writeJSON(w, 200, response)
 }
 
 func (a collectionAPI) ownProductDetail(w http.ResponseWriter, r *http.Request) {

@@ -111,6 +111,45 @@ func TestProductGroupHTTPAuthorizationAndValidation(t *testing.T) {
 	if got := request(ownerHandler, http.MethodGet, "/api/v1/product-groups", "", "Bearer owner-session", ""); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), groupID) {
 		t.Fatalf("owner list status=%d body=%s", got.Code, got.Body.String())
 	}
+	// A one-row exact page avoids hydrating the second group, while the
+	// legacy request still returns that lookahead. Both counts are owner-scoped.
+	pageSources := make([]string, 0, 3)
+	for i := 11; i <= 13; i++ {
+		pageSources = append(pageSources, saveHTTPProductGroupSource(t, ctx, store, owner, i).ID)
+	}
+	pageBody, _ := json.Marshal(map[string]any{"name": "pagination fixture", "procurement_raw_text": "", "procurement_confirmed_facts": map[string]any{}, "source_product_ids": pageSources})
+	pageCreated := request(ownerHandler, http.MethodPost, "/api/v1/product-groups", string(pageBody), "Bearer owner-session", "application/json")
+	var pageGroup struct {
+		Group collections.ProductGroup `json:"group"`
+	}
+	if pageCreated.Code != http.StatusCreated || json.Unmarshal(pageCreated.Body.Bytes(), &pageGroup) != nil {
+		t.Fatalf("pagination group create: status=%d body=%s", pageCreated.Code, pageCreated.Body.String())
+	}
+	for _, tc := range []struct {
+		query       string
+		limit, rows int
+		count       bool
+	}{
+		{"limit=2", 2, 2, false},
+		{"limit=2&include_total=1", 2, 2, true},
+		{"limit=2&page_size=1&include_total=1", 1, 1, true},
+	} {
+		got := request(ownerHandler, http.MethodGet, "/api/v1/product-groups?"+tc.query, "", "Bearer owner-session", "")
+		var page struct {
+			Items []collections.ProductGroup `json:"items"`
+			Limit int                        `json:"limit"`
+			Total *int                       `json:"total"`
+		}
+		if got.Code != http.StatusOK || json.Unmarshal(got.Body.Bytes(), &page) != nil || page.Limit != tc.limit || len(page.Items) != tc.rows || (page.Total != nil) != tc.count || (tc.count && *page.Total != 2) {
+			t.Fatalf("group page contract %s: status=%d body=%s", tc.query, got.Code, got.Body.String())
+		}
+	}
+	if got := request(ownerHandler, http.MethodGet, "/api/v1/product-groups?limit=25&page_size=23&include_total=1", "", "Bearer owner-session", ""); got.Code != http.StatusBadRequest {
+		t.Fatalf("invalid compatibility page size: %d", got.Code)
+	}
+	if got := request(ownerHandler, http.MethodDelete, "/api/v1/product-groups/"+pageGroup.Group.ID+"?expected_revision=1", "", "Bearer owner-session", ""); got.Code != http.StatusNoContent {
+		t.Fatalf("pagination group cleanup: status=%d body=%s", got.Code, got.Body.String())
+	}
 	collectionList := request(ownerHandler, http.MethodGet, "/api/v1/collections?limit=100", "",
 		"Bearer owner-session", "")
 	if collectionList.Code != http.StatusOK ||

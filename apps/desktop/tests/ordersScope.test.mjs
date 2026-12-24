@@ -56,6 +56,12 @@ const stores = ["one", "two"].map((id) => ({
   marketplaces_status: "verified", marketplaces: markets, operations_enabled: true, messages_enabled: true, read_only_protection:false, publication_enabled:true,
 }));
 const deferred = [];
+let catalogPaginationFixture=false;
+const catalogPages=[];
+let catalogInitPosts=0;
+let catalogChildState="completed";
+let catalogParentState="completed";
+let catalogCountFailure=false;
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
@@ -157,11 +163,33 @@ window.fetch = (path, options) => {
     lifecycleDescriptionRequests.push({pathname, method:options.method, site:searchParams.get("site"), logistic:searchParams.get("logistic_type")});
     return Promise.resolve(lifecycleDescriptionRequests.length===1 ? Response.json({error:"listing_platform_unavailable"},{status:503}) : Response.json({description:"Fixture description"}));
   }
-  if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
-  if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
+  if (pathname.endsWith("/published-listings/sync")) {
+    if(catalogPaginationFixture&&searchParams.get("site")) {
+      if(options.method==="POST")catalogInitPosts++;
+      if(catalogChildState==="idle")return Promise.resolve(Response.json({},{status:404}));
+      return Promise.resolve(Response.json({id:"running-child",state:catalogChildState,total:2,discovered:2,scan_complete:true,
+        processed:1,saved:1,partial:catalogChildState==="completed"?1:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
+    }
+    if(catalogPaginationFixture&&!searchParams.get("site")) {
+      if(options.method==="POST")catalogInitPosts++;
+      if(catalogParentState==="idle")return Promise.resolve(Response.json({},{status:404}));
+      const active=catalogParentState==="running",failed=catalogParentState==="failed",review=catalogParentState==="needs_review";
+      return Promise.resolve(Response.json({id:"completed-run",state:catalogParentState,total_scopes:1,completed_scopes:active||failed||review?0:1,active_scopes:active?1:0,
+        needs_review_scopes:review?1:0,failed_scopes:failed?1:0,total:2,discovered:2,processed:active?1:2,saved:active?1:2,partial:1,skipped:0,
+        items:[{id:"completed-child",state:catalogParentState,site_id:"MLB",logistic_type:"remote",total:2,discovered:2,scan_complete:true,processed:active?1:2,saved:active?1:2,partial:1,skipped:0,error_code:failed?"listing_platform_unavailable":""}]}));
+    }
+    return Promise.resolve(Response.json({}, {status: 404}));
+  }
+  if (pathname.endsWith("/published-listings")) {
+    const offset=Number(searchParams.get("offset")??0);
+    if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1",state:catalogChildState,scope:searchParams.get("logistic_type")});
+    if(catalogPaginationFixture&&catalogCountFailure&&searchParams.get("include_total")==="1")
+      return Promise.resolve(Response.json({error:"fixture count unavailable"},{status:503}));
+    return Promise.resolve(Response.json({
     items: [{id: "MLB123", title: "Fixture listing", status: "active", sub_status: ["warning"], price: 12, currency_id: "USD", available_quantity: 10}],
-    has_more: false, synced_at: null,
-  }));
+    has_more: catalogPaginationFixture&&offset===0, synced_at: null,
+    ...(catalogPaginationFixture&&searchParams.get("include_total")==="1"?{total:catalogChildState==="failed"?22:21}:{})
+  }));}
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
     if (exerciseImages) return new Promise(resolve => imageRequests.push({ resolve, path, signal: options.signal }));
     return Promise.resolve(Response.json({ error: "order_image_unavailable" }, { status: 404 }));
@@ -1219,8 +1247,76 @@ try {
   // controlled store and site selectors without dropping dirty data.
   for (const item of stores) { item.status = "connected"; item.token_expires_at = new Date(Date.now() + 86400000).toISOString(); }
   await listStores(true);
+  catalogPaginationFixture=true;
+  catalogParentState="idle";catalogChildState="idle";
   renderShell("published", true);
   await waitFor(() => document.querySelector(".published-cover-button:not(:disabled)"), "published fixture not loaded");
+  const catalogButton=(title)=>[...document.querySelectorAll("button")].find(b=>b.textContent===title&&!b.closest("[hidden]"));
+  const initBar=()=>document.querySelector(".published-init-bar"),scopeBar=()=>document.querySelector(".published-scope-bar");
+  const bothCompact=()=>initBar()?.classList.contains("is-compact")&&scopeBar()?.classList.contains("is-compact");
+  await waitFor(()=>catalogButton("开始全店同步")&&!catalogButton("开始全店同步").disabled&&bothCompact()&&scopeBar().textContent.includes("暂无"),"idle sync not compact");
+  assert(!document.querySelector(".published-initialization-sites")&&!scopeBar().querySelector("[role=progressbar]"),"idle detail cards rendered");
+  const originalCatalogStore=document.querySelector('select[aria-label="刊登店铺"]').value;
+  catalogPages.length=0;
+  catalogParentState="completed";catalogChildState="completed";
+  select("刊登店铺",originalCatalogStore==="one"?"two":"one");
+  await waitFor(()=>catalogButton("查看初始化详情")&&catalogButton("查看同步详情")&&document.querySelector(".product-pagination")?.textContent.includes("共 2 页"),"initial completed detail not compact");
+  assert(bothCompact()&&initBar().textContent.includes("部分响应 1")&&scopeBar().textContent.includes("部分响应 1")&&!document.querySelector(".published-initialization-sites"),"completed partial silently hidden or expanded");
+  flushSync(()=>catalogButton("查看初始化详情").click());
+  assert(document.querySelector(".published-initialization-sites"),"completed details not expandable");
+  flushSync(()=>catalogButton("收起初始化详情").click());
+  flushSync(()=>catalogButton("查看同步详情").click());
+  assert(scopeBar().querySelector("[role=progressbar]"),"scope detail not expandable");
+  flushSync(()=>catalogButton("收起同步详情").click());
+  assert(bothCompact()&&!document.querySelector(".published-initialization-sites")&&!scopeBar().querySelector("[role=progressbar]")&&catalogInitPosts===0,"collapse changed durable task or left details open");
+  const summaryLayout=document.querySelector(".published-sync-layout");
+  summaryLayout.style.width="1100px";
+  const a=initBar().getBoundingClientRect(),b=scopeBar().getBoundingClientRect();
+  assert(Math.abs(a.top-b.top)<2&&Math.max(a.height,b.height)<=54,"compact summaries unnecessarily wrapped or tall: "+JSON.stringify([a,b]));
+  summaryLayout.style.width="360px";
+  assert(initBar().scrollWidth<=initBar().clientWidth+1&&scopeBar().scrollWidth<=scopeBar().clientWidth+1,"compact summary overflow on narrow screen");
+  summaryLayout.style.width="";
+  assert(catalogPages.filter(p=>p.count).length===1,"initial completed scope counted twice");
+  select("刊登站点和物流模式","MLB:fulfillment");
+  await waitFor(()=>catalogPages.some(p=>p.scope==="fulfillment"&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("共 2 页")&&!document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"settled scope switch did not count once");
+  assert(catalogPages.filter(p=>p.count).length===2,"settled scope switch counted twice");
+  catalogParentState="running";catalogChildState="running";
+  select("刊登店铺",originalCatalogStore);
+  await waitFor(()=>initBar().querySelector("[role=progressbar]")&&scopeBar().querySelector("[role=progressbar]"),"running summaries must expand");
+  catalogParentState="completed";catalogChildState="completed";
+  await new Promise(resolve=>setTimeout(resolve,3100));
+  await waitFor(()=>bothCompact()&&catalogButton("查看初始化详情")&&catalogButton("查看同步详情"),"running to completed not auto compact");
+  catalogParentState="needs_review";catalogChildState="needs_review";
+  select("刊登店铺",originalCatalogStore==="one"?"two":"one");
+  await waitFor(()=>!initBar().classList.contains("is-compact")&&!scopeBar().classList.contains("is-compact")&&initBar().textContent.includes("等待人工核实")&&scopeBar().textContent.includes("等待核实"),"review state or actions concealed");
+  catalogParentState="failed";catalogChildState="running";
+  select("刊登店铺",originalCatalogStore);
+  await waitFor(()=>initBar().textContent.includes("初始化有站点失败")&&!initBar().classList.contains("is-compact")&&scopeBar().querySelector("[role=progressbar]"),"failed initialization concealed");
+  assert(catalogInitPosts===0,"status observation dispatched an unexpected POST");
+  select("刊登站点和物流模式","MLB:fulfillment");
+  await waitFor(()=>scopeBar().querySelector("[role=progressbar]"),"new scope active details absent");
+  select("刊登站点和物流模式","MLB:remote");
+  await waitFor(()=>catalogPages.some(p=>p.state==="running"&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"new active scope not stale");
+  flushSync(()=>catalogButton("末页").click());
+  await waitFor(()=>catalogPages.some(p=>p.offset===20&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("第 2 页 / 共 2 页"),"last-page jump did not request actual offset/count");
+  assert(document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"active sync made the count appear current");
+  const beforeTerminal=catalogPages.filter(p=>p.count).length;
+  catalogCountFailure=true;
+  catalogChildState="failed";
+  await new Promise(resolve=>setTimeout(resolve,2050));
+  await waitFor(()=>catalogButton("重新读取商品列表")&&!catalogButton("重新读取商品列表").disabled,"failed terminal count did not surface read failure");
+  assert(!scopeBar().classList.contains("is-compact")&&scopeBar().textContent.includes("同步失败"),"failed scope concealed");
+  assert(catalogPages.filter(p=>p.count).length===beforeTerminal+1&&document.querySelector(".product-pagination")?.textContent.includes("21 项（上次核实）"),
+    "failed terminal count must be attempted once and preserve stale total");
+  catalogCountFailure=false;
+  flushSync(()=>catalogButton("重新读取商品列表").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("22 项")&&!document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"manual count retry did not establish fresh total");
+  assert(catalogPages.filter(p=>p.count).length===beforeTerminal+2,"unexpected additional count");
+  catalogPaginationFixture=false;
+  flushSync(()=>catalogButton("首页").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("总页数待核实"),"omitted old API total fabricated");
+  // Resume regular legacy fixture for the remaining interaction regressions.
+
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
     !document.querySelector(".published-top-filters select"), "duplicate published scope");
   flushSync(() => document.querySelector(".published-cover-button").click());

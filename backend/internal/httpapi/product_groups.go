@@ -37,7 +37,18 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 			}
-			items, err := a.store.ListProductGroups(r.Context(), owner, limit, offset)
+			includeTotal := r.URL.Query().Get("include_total") == "1"
+			// A current desktop requests an extra row for compatibility with
+			// old servers, but with an exact total the lookahead is redundant.
+			if v := r.URL.Query().Get("page_size"); includeTotal && v != "" {
+				size, parseErr := strconv.Atoi(v)
+				if parseErr != nil || size < 1 || size >= 100 || limit != size+1 {
+					writeError(w, 400, "invalid product group page size")
+					return
+				}
+				limit = size
+			}
+			items, total, err := a.store.ListProductGroupPage(r.Context(), owner, limit, offset, includeTotal)
 			if errors.Is(err, collections.ErrProductGroupInvalid) {
 				writeError(w, 400, "invalid product group query")
 				return
@@ -47,7 +58,11 @@ func (a collectionAPI) productGroups(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			w.Header().Set("Cache-Control", "no-store")
-			writeJSON(w, 200, map[string]any{"items": items, "limit": limit, "offset": offset})
+			response := map[string]any{"items": items, "limit": limit, "offset": offset}
+			if total != nil {
+				response["total"] = *total
+			}
+			writeJSON(w, 200, response)
 		case http.MethodPost:
 			in, ok := decodeProductGroupInput(w, r)
 			if !ok {

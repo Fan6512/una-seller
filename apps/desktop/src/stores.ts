@@ -92,7 +92,7 @@ export type PublicationEvidence = {
 };
 
 export type Review = { listing_id?: string; reason: string; skippable: boolean };
-export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null };
+export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; total?:number };
 export type ListingSyncTask = {
   id: string;
   run_id?: string;
@@ -793,10 +793,10 @@ export function cachedListingPage(path: string) {
   return entry && entry.expires > Date.now() ? entry.page : undefined;
 }
 
-export async function loadListingPage(path: string, signal: AbortSignal) {
+export async function loadListingPage(path: string, signal: AbortSignal, includeTotal=false) {
   const session = storeSession();
   const revision = session.listingRevision;
-  const page = await storeRequest<ListingPage>(path, "GET", signal, true);
+  const page = await storeRequest<ListingPage>(path+(includeTotal?"&include_total=1":""), "GET", signal, true);
   signal.throwIfAborted();
   if (session.listingRevision === revision) {
     session.pages.delete(path);

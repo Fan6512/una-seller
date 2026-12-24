@@ -1,4 +1,6 @@
+import { ProductPagination,lastProductPageOffset,validProductTotal } from "./ProductPagination";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   PAGE_SIZE, addProductGroupMember, createProductGroup, deleteProductGroup,
   formatMoney, formatShortDate, getCollectionPage, getProductGroup, listProductGroups,
@@ -89,12 +91,16 @@ function effectiveCount(group: ProductGroup) {
     member.lifecycle === "active").length;
 }
 
-export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
+export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onRequestLeave, headerActions }: {
   onDirtyChange?: (dirty: boolean) => void;
   onRegisterSave: WorkbenchSaveRegistration;
   onRequestLeave: WorkbenchLeaveRequest;
+  headerActions?: HTMLDivElement|null;
 }) {
   const [groups, setGroups] = useState<ProductGroup[]>([]);
+  const [groupOffset,setGroupOffset]=useState(0);
+  const [groupTotal,setGroupTotal]=useState<number|null>(null);
+  const [groupHasMore,setGroupHasMore]=useState(false);
   const [selectedID, setSelectedID] = useState<string | null>(null);
   const [group, setGroup] = useState<ProductGroup | null>(null);
   const [editor, setEditor] = useState<GroupEditor>(EMPTY_EDITOR);
@@ -114,6 +120,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const [pickerReload, setPickerReload] = useState(0);
   const [pickerItems, setPickerItems] = useState<CollectionSummary[]>([]);
   const [pickerHasMore, setPickerHasMore] = useState(false);
+  const [pickerTotal,setPickerTotal]=useState<number|null>(null);
   const [pickerLoading, setPickerLoading] = useState(false);
   const [pickerError, setPickerError] = useState("");
   const [pickerNotice, setPickerNotice] = useState("");
@@ -139,12 +146,16 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   useEffect(() => {
     const controller = new AbortController();
     setListLoading(true);
+    setGroupTotal(null);
     setListError("");
-    void listProductGroups(100, 0, controller.signal).then(result => {
+    void listProductGroups(PAGE_SIZE, groupOffset, controller.signal).then(result => {
       if (controller.signal.aborted) return;
-      setGroups(result.items);
-      setSelectedID(previous => previous && result.items.some(item => item.id === previous)
-        ? previous : result.items[0]?.id ?? null);
+      const count=validProductTotal(result.total);
+      if(groupOffset>0&&!result.items.length){setGroupOffset(count===null?Math.max(0,groupOffset-PAGE_SIZE):lastProductPageOffset(count,PAGE_SIZE));return;}
+      const items=result.items.slice(0,PAGE_SIZE);
+      setGroups(items);setGroupTotal(count);setGroupHasMore(count===null?result.items.length>PAGE_SIZE:groupOffset+items.length<count);
+      setSelectedID(previous => previous && items.some(item => item.id === previous)
+        ? previous : items[0]?.id ?? null);
     }).catch(error => {
       if (controller.signal.aborted) return;
       setListError(error instanceof Error ? error.message : "同款组读取失败");
@@ -154,7 +165,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       if (!controller.signal.aborted) setListLoading(false);
     });
     return () => controller.abort();
-  }, [reload]);
+  }, [reload,groupOffset]);
 
   useEffect(() => {
     if (!selectedID) {
@@ -199,8 +210,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     if (!pickerMode) return;
     const controller = new AbortController();
     setPickerLoading(true);
+    setPickerTotal(null);
     setPickerError("");
-    void getCollectionPage(pickerQuery, pickerOffset, controller.signal, false).then(page => {
+    void getCollectionPage(pickerQuery, pickerOffset, controller.signal, false,'amazon').then(page => {
       if (controller.signal.aborted) return;
       const items = page.items.filter(item => item.source_platform === "amazon");
       setPickerItems(items);
@@ -210,6 +222,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         return next;
       });
       setPickerHasMore(page.hasMore);
+      const count=validProductTotal(page.total);
+      if(count!==null&&pickerOffset>lastProductPageOffset(count,PAGE_SIZE)){setPickerOffset(lastProductPageOffset(count,PAGE_SIZE));return;}
+      setPickerTotal(count);
     }).catch(error => {
       if (!controller.signal.aborted) {
         setPickerError(error instanceof Error ? error.message : "采集商品读取失败");
@@ -347,7 +362,8 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
         setCurrentGroup(result.group);
         setEditor(editorFromGroup(result.group));
         setSelectedID(result.group.id);
-        setGroups(previous => [result.group, ...previous.filter(item => item.id !== result.group.id)]);
+        setGroups(previous => [result.group, ...previous.filter(item => item.id !== result.group.id)].slice(0,PAGE_SIZE));
+        setGroupOffset(0);setReload(value=>value+1);
         setStatus("同款组已创建");
       } else {
         const latest = currentGroupRef.current;
@@ -412,6 +428,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           setCurrentGroup(null);
           setEditor(EMPTY_EDITOR);
           setStatus("最后一个有效来源已移除；同款组已从活动列表隐藏，历史关系仍保留");
+          setReload(value=>value+1);
         } else {
           setCurrentGroup(result.group);
           setEditor(editorFromGroup(result.group));
@@ -469,14 +486,15 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const activeMembers = group ? effectiveCount(group) : 0;
   const visibleMembers = group ? group.members.filter(member => member.lifecycle !== "transferred") : [];
 
+  const viewControls=<WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />;
   return (
     <>
-    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />
+    {headerActions===undefined?viewControls:headerActions?createPortal(viewControls,headerActions):null}
     <div ref={workspaceRef} className="workspace product-groups-workspace" data-workbench-view={effectiveWorkbenchView(split.view,selectedID!==null&&!listError)}
       style={{ gridTemplateColumns: workbenchGridTemplateColumns(split.ratio, 250, 320), columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">
         <div className="list-toolbar product-groups-list-toolbar">
-          <div><strong>同款整理组</strong><small>{listLoading ? "读取中…" : groups.length + " 个组"}</small></div>
+          <div><strong>同款整理组</strong><small>{listLoading ? "读取中…" : (groupTotal===null?groups.length+' 个组（本页）':groupTotal+' 个组')}</small></div>
           <button type="button" className="primary-button" onClick={() => openPicker("create")} disabled={saving || unknown || aiBusy || aiDirty}>新建同款组</button>
         </div>
         {listError ? <p role="alert" className="workspace-feedback">{listError} <button type="button" onClick={refresh}>重试</button></p>
@@ -495,6 +513,9 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
               </button>;
             })}
           </div>}
+        {!listError&&(groups.length>0||groupOffset>0||groupTotal!==null)&&<ProductPagination offset={groupOffset} pageSize={PAGE_SIZE} total={groupTotal}
+          hasMore={groupHasMore} disabled={listLoading||saving||aiBusy||unknown||hasDirty}
+          onChange={value=>onRequestLeave(()=>setGroupOffset(value),hasDirty)} />}
       </section>
       <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
       <section className="detail-pane" aria-label="同款组采购信息和成员">
@@ -611,8 +632,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
           <div className="product-group-picker-footer">
             <span>已选择 {pickerSelected.size} {pickerMode === "create" ? " / 3–5 件" : " / 1 件"}</span>
             <div className="page-actions">
-              <button type="button" disabled={pickerOffset === 0 || pickerLoading} onClick={() => setPickerOffset(value => Math.max(0, value - PAGE_SIZE))}>上一页</button>
-              <button type="button" disabled={!pickerHasMore || pickerLoading} onClick={() => setPickerOffset(value => value + PAGE_SIZE)}>下一页</button>
+              <ProductPagination offset={pickerOffset} pageSize={PAGE_SIZE} total={pickerError?null:pickerTotal} hasMore={pickerHasMore} disabled={pickerLoading} onChange={setPickerOffset}/>
             </div>
             <div>{unknown && <button type="button" onClick={() => {
               setPickerMode(null);
