@@ -85,3 +85,9 @@
 - 不未经检查就开启 UFW、不把 Go 8787 公网监听、不在 Git 中记录 Supabase DB 密码、Cloudflare API Token、证书私钥、Mercado Libre Client Secret。
 - 不在未知其他站点兼容性时全局切换 Cloudflare SSL/TLS 模式；不在源站证书未验证时宣布 HTTPS 完成。
 - 不在现有服务器上**默认自建 PostgreSQL**；CI 可用临时 PostgreSQL，本机 PostgreSQL 仅在有真实测试需要时选用。Redis、队列、K8s 等不因未来需求提前部署。
+
+### Normal API pool observation and bounded timeout
+
+- Normal service uses `UNA_SELLER_DB_MAX_CONNS` (default 3, explicit integer 2–5); migration and maintenance paths retain 3. Controlled/isolated copy retains the existing budget of 3 pooled slots plus its dedicated hijacked session until a new resource contract is approved. No existing session-affinity / Worker gates are relaxed. Production pool sizes, role budgets and real contention baseline require separate authorized evidence; not verified by synthetic CI.
+- Internal aggregate logs every 5 minutes with activity: window duration, max/total/active/idle snapshot, interval acquired/empty-acquired/cancelled counts, cumulative-duration deltas in ms. Empty wait describes successful acquisition from an empty pool, not every cancelled attempt; hijacked dedicated sessions are excluded from pgxpool statistics. No metrics or readiness route added to public access, no DSN/query/business identifiers.
+- HTTP idle keep-alive timeout 60s, existing read-header/endpoint budgets unchanged, no blanket read/write/statement deadline. Product-pricing owner-only local CAS transaction caps pre-commit lock/statement waits to at most 1s/3s (preserving stricter settings) and restores prior values before COMMIT; ambiguous commit remains unknown. HTTP panic before response emits safe read failure or uncertain operation; partial responses abort. Unexpected worker panic stops admission, preserves durable evidence, and follows the 10s shared drain budget; 15s systemd margin unchanged. Do not close a pool with undrained HTTP/workers.

@@ -93,6 +93,23 @@ func (a collectionAPI) productPricingSettings(w http.ResponseWriter, r *http.Req
 			return
 		}
 		defer func() { _ = tx.Rollback(ctx) }()
+		// This owner-only settings CAS has at most two local write statements.
+		// Cap only pre-commit SQL, never the commit or external operations.
+		// Preserve any stricter existing session settings.
+		var lockTimeout, statementTimeout string
+		if err = tx.QueryRow(ctx, `SELECT current_setting('lock_timeout'),current_setting('statement_timeout')`).Scan(&lockTimeout, &statementTimeout); err != nil {
+			writeError(w, 503, "商品定价设置未保存")
+			return
+		}
+		if _, err = tx.Exec(ctx, `SELECT set_config('lock_timeout',CASE WHEN setting::int=0 OR setting::int>1000 THEN '1000ms' ELSE current_setting('lock_timeout') END,true) FROM pg_settings WHERE name='lock_timeout';`); err != nil {
+			writeError(w, 503, "商品定价设置未保存")
+			return
+		}
+		if _, err = tx.Exec(ctx, `SELECT set_config('statement_timeout',CASE WHEN setting::int=0 OR setting::int>3000 THEN '3000ms' ELSE current_setting('statement_timeout') END,true) FROM pg_settings WHERE name='statement_timeout';`); err != nil {
+			writeError(w, 503, "商品定价设置未保存")
+			return
+		}
+
 		if _, err = tx.Exec(ctx, `INSERT INTO app.users(id) VALUES($1::uuid) ON CONFLICT (id) DO NOTHING`, owner); err != nil {
 			writeError(w, http.StatusInternalServerError, "商品定价设置未保存")
 			return
@@ -128,6 +145,10 @@ RETURNING revision`, owner, input.PackageFeeCNY, input.FXMode, input.ManualFXRat
 		}
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "商品定价设置未保存")
+			return
+		}
+		if _, err = tx.Exec(ctx, `SELECT set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)`, lockTimeout, statementTimeout); err != nil {
+			writeError(w, 503, "商品定价设置未保存")
 			return
 		}
 		if err = tx.Commit(ctx); err != nil {

@@ -611,3 +611,29 @@ func TestStorePauseRefundsReplyRecoveryLeasePostgres(t *testing.T) {
 		t.Fatal(state, checks, len(c.calls()), err)
 	}
 }
+
+func TestRecoverReplyUnverifiedOwnerScopeDoesNotDispatchPostgres(t *testing.T) {
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		t.Error("scope error dispatched platform request")
+		http.NotFound(w, r)
+	})
+	ctx := t.Context()
+	other := "62995500-0000-4000-8000-000000000001"
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.users(id) VALUES($1) ON CONFLICT DO NOTHING`, other); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_, _ = c.db.Exec(ctx, `DELETE FROM app.after_sales_replies WHERE owner_user_id=$1`, other)
+		_, _ = c.db.Exec(ctx, `DELETE FROM app.users WHERE id=$1`, other)
+	}()
+	if _, err := c.db.Exec(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,content_hash,source_hash,retry_at) VALUES($1,$2,'MLB','987654','question','991','991','unknown',$3,$4,now())`, c.store, other, replyHash("reply"), replyHash("CBT991")); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.service.RecoverReply(ctx); !errors.Is(err, ErrReplyUnknown) {
+		t.Fatal(err)
+	}
+	var state, reason string
+	if err := c.db.QueryRow(ctx, `SELECT state,check_reason FROM app.after_sales_replies WHERE store_id=$1 AND owner_user_id=$2`, c.store, other).Scan(&state, &reason); err != nil || state != "unknown" || reason != "read_permit_unverified" || len(c.calls()) != 0 {
+		t.Fatal("unverified scope not held", err)
+	}
+}

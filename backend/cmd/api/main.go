@@ -105,7 +105,15 @@ func main() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		store, err = collections.Open(ctx, dsn)
+		poolMax := int32(3)
+		if !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
+			var poolErr error
+			poolMax, poolErr = runtimePoolMax(os.Getenv("UNA_SELLER_DB_MAX_CONNS"), formalBatch || batchRequested)
+			if poolErr != nil {
+				log.Fatal(poolErr)
+			}
+		}
+		store, err = collections.OpenWithMaxConns(ctx, dsn, poolMax)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -170,7 +178,7 @@ func main() {
 		schemaErr := meliService.CheckCopyTaskSchema(check)
 		stopCheck()
 		if schemaErr != nil {
-			log.Printf("product copy disabled: required schema preflight failed: %v", schemaErr)
+			log.Print("product copy disabled: required schema preflight failed")
 		} else {
 			copyTasksSchemaReady = true
 		}
@@ -459,13 +467,16 @@ func main() {
 			workerErr = candidate.CheckSchema(checkCtx)
 			checkCancel()
 			if workerErr != nil {
-				log.Printf("copy image worker disabled: required image schema unavailable: %v", workerErr)
+				log.Print("copy image worker disabled: required image schema unavailable")
 			} else {
 				imageWorker = candidate
 			}
 		}
 	}
-	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	if db != nil {
+		workers = append(workers, func(ctx context.Context) { runPoolObservation(ctx, db, log.Default()) })
+	}
+	server := &http.Server{Addr: addr, Handler: httpapi.RecoverHTTP(handler, log.Default()), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	// Copy stays opt-in until image processing and product readiness are
 	// delivered. A normal startup never creates a copy task.
 	if !copyTasksEnabled {

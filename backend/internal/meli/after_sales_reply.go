@@ -384,18 +384,24 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 	}
 	state := "unknown"
 	if manual || checks <= 6 {
-		if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")); errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
-			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+		if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")); err != nil {
+			if errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
+				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+			}
+			r.checkReason = "read_permit_unverified"
+			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
 		row, err := s.snapshot(ctx, owner, r.Store)
 		if err == nil && row.operationsPaused {
 			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
 		}
 		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
+			r.checkReason = "credential_unverified"
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
 		auth, err := s.accessFromSnapshot(owner, row)
 		job := notifications.Job{OwnerID: owner, StoreID: r.Store, NotificationUserID: r.Seller, ParentSellerID: auth.SellerID, Topic: "marketplace_questions", ResourceID: r.Resource}
+		r.checkReason = "scope_unverified"
 		if err == nil && recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site) == nil {
 			if r.Kind == "message" {
 				job.Topic = messageTopic

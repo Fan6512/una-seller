@@ -292,6 +292,14 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
     }
   }
   if (!response.ok) {
+    if (response.status===503) {
+      const detail=await response.clone().json().catch(()=>null) as {code?:string}|null;
+      assertActive();
+      if(detail?.code==="OPERATION_OUTCOME_UNKNOWN"){
+        diagnostic?.("failed",response,detail.code);
+        throw new StoreRequestError("操作结果待核实，请先重新读取或到平台核对，勿重复提交",503,detail.code);
+      }
+    }
     if (listing) {
       const detail = await response.json().catch((error: unknown) => {
         assertActive();

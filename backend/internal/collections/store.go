@@ -458,22 +458,32 @@ func (s *Store) ListWithInboxFilter(ctx context.Context, owner, query string, li
 }
 
 // Open uses one small pool; the persistent Go backend does not use Supabase Data API.
-func Open(ctx context.Context, dsn string) (*Store, error) {
+func Open(ctx context.Context, dsn string) (*Store, error) { return OpenWithMaxConns(ctx, dsn, 3) }
+
+// Only the normal service may opt into another approved connection budget.
+// Maintenance tools and migrations retain the existing three-connection default.
+func OpenWithMaxConns(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
+	if maxConns < 2 || maxConns > 5 {
+		return nil, errors.New("database pool maximum outside 2–5")
+	}
 	if strings.TrimSpace(dsn) == "" {
 		return nil, errors.New("DATABASE_URL is empty")
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("database configuration invalid")
 	}
-	cfg.MaxConns = 3
+	if cfg.MinConns > maxConns || cfg.MinIdleConns > maxConns {
+		return nil, errors.New("database minimum exceeds pool maximum")
+	}
+	cfg.MaxConns = maxConns
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
-		return nil, err
+		return nil, errors.New("database pool initialization failed")
 	}
 	if err = pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, fmt.Errorf("connect database: %w", err)
+		return nil, errors.New("connect database failed")
 	}
 	return &Store{DB: pool}, nil
 }

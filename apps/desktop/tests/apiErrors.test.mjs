@@ -29,3 +29,9 @@ test("variant upgrade rejection gives actionable guidance through shared API err
   assert.equal(result.code,"VARIANT_CLIENT_UPGRADE_REQUIRED");
   assert.match(result.message,/复制未保存的修改.*升级.*本次未写入/);
 });
+
+test("unknown write outcome is never rendered as a confirmed rejection",async()=>{
+  const result=await readAPIError(new Response(JSON.stringify({error:"incorrect provider detail",code:"OPERATION_OUTCOME_UNKNOWN"}),{status:503}),"请求失败");
+  assert.equal(result.code,"OPERATION_OUTCOME_UNKNOWN");
+  assert.match(result.message,/待核实.*勿重复提交/);
+});

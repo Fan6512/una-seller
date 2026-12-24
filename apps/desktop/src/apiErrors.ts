@@ -9,6 +9,7 @@ export async function readAPIError(response: Response, fallback: string): Promis
     ?payload.code:undefined;
   const sourceProductID=typeof payload.source_product_id==="string" && /^[a-f0-9-]{36}$/i.test(payload.source_product_id)
     ?payload.source_product_id:undefined;
+  if (code==="OPERATION_OUTCOME_UNKNOWN") {return {message:"操作结果待核实，请先重新读取或到平台核对，勿重复提交",code};}
   if (code==="CBT_STORE_REQUIRED") {
     return {message:"请先在「设置 → 店铺管理」连接 Mercado Libre CBT 店铺，再使用官方类目推荐。",code};
   }
