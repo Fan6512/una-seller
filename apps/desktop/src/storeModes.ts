@@ -29,10 +29,10 @@ export function storeOperationLabel(store: StoreConnection): ModeLabel {
 }
 
 export function storeListingLabel(store: StoreConnection): ModeLabel {
-  const mode = store.listing_mode ?? (store.publication_mode_checked_at
-    ? store.publication_mode === "standard_up" ? "up"
-      : store.publication_mode === "legacy_candidate" ? "legacy_candidate" : ""
-    : "");
+  // Current independent evidence only. A historical C0 response lacks child
+  // seller IDs, so cannot establish that the current mapping is still valid.
+  const mode = store.status === "connected" && store.marketplaces_status === "verified" &&
+    store.operation_mode_status === "verified" ? store.listing_mode ?? "" : "";
   return Object.hasOwn(listings, mode) ? listings[mode] : unknownListing;
 }
 
@@ -51,7 +51,7 @@ export function shouldEnsureStoreMode(store: StoreConnection, now = Date.now()):
 
 export function storeModeStatusLabel(store: StoreConnection, checking = false): string {
   if (checking || store.operation_mode_status === "verifying") return "正在核实经营模式";
-  if (store.operation_mode_status === "failed") return "核实失败，系统退避后自动重试";
+  if (store.operation_mode_status === "failed") return "核实失败（尚未取得完整经营证据，不代表授权失效），系统退避后自动重试";
   if (store.operation_mode_status === "paused") return "连续核实失败，已暂停自动重试；重新授权后可恢复";
   if (store.operation_mode_status === "verified") return "已取得官方只读证据";
   if (store.operation_mode_status === "unavailable") return "暂不可核实";
@@ -63,4 +63,23 @@ export function canRecoverPublicationMode(store: StoreConnection): boolean {
   return store.operations_enabled !== false && store.status === "connected" && store.marketplaces_status === "verified" &&
     store.marketplaces.length > 0 && (!store.publication_mode_checked_at ||
       !store.publication_mode || store.publication_mode === "undetermined");
+}
+
+// C0's independent legacy proof is history, not a current listing-mode badge.
+// Require a valid timestamp, explicitly read-only evidence and matching
+// site/logistic shape before displaying the historical classification.
+export function historicalPublicationEvidence(store:StoreConnection,now=Date.now()):string {
+  const proof=store.publication_evidence;
+  const checked=Date.parse(store.publication_mode_checked_at??"");
+  const observed=Date.parse(proof?.checked_at??"");
+  if(!proof||proof.mode_evidence_level!=="c0_read_only_not_publish_approved"||
+    store.status!=="connected"||store.marketplaces_status!=="verified"||
+    !Number.isFinite(checked)||checked>now||checked!==observed||
+    proof.publication_mode!==store.publication_mode||!Array.isArray(proof.sites))return "";
+  const scope=store.marketplaces.map(x=>x.site_id+"|"+x.logistic_type).sort();
+  const prior=proof.sites.map(x=>x.site_id+"|"+x.logistic_type).sort();
+  if(!scope.length||new Set(scope).size!==scope.length||scope.length!==prior.length||
+    !scope.every((x,i)=>x===prior[i]))return "";
+  const mode=proof.publication_mode==="standard_up"?"UP":proof.publication_mode==="legacy_candidate"?"非UP候选":"待核实";
+  return "历史 C0 刊登只读证据："+mode+"（"+new Date(checked).toLocaleString()+"）。当前子账号映射/刊登权限仍需核实。";
 }

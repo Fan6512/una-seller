@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createServer } from "vite";
-import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode } from "../src/titleModePreference.ts";
+import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode, bindTitlePreference, getTitlePreferenceSnapshot, reloadTitlePreference, saveTitlePreference } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
 import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
 import { formatOwnProductAddedAt, getBeijingDate, resolveOwnProductDateRange, shiftCalendarDate } from "../src/productDateFilters.ts";
@@ -83,56 +83,90 @@ test("gallery can move an image directly to any position without mutating the so
   ]);
 });
 
-test("site title preference defaults safely, persists, survives a failed write, and syncs across windows",t=>{
-  const key="una-seller:site-title-mode:v1";
-  const values=new Map();
-  let failRead=false,failWrite=false;
-  const browser=new EventTarget();
-  browser.localStorage={
-    getItem(k){if(failRead)throw new Error("blocked");return values.get(k)??null;},
-    setItem(k,v){if(failWrite)throw new Error("quota");values.set(k,v);},
-  };
-  const previous=Object.getOwnPropertyDescriptor(globalThis,"window");
-  Object.defineProperty(globalThis,"window",{configurable:true,value:browser});
-  let unsubscribe=()=>{};
-  t.after(()=>{
-    unsubscribe();
-    if(previous)Object.defineProperty(globalThis,"window",previous);
-    else delete globalThis.window;
-  });
+test("account title preference loads cloud state, uses CAS, fences switched accounts and never retries uncertain writes",async t=>{
+  const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(getSiteTitleMode(),"localized");
-  values.set(key,"invalid");
-  assert.equal(getSiteTitleMode(),"localized");
-  const observed=[];
-  unsubscribe=subscribeSiteTitleMode(()=>observed.push(getSiteTitleMode()));
-  setSiteTitleMode("platform_auto");
-  assert.equal(values.get(key),"platform_auto");
-  assert.deepEqual(observed,["platform_auto"]);
-  failWrite=true;
-  setSiteTitleMode("localized");
-  assert.equal(values.get(key),"platform_auto");
-  assert.equal(getSiteTitleMode(),"localized");
-  failRead=true;
-  assert.equal(getSiteTitleMode(),"localized");
-  failRead=false;
-  failWrite=false;
-  const dispatchStorage=(changedKey,storageArea=browser.localStorage)=>{
-    const event=new Event("storage");
-    Object.defineProperties(event,{key:{value:changedKey},storageArea:{value:storageArea}});
-    browser.dispatchEvent(event);
-  };
-  dispatchStorage("unrelated");
-  assert.deepEqual(observed,["platform_auto","localized"]);
-  dispatchStorage(key);
+  let saved={mode:"platform_auto",revision:3},writes=0,unknown=false;
+  const io={read:async()=>saved,write:async value=>{
+    writes++;
+    assert.equal(value.revision,saved.revision);
+    saved={mode:value.mode,revision:saved.revision+1};
+    if(unknown)throw Error("commit response lost");
+    return saved;
+  }};
+  let dispose=bindTitlePreference(io);
+  t.after(()=>dispose());
+  await tick();
   assert.equal(getSiteTitleMode(),"platform_auto");
-  assert.deepEqual(observed,["platform_auto","localized","platform_auto"]);
-  values.delete(key);
-  dispatchStorage(null);
+  assert.equal(getTitlePreferenceSnapshot().phase,"ready");
+  await saveTitlePreference("localized");
+  assert.equal(getTitlePreferenceSnapshot().revision,4);
+  dispose();
   assert.equal(getSiteTitleMode(),"localized");
-  unsubscribe();
-  setSiteTitleMode("platform_auto");
-  assert.deepEqual(observed,["platform_auto","localized","platform_auto","localized"]);
-  setSiteTitleMode("localized");
+  dispose=bindTitlePreference(io); // simulated new session/device
+  await tick();
+  assert.equal(getTitlePreferenceSnapshot().revision,4);
+  unknown=true;
+  await saveTitlePreference("platform_auto");
+  assert.equal(getTitlePreferenceSnapshot().phase,"unconfirmed");
+  await saveTitlePreference("platform_auto");
+  assert.equal(writes,2);
+  await reloadTitlePreference();
+  assert.equal(getSiteTitleMode(),"platform_auto");
+  assert.equal(getTitlePreferenceSnapshot().revision,5);
+  dispose();
+  let late;
+  dispose=bindTitlePreference({read:()=>new Promise(resolve=>late=resolve),write:async()=>{throw Error("not sent")}});
+  await tick();
+  const old=dispose;
+  dispose=bindTitlePreference({read:async()=>({mode:"localized",revision:0}),write:async()=>{throw Error("not sent")}});
+  await tick();old();
+  late({mode:"platform_auto",revision:99});
+  await tick();
+  assert.equal(getTitlePreferenceSnapshot().revision,0);
+  assert.equal(getSiteTitleMode(),"localized");
+  assert.equal(getTitlePreferenceSnapshot().phase,"ready");
+});
+
+test("cloud title preference actual HTTP request rejects late auth, never replays writes, and uses only owner token",async t=>{
+  const original=globalThis.fetch;
+  const life=new AbortController(), calls=[];
+  let releaseToken;
+  const server=await createServer({server:{middlewareMode:true},optimizeDeps:{noDiscovery:true,include:[]},
+    plugins:[{name:"title-auth-fixture",enforce:"pre",resolveId(id){if(id==="./auth")return "\0title-auth-fixture";},
+      load(id){if(id==="\0title-auth-fixture")return `
+        export const getAccessToken=async(refresh)=>globalThis.titleTestToken(refresh);
+        export const rejectSession=()=>{};
+        export const authLifetime=()=>new AbortController().signal;`;}}]});
+  t.after(async()=>{
+    globalThis.fetch=original;
+    delete globalThis.titleTestToken;
+    await server.close();
+  });
+  const {requestTitlePreference}=await server.ssrLoadModule("/src/titleModeCloud.ts");
+  const signal=new AbortController().signal;
+  globalThis.titleTestToken=()=>Promise.resolve("owner-token");
+  let status=200;
+  globalThis.fetch=async(url,options)=>{
+    calls.push({url,options});
+    return Response.json(status===200?{mode:"platform_auto",revision:4}:{code:"OPERATION_OUTCOME_UNKNOWN"},{status});
+  };
+  assert.deepEqual(await requestTitlePreference("GET",life.signal,signal),{mode:"platform_auto",revision:4});
+  assert.equal(calls[0].options.headers.Authorization,"Bearer owner-token");
+  assert.equal(calls[0].options.body,undefined);
+  status=503;
+  await assert.rejects(requestTitlePreference("PUT",life.signal,signal,{mode:"platform_auto",revision:3}));
+  assert.equal(calls.length,2);
+  assert.deepEqual(JSON.parse(calls[1].options.body),{mode:"platform_auto",revision:3});
+  status=401;
+  await assert.rejects(requestTitlePreference("PUT",life.signal,signal,{mode:"platform_auto",revision:3}));
+  assert.equal(calls.length,3);
+  globalThis.titleTestToken=()=>new Promise(resolve=>{releaseToken=resolve;});
+  const late=requestTitlePreference("PUT",life.signal,signal,{mode:"platform_auto",revision:3});
+  life.abort();
+  releaseToken("old-owner-token");
+  await assert.rejects(late);
+  assert.equal(calls.length,3,"old account request was dispatched");
 });
 
 test("auto mode binds both editors to English without language tabs; localized mode retains all languages",()=>{
