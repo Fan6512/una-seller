@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -150,23 +151,9 @@ func (s *Service) probeAuthorizedPublicationMode(ctx context.Context, owner, sto
 }
 
 func (s *Service) collectPublicationEvidence(ctx context.Context, auth AuthorizedStore) (PublicationEvidence, error) {
-	var self struct {
-		ID     json.Number `json:"id"`
-		SiteID string      `json:"site_id"`
-		Status struct {
-			Sell struct {
-				Allow *bool `json:"allow"`
-			} `json:"sell"`
-		} `json:"status"`
-	}
-	if err := s.readC0JSON(ctx, "/users/me", auth.AccessToken, &self); err != nil {
-		return PublicationEvidence{}, fmt.Errorf("CBT users/me: %w", err)
-	}
-	if self.ID.String() != auth.SellerID {
-		return PublicationEvidence{}, errors.New("CBT users/me: seller id mismatch")
-	}
-	if self.SiteID != "CBT" {
-		return PublicationEvidence{}, errors.New("CBT users/me: site_id is not CBT")
+	self, err := s.readCBTAccountSelf(ctx, auth)
+	if err != nil {
+		return PublicationEvidence{}, err
 	}
 	if self.Status.Sell.Allow == nil {
 		log.Print("CBT C0 users/me: status.sell.allow missing; publication remains unverified")
@@ -185,6 +172,49 @@ func (s *Service) collectPublicationEvidence(ctx context.Context, auth Authorize
 		return PublicationEvidence{}, errors.New("CBT seller tags: identity mismatch")
 	}
 
+	sites, err := s.readCBTMarketplaceSites(ctx, auth)
+	if err != nil {
+		return PublicationEvidence{}, err
+	}
+	evidence := PublicationEvidence{
+		EvidenceLevel:       "c0_read_only_not_publish_approved",
+		SellAllowed:         publicationCapability(self.Status.Sell.Allow),
+		UserProductSeller:   publicationTag(user.Tags, "user_product_seller"),
+		WarehouseManagement: publicationTag(user.Tags, "warehouse_management"),
+		CheckedAt:           time.Now().UTC(),
+		Sites:               sites,
+	}
+	evidence.Mode = ClassifyPublicationEvidence(evidence)
+	return evidence, nil
+}
+
+type cbtAccountSelf struct {
+	ID     json.Number `json:"id"`
+	SiteID string      `json:"site_id"`
+	Status struct {
+		Sell struct {
+			Allow *bool `json:"allow"`
+		} `json:"sell"`
+	} `json:"status"`
+}
+
+func (s *Service) readCBTAccountSelf(ctx context.Context, auth AuthorizedStore) (cbtAccountSelf, error) {
+	var self cbtAccountSelf
+	if err := s.readC0JSON(ctx, "/users/me", auth.AccessToken, &self); err != nil {
+		return cbtAccountSelf{}, fmt.Errorf("CBT users/me: %w", err)
+	}
+	if self.ID.String() != auth.SellerID {
+		return cbtAccountSelf{}, cbtReadFailure{"CBT users/me: seller id mismatch", "identity_mismatch", 0}
+	}
+	if self.SiteID != "CBT" {
+		return cbtAccountSelf{}, cbtReadFailure{"CBT users/me: site_id is not CBT", "identity_mismatch", 0}
+	}
+	return self, nil
+}
+
+// Both probes use exactly the same parent/child identity and site mapping checks.
+func (s *Service) readCBTMarketplaceSites(ctx context.Context, auth AuthorizedStore) ([]PublicationSiteEvidence, error) {
+	sellerPath := url.PathEscape(auth.SellerID)
 	var mapping struct {
 		UserID       json.Number `json:"user_id"`
 		SiteID       string      `json:"site_id"`
@@ -198,32 +228,25 @@ func (s *Service) collectPublicationEvidence(ctx context.Context, auth Authorize
 		} `json:"marketplaces"`
 	}
 	if err := s.readC0JSON(ctx, "/marketplace/users/"+sellerPath, auth.AccessToken, &mapping); err != nil {
-		return PublicationEvidence{}, fmt.Errorf("CBT marketplace mapping: %w", err)
+		return nil, fmt.Errorf("CBT marketplace mapping: %w", err)
 	}
 	if mapping.UserID.String() != auth.SellerID || mapping.SiteID != "CBT" || mapping.Marketplaces == nil || len(mapping.Marketplaces) != len(auth.Markets) || len(mapping.Marketplaces) > 32 {
-		return PublicationEvidence{}, errors.New("CBT marketplace identity or mapping changed: verify store authorization")
+		return nil, cbtReadFailure{"CBT marketplace identity or mapping changed: verify store authorization", "identity_mismatch", 0}
 	}
 	expected := make(map[string]string, len(auth.Markets))
 	for _, m := range auth.Markets {
 		expected[m.SiteID+"|"+m.LogisticType] = m.UserID.String()
 	}
 	seen := make(map[string]bool, len(mapping.Marketplaces))
-	evidence := PublicationEvidence{
-		EvidenceLevel:       "c0_read_only_not_publish_approved",
-		SellAllowed:         publicationCapability(self.Status.Sell.Allow),
-		UserProductSeller:   publicationTag(user.Tags, "user_product_seller"),
-		WarehouseManagement: publicationTag(user.Tags, "warehouse_management"),
-		CheckedAt:           time.Now().UTC(),
-		Sites:               make([]PublicationSiteEvidence, 0, len(mapping.Marketplaces)),
-	}
+	sites := make([]PublicationSiteEvidence, 0, len(mapping.Marketplaces))
 	for _, m := range mapping.Marketplaces {
 		key := m.SiteID + "|" + m.LogisticType
 		child, ok := expected[key]
 		if !ok || seen[key] || child != m.UserID.String() {
-			return PublicationEvidence{}, errors.New("CBT marketplace mapping differs from authorized store")
+			return nil, cbtReadFailure{"CBT marketplace mapping differs from authorized store", "identity_mismatch", 0}
 		}
 		seen[key] = true
-		evidence.Sites = append(evidence.Sites, PublicationSiteEvidence{
+		sites = append(sites, PublicationSiteEvidence{
 			SiteID: m.SiteID, LogisticType: m.LogisticType,
 			BusinessModel:         publicationBusinessModel(m.BusinessModel),
 			OfficialBusinessModel: officialBusinessModel(m.BusinessModel),
@@ -231,14 +254,46 @@ func (s *Service) collectPublicationEvidence(ctx context.Context, auth Authorize
 			UserProduct:           publicationCapability(m.UserProduct),
 		})
 	}
-	evidence.Mode = ClassifyPublicationEvidence(evidence)
-	return evidence, nil
+	return sites, nil
+}
+
+// Keep the existing C0 error messages while providing bounded, non-secret
+// diagnostic fields to the independent display probe. No response or URL retained.
+type cbtReadFailure struct {
+	message, category string
+	status            int
+}
+
+func (e cbtReadFailure) Error() string { return e.message }
+
+func cbtReadCategory(err error) string {
+	if errors.Is(err, context.DeadlineExceeded) {
+		return "deadline"
+	}
+	if errors.Is(err, context.Canceled) {
+		return "cancelled"
+	}
+	if errors.Is(err, ErrStoreOperationsPaused) {
+		return "store_paused"
+	}
+	if errors.Is(err, ErrCBTProbeStale) || errors.Is(err, ErrStoreNotFound) || errors.Is(err, ErrReauthorizationRequired) || errors.Is(err, ErrRefreshUnknown) || errors.Is(err, ErrSiteNotAuthorized) {
+		return "authorization_changed"
+	}
+	var failure cbtReadFailure
+	if errors.As(err, &failure) {
+		return failure.category
+	}
+	var network net.Error
+	if errors.As(err, &network) && network.Timeout() {
+		return "deadline"
+	}
+	return "unavailable"
 }
 
 func (s *Service) readC0JSON(ctx context.Context, path, token string, out any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiURL+path, nil)
 	if err != nil {
-		return errors.New("invalid CBT read request")
+		return cbtReadFailure{"invalid CBT read request", "invalid_request", 0}
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
@@ -247,18 +302,22 @@ func (s *Service) readC0JSON(ctx context.Context, path, token string, out any) e
 	}
 	res, err := s.client.Do(req)
 	if err != nil {
-		return errors.New("CBT account read unavailable")
+		return cbtReadFailure{"CBT account read unavailable", cbtReadCategory(err), 0}
 	}
 	defer res.Body.Close()
 	if res.StatusCode != http.StatusOK {
-		return fmt.Errorf("CBT account read rejected (HTTP %d)", res.StatusCode)
+		return cbtReadFailure{fmt.Sprintf("CBT account read rejected (HTTP %d)", res.StatusCode), "http_rejected", res.StatusCode}
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, 128*1024+1))
 	if err != nil || len(body) > 128*1024 {
-		return errors.New("invalid CBT response size")
+		category := "invalid_response_size"
+		if err != nil {
+			category = cbtReadCategory(err)
+		}
+		return cbtReadFailure{"invalid CBT response size", category, 0}
 	}
 	if err = json.Unmarshal(body, out); err != nil {
-		return errors.New("invalid CBT response shape")
+		return cbtReadFailure{"invalid CBT response shape", "invalid_response_shape", 0}
 	}
 	return nil
 }

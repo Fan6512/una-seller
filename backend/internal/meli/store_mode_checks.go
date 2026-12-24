@@ -1,9 +1,11 @@
 package meli
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"log"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -204,7 +206,9 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 		applyStoreModes(&st, owner, rec)
 		return st.OperationModeStatus, nil
 	}
-	proof, probeErr := s.collectPublicationEvidence(probeCtx, auth)
+	proof, probeErr := s.collectStoreModeEvidence(probeCtx, auth, func() error {
+		return s.verifyStoreModeReadScope(probeCtx, owner, storeID, auth)
+	})
 	cancel()
 	if err := s.finishStoreMode(ctx, owner, storeID, auth, lease, proof, probeErr); err != nil {
 		return "", err
@@ -215,4 +219,49 @@ func (s *Service) EnsureStoreMode(ctx context.Context, owner, storeID string) (s
 	}
 	applyStoreModes(&st, owner, rec)
 	return st.OperationModeStatus, nil
+}
+
+// Recheck the same durable authorization snapshot between GETs; a pause,
+// revoke, token or mapping change cannot authorize a later request.
+func (s *Service) verifyStoreModeReadScope(ctx context.Context, owner, storeID string, auth AuthorizedStore) error {
+	row, err := s.snapshot(ctx, owner, storeID)
+	if err != nil {
+		return err
+	}
+	if row.operationsPaused {
+		return ErrStoreOperationsPaused
+	}
+	if row.status != "connected" || row.sellerID != auth.SellerID || row.marketsStatus != "verified" || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) || !bytes.Equal(row.accessCipher, auth.accessCipher) || !bytes.Equal(row.marketsJSON, auth.marketsJSON) {
+		return ErrCBTProbeStale
+	}
+	return nil
+}
+
+// Display-only observations do not require parent product tags. They cannot
+// become C0 route evidence or authorize publication. The full C0 path remains
+// a separate three-GET probe and may still reuse its successful mapping.
+func (s *Service) collectStoreModeEvidence(ctx context.Context, auth AuthorizedStore, verify func() error) (PublicationEvidence, error) {
+	failed := func(phase string, err error) (PublicationEvidence, error) {
+		var failure cbtReadFailure
+		if errors.As(err, &failure) && failure.status != 0 {
+			log.Printf("independent store mode read failed: phase=%s category=%s http_status=%d", phase, cbtReadCategory(err), failure.status)
+		} else {
+			log.Printf("independent store mode read failed: phase=%s category=%s", phase, cbtReadCategory(err))
+		}
+		return PublicationEvidence{}, err
+	}
+	if err := verify(); err != nil {
+		return failed("users_me", err)
+	}
+	if _, err := s.readCBTAccountSelf(ctx, auth); err != nil {
+		return failed("users_me", err)
+	}
+	if err := verify(); err != nil {
+		return failed("marketplace_mapping", err)
+	}
+	sites, err := s.readCBTMarketplaceSites(ctx, auth)
+	if err != nil {
+		return failed("marketplace_mapping", err)
+	}
+	return PublicationEvidence{Mode: publicationUnverified, Sites: sites, CheckedAt: time.Now().UTC()}, nil
 }
