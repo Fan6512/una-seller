@@ -51,6 +51,9 @@ const stores = ["one", "two"].map((id) => ({
   marketplaces_status: "verified", marketplaces: markets, operations_enabled: true, messages_enabled: true, read_only_protection:false, publication_enabled:true,
 }));
 const deferred = [];
+let catalogPaginationFixture=false;
+const catalogPages=[];
+let catalogInitPosts=0;
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
@@ -149,11 +152,23 @@ window.fetch = (path, options) => {
     lifecycleDescriptionRequests.push({pathname, method:options.method, site:searchParams.get("site"), logistic:searchParams.get("logistic_type")});
     return Promise.resolve(lifecycleDescriptionRequests.length===1 ? Response.json({error:"listing_platform_unavailable"},{status:503}) : Response.json({description:"Fixture description"}));
   }
-  if (pathname.endsWith("/published-listings/sync")) return Promise.resolve(Response.json({}, {status: 404}));
-  if (pathname.endsWith("/published-listings")) return Promise.resolve(Response.json({
+  if (pathname.endsWith("/published-listings/sync")) {
+    if(catalogPaginationFixture&&!searchParams.get("site")) {
+      if(options.method==="POST")catalogInitPosts++;
+      return Promise.resolve(Response.json({id:"completed-run",state:"completed",total_scopes:1,completed_scopes:1,active_scopes:0,
+        needs_review_scopes:0,failed_scopes:0,total:2,discovered:2,processed:2,saved:2,partial:0,skipped:0,
+        items:[{id:"completed-child",state:"completed",site_id:"MLB",logistic_type:"remote",total:2,discovered:2,scan_complete:true,processed:2,saved:2,partial:0,skipped:0}]}));
+    }
+    return Promise.resolve(Response.json({}, {status: 404}));
+  }
+  if (pathname.endsWith("/published-listings")) {
+    const offset=Number(searchParams.get("offset")??0);
+    if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1"});
+    return Promise.resolve(Response.json({
     items: [{id: "MLB123", title: "Fixture listing", status: "active", sub_status: ["warning"], price: 12, currency_id: "USD", available_quantity: 10}],
-    has_more: false, synced_at: null,
-  }));
+    has_more: catalogPaginationFixture&&offset===0, synced_at: null,
+    ...(catalogPaginationFixture&&searchParams.get("include_total")==="1"?{total:21}:{})
+  }));}
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
     if (exerciseImages) return new Promise(resolve => imageRequests.push({ resolve, path, signal: options.signal }));
     return Promise.resolve(Response.json({ error: "order_image_unavailable" }, { status: 404 }));
@@ -1107,8 +1122,22 @@ try {
   // controlled store and site selectors without dropping dirty data.
   for (const item of stores) { item.status = "connected"; item.token_expires_at = new Date(Date.now() + 86400000).toISOString(); }
   await listStores(true);
+  catalogPaginationFixture=true;
   renderShell("published", true);
   await waitFor(() => document.querySelector(".published-cover-button:not(:disabled)"), "published fixture not loaded");
+  const catalogButton=(title)=>[...document.querySelectorAll("button")].find(b=>b.textContent===title&&!b.closest("[hidden]"));
+  await waitFor(()=>catalogButton("收起初始化详情")&&document.querySelector(".product-pagination")?.textContent.includes("共 2 页"),"verified completion or exact total absent");
+  flushSync(()=>catalogButton("收起初始化详情").click());
+  assert(!document.querySelector(".published-initialization-sites")&&catalogButton("查看初始化详情")&&catalogInitPosts===0,"collapse changed durable task or left details open");
+  flushSync(()=>catalogButton("查看初始化详情").click());
+  assert(document.querySelector(".published-initialization-sites"),"completed details not expandable");
+  flushSync(()=>catalogButton("末页").click());
+  await waitFor(()=>catalogPages.some(p=>p.offset===20&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("第 2 页 / 共 2 页"),"last-page jump did not request actual offset/count");
+  catalogPaginationFixture=false;
+  flushSync(()=>catalogButton("首页").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("总页数待核实"),"omitted old API total fabricated");
+  // Resume regular legacy fixture for the remaining interaction regressions.
+
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
     !document.querySelector(".published-top-filters select"), "duplicate published scope");
   flushSync(() => document.querySelector(".published-cover-button").click());
