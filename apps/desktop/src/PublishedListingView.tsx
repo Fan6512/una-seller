@@ -3,7 +3,7 @@ import { listingLifecycle } from "./listingLifecycle";
 import { Input } from "./ui";
 import { SegmentedControl } from "./uiInteractions";
 import { ProductImage } from "./ProductImage";
-import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasPublishedImageRecord, publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
@@ -226,6 +226,20 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
     onSelect("");
     setVariantKey("");
   }
+  useEffect(() => {
+    if (!selected) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat ||
+          !detailRef.current?.getClientRects().length) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("dialog[open], [role=dialog], select, [role=combobox], [aria-expanded=true]")) return;
+      if (document.querySelector("dialog[open], [role=dialog][aria-modal=true]")) return;
+      event.preventDefault();
+      closeDetail();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [selected, allowDiscard, onSelect]);
   function switchMode(next: PublishedViewMode) {
     if (next === mode || !allowDiscard()) return;
     onModeChange(next);
@@ -310,7 +324,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
             selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
             disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
-          <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
+          <button type="button" aria-label="关闭商品详情" title="关闭商品详情 (Esc)" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
         <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
       </aside>}

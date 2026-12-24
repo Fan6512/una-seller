@@ -117,6 +117,7 @@ window.fetch = (path, options) => {
     if (listingId === "MLB5") return Promise.resolve(Response.json({
       item_id: listingId, state: "not_applicable", checked_at: "2026-12-14T05:00:00Z",
     }));
+    if (listingId === "MLB3") return Promise.resolve(Response.json({ error: "fixture rate limited", code: "listing_rate_limited" }, { status: 429 }));
     if (listingId === "MLB4") return Promise.resolve(Response.json({
       item_id: listingId, state: "inactive", checked_at: "2026-12-14T05:00:00Z",
     }));
@@ -129,6 +130,9 @@ window.fetch = (path, options) => {
     return Promise.resolve(Response.json({ category_id: id, path: [{ id, name: "Jarras" }],
       attributes: [
         { id: "BRAND", name: "Marca", value_type: "string", attribute_group_name: "Outros", tags: { required: true } },
+        { id: "VALUE_ADDED_TAX", name: "IVA", value_type: "string", attribute_group_name: "Outros", tags: { conditional_required: true } },
+        { id: "IMPORT_DUTY", name: "Impuesto interno", value_type: "string", attribute_group_name: "Outros", tags: { conditional_required: true } },
+        { id: "BAND_COUNT_FIXTURE", name: "Cantidad de bandas", value_type: "string", attribute_group_name: "Outros", tags: { conditional_required: true } },
         { id: "ITEM_CONDITION", name: "Condição do item", value_type: "list", attribute_group_name: "Outros",
           tags: { required: true }, values: [{ id: "1", name: "Novo" }, { id: "2", name: "Usado" }] },
       ],
@@ -829,6 +833,12 @@ try {
   await loaded(".published-hint", "家居 / 其他");
   await loaded(".published-category-path", "Jarras");
   await loaded(".published-hint", "水壶");
+  for (const label of ["增值税", "内部税", "条带数量"]) {
+    const field = await loaded(".published-edit-field", label);
+    assert(field.querySelector("small").textContent === "条件必填" && field.querySelector("input").value === "",
+      "metadata translation changed unknown value or conditional requirement");
+  }
+  await loaded(".published-hint", "条件必填由平台根据实际商品判定");
   const brandInput = (await loaded(".published-edit-field", "品牌")).querySelector("input");
   const conditionInput = (await loaded(".published-edit-field", "商品成色")).querySelector("select");
   assert(brandInput.value === "Generic", "free-text brand was translated");
@@ -910,6 +920,7 @@ try {
     "site-only listing reused another listing's CBT breadcrumb");
   showPublished({ ...published, id: "MLB3", tags: [] });
   await loaded(".published-price-automation-status", "无法核验平台自动调价状态");
+  await loaded(".published-price-automation-status", "官方限频");
   assert(document.querySelector('input[min="0.01"]').disabled,
     "unknown automation state must fail closed and lock the local price draft");
   showPublished({ ...published, id: "MLB4", tags: ["dynamic_standard_price"] });
@@ -966,6 +977,16 @@ try {
     document.activeElement === expansion, "family expansion missing focus or accessible connection");
   await click(".published-cover-button", "Guard A");
   await loaded(".published-detail-header h2", "Guard A");
+  const importAction = [...document.querySelectorAll(".published-detail-toolbar button")].find(b => b.textContent === "导入产品库");
+  assert(importAction && getComputedStyle(importAction).backgroundColor !== getComputedStyle(importAction).color,
+    "import action foreground and background must differ without hovering");
+  const sendEscape = () => flushSync(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true })));
+  await click(".published-detail-toolbar button", "关闭");
+  assert(!document.querySelector(".published-detail-wrap"), "clean close failed");
+  await click(".published-cover-button", "Guard A");
+  sendEscape();
+  assert(!document.querySelector(".published-detail-wrap"), "Escape did not close clean detail");
+  await click(".published-cover-button", "Guard A");
   const titleField = () => document.querySelector('textarea[placeholder="根据真实商品信息填写标题"]');
   input(titleField(), "unsaved A");
   flushSync(() => rerenderGallery());
@@ -976,19 +997,21 @@ try {
     "cancelled card switch lost unsaved editor");
   await click(".published-detail-toolbar button", "关闭");
   assert(confirms === 2 && titleField().value === "unsaved A", "cancelled close lost draft");
+  sendEscape();
+  assert(confirms === 3 && titleField().value === "unsaved A", "Escape bypassed cancelled dirty guard");
   window.confirm = () => { confirms++; return true; };
   await click(".published-cover-button", "Guard B");
-  assert(confirms === 3 && titleField().value === "Guard B", "confirmed switch did not replace detail");
+  assert(confirms === 4 && titleField().value === "Guard B", "confirmed switch did not replace detail");
   input(titleField(), "unsaved B");
   // Simulate a background scope/permission update removing the selected listing.
   flushSync(() => replaceItems([{ ...published, id: "MLBguardA", title: "Guard A", family_id: 1 }]));
   assert(!document.querySelector(".published-detail-wrap"), "removed listing detail remained visible");
   await click(".published-cover-button", "Guard A");
-  assert(confirms === 3 && titleField().value === "Guard A", "unmounted editor left stale dirty flag");
+  assert(confirms === 4 && titleField().value === "Guard A", "unmounted editor left stale dirty flag");
   input(titleField(), "saved A");
   await click("button", "保存本机草稿");
   await click(".published-detail-toolbar button", "关闭");
-  assert(confirms === 3 && !document.querySelector(".published-detail-wrap") &&
+  assert(confirms === 4 && !document.querySelector(".published-detail-wrap") &&
     document.querySelector(".published-family-expansion"), "saved draft close prompted or lost expansion");
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
