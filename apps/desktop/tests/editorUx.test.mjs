@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { createServer } from "vite";
-import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode, bindTitlePreference, getTitlePreferenceSnapshot, reloadTitlePreference, saveTitlePreference } from "../src/titleModePreference.ts";
+import { getSiteTitleMode, setSiteTitleMode, subscribeSiteTitleMode, bindTitlePreference, getTitlePreferenceSnapshot, reloadTitlePreference, saveTitlePreference, TitlePreferenceUnauthorized } from "../src/titleModePreference.ts";
 import { moveGalleryImage, removeDuplicateGalleryLinks, renameVariantAttribute, toggleVariantImage, planSecondaryImageReuse } from "../src/editorUx.ts";
 import { workbenchGridTemplateColumns } from "../src/workbenchSplitLayout.ts";
 import { formatOwnProductAddedAt, getBeijingDate, resolveOwnProductDateRange, shiftCalendarDate } from "../src/productDateFilters.ts";
@@ -86,10 +86,11 @@ test("gallery can move an image directly to any position without mutating the so
 test("account title preference loads cloud state, uses CAS, fences switched accounts and never retries uncertain writes",async t=>{
   const tick=()=>new Promise(resolve=>setTimeout(resolve,0));
   assert.equal(getSiteTitleMode(),"localized");
-  let saved={mode:"platform_auto",revision:3},writes=0,unknown=false;
+  let saved={mode:"platform_auto",revision:3},writes=0,unknown=false,unauthorized=false;
   const io={read:async()=>saved,write:async value=>{
     writes++;
     assert.equal(value.revision,saved.revision);
+    if(unauthorized)throw new TitlePreferenceUnauthorized();
     saved={mode:value.mode,revision:saved.revision+1};
     if(unknown)throw Error("commit response lost");
     return saved;
@@ -114,6 +115,11 @@ test("account title preference loads cloud state, uses CAS, fences switched acco
   await reloadTitlePreference();
   assert.equal(getSiteTitleMode(),"platform_auto");
   assert.equal(getTitlePreferenceSnapshot().revision,5);
+  unauthorized=true;unknown=false;
+  await saveTitlePreference("localized");
+  assert.equal(getTitlePreferenceSnapshot().phase,"unconfirmed");
+  assert.match(getTitlePreferenceSnapshot().notice,/未通过登录验证/);
+  assert.equal(saved.revision,5);
   dispose();
   let late;
   dispose=bindTitlePreference({read:()=>new Promise(resolve=>late=resolve),write:async()=>{throw Error("not sent")}});
@@ -159,7 +165,7 @@ test("cloud title preference actual HTTP request rejects late auth, never replay
   assert.equal(calls.length,2);
   assert.deepEqual(JSON.parse(calls[1].options.body),{mode:"platform_auto",revision:3});
   status=401;
-  await assert.rejects(requestTitlePreference("PUT",life.signal,signal,{mode:"platform_auto",revision:3}));
+  await assert.rejects(requestTitlePreference("PUT",life.signal,signal,{mode:"platform_auto",revision:3}),error=>error.constructor.name==="TitlePreferenceUnauthorized");
   assert.equal(calls.length,3);
   globalThis.titleTestToken=()=>new Promise(resolve=>{releaseToken=resolve;});
   const late=requestTitlePreference("PUT",life.signal,signal,{mode:"platform_auto",revision:3});
@@ -1137,7 +1143,8 @@ window.fetch=async(path,options={})=>{
   throw Error("unexpected fixture fetch "+url.pathname);
 };
 window.confirm=()=>true;
-bindTitlePreference({read:async()=>({mode:"localized",revision:1}),write:async()=>{throw Error("unexpected title setting write")}});
+let resolvePreference;
+bindTitlePreference({read:()=>new Promise(resolve=>resolvePreference=resolve),write:async()=>{throw Error("unexpected title setting write")}});
 localStorage.removeItem("una-seller:workbench-split:products");
 localStorage.removeItem("una-seller:workbench-split:products:view");
 const root=createRoot(document.querySelector("main"));
@@ -1158,6 +1165,9 @@ const selectTarget=key=>{const el=[...document.querySelectorAll("select")].find(
 const run=async()=>{
   mount();
   await waitFor(()=>reads===1&&q(".listing-active-title textarea"),"initial product");
+  check(document.body.textContent.includes("正在读取云端标题偏好"),"editor did not explain unconfirmed choice");
+  resolvePreference({mode:"localized",revision:1});
+  await waitFor(()=>!document.body.textContent.includes("正在读取云端标题偏好"),"confirmed preference did not clear editor hint");
   set(q(".listing-active-title textarea"),"");
   await waitFor(()=>dirty&&!q(".workbench-save-bar button").disabled,"incomplete draft should be saveable");
   flushSync(()=>q(".workbench-save-bar button").click());

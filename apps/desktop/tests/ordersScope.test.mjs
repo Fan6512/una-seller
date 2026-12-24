@@ -62,6 +62,8 @@ let catalogInitPosts=0;
 let catalogChildState="completed";
 let catalogParentState="completed";
 let catalogCountFailure=false;
+let catalogOverrideTotal=null;
+let catalogFallbackFailure=false;
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
@@ -183,12 +185,12 @@ window.fetch = (path, options) => {
   if (pathname.endsWith("/published-listings")) {
     const offset=Number(searchParams.get("offset")??0);
     if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1",state:catalogChildState,scope:searchParams.get("logistic_type")});
-    if(catalogPaginationFixture&&catalogCountFailure&&searchParams.get("include_total")==="1")
+    if(catalogPaginationFixture&&((catalogCountFailure&&searchParams.get("include_total")==="1")||(catalogFallbackFailure&&offset===0&&searchParams.get("include_total")!=="1")))
       return Promise.resolve(Response.json({error:"fixture count unavailable"},{status:503}));
     return Promise.resolve(Response.json({
     items: [{id: "MLB123", title: "Fixture listing", status: "active", sub_status: ["warning"], price: 12, currency_id: "USD", available_quantity: 10}],
     has_more: catalogPaginationFixture&&offset===0, synced_at: null,
-    ...(catalogPaginationFixture&&searchParams.get("include_total")==="1"?{total:catalogChildState==="failed"?22:21}:{})
+    ...(catalogPaginationFixture&&searchParams.get("include_total")==="1"?{total:catalogOverrideTotal??(catalogChildState==="failed"?22:21)}:{})
   }));}
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
     if (exerciseImages) return new Promise(resolve => imageRequests.push({ resolve, path, signal: options.signal }));
@@ -1312,6 +1314,20 @@ try {
   flushSync(()=>catalogButton("重新读取商品列表").click());
   await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("22 项")&&!document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"manual count retry did not establish fresh total");
   assert(catalogPages.filter(p=>p.count).length===beforeTerminal+2,"unexpected additional count");
+  flushSync(()=>catalogButton("首页").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("第 1 页 / 共 2 页"),"return to first page");
+  const beforeShrink=catalogPages.filter(p=>p.count).length;
+  catalogOverrideTotal=1;catalogFallbackFailure=true;
+  flushSync(()=>catalogButton("末页").click());
+  await waitFor(()=>catalogButton("重新读取商品列表")&&!catalogButton("重新读取商品列表").disabled,"fallback failure not shown");
+  assert(catalogPages.filter(p=>p.count).length===beforeShrink+1&&catalogPages.at(-1).offset===0&&!catalogPages.at(-1).count,
+    "out-of-range fallback repeated exact count");
+  assert(document.querySelector(".product-pagination")?.textContent.includes("1 项（上次核实）"),"fallback failure discarded count evidence");
+  catalogOverrideTotal=null;catalogFallbackFailure=false;
+  flushSync(()=>catalogButton("重新读取商品列表").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("22 项")&&!document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"fallback retry did not restore exact total");
+  flushSync(()=>catalogButton("末页").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("第 2 页")&&!catalogButton("首页").disabled,"restore second page");
   catalogPaginationFixture=false;
   flushSync(()=>catalogButton("首页").click());
   await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("总页数待核实"),"omitted old API total fabricated");

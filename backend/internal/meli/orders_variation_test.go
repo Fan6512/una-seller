@@ -94,7 +94,7 @@ func TestOrderVariationSnapshotPreservesExactLineEvidencePostgres(t *testing.T) 
 			if !tc.absent && !strings.Contains(raw, tc.contains) {
 				t.Fatalf("missing expected evidence: %s", raw)
 			}
-			expectConflict := tc.name == "incomingConflict" || tc.name == "missingAfterConflict"
+			expectConflict := tc.name == "incomingConflict" || tc.name == "missingAfterConflict" || tc.name == "ambiguous"
 			if strings.Contains(raw, `"variation_attributes_conflict": true`) != expectConflict {
 				t.Fatalf("incorrect conflict persistence: %s", raw)
 			}
@@ -124,6 +124,7 @@ func TestDuplicateOrderElementVariationEvidenceDoesNotBlockCommercialDedup(t *te
 		{"missingFirst", []string{"", red}, false, 1},
 		{"missingLast", []string{red, ""}, false, 1},
 		{"same", []string{red, red}, false, 1},
+		{"trimSpace", []string{red, `,"variation_attributes":[{"name":" Color ","value_name":" Red "}]`}, false, 1},
 		{"emptySame", []string{empty, empty}, false, 0},
 		{"orderIndependent", []string{redM, mRed}, false, 2},
 		{"different", []string{red, blue}, true, 0},
