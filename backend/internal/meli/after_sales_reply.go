@@ -386,14 +386,19 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 	if manual || checks <= 6 {
 		if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")); err != nil {
 			if errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
-				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+			}
+			if !errors.Is(err, ErrStoreNotFound) {
+				// A local permit lookup failure proves no GET was dispatched;
+				// preserve the unknown receipt and the existing retry budget.
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrReplyUnknown)
 			}
 			r.checkReason = "read_permit_unverified"
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
 		row, err := s.snapshot(ctx, owner, r.Store)
 		if err == nil && row.operationsPaused {
-			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
+			return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
 		}
 		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
 			r.checkReason = "credential_unverified"
@@ -422,7 +427,7 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 				if r.checkReason == "store_messages_paused" {
 					cause = ErrStoreMessagesPaused
 				}
-				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, cause)
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, cause)
 			}
 		}
 	}
@@ -430,10 +435,10 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 }
 
 // The original POST remains unknown. Refund only the newly claimed readback
-// attempt after a proven pre-GET pause; the fenced CAS cannot undo another check
+// attempt after a proven pre-GET pause or local permit failure; the fenced CAS cannot undo another check
 // or a terminal receipt. Lease expiry also fences reused check counts.
 // Preserve the older check_reason and manual cooldown.
-func (s *Service) deferPausedReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int, cause error) error {
+func (s *Service) deferUnsentReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int, cause error) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state='unknown',checks=checks-1,

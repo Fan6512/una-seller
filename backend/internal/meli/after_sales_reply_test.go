@@ -576,7 +576,7 @@ func TestStorePauseRefundsReplyRecoveryLeasePostgres(t *testing.T) {
 	if _, err := c.service.updateStoreOperationPreference(ctx, c.owner, c.store, false, false); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrStoreOperationsPaused) {
+	if err := c.service.deferUnsentReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrStoreOperationsPaused) {
 		t.Fatal(err)
 	}
 	var state, reason string
@@ -589,7 +589,7 @@ func TestStorePauseRefundsReplyRecoveryLeasePostgres(t *testing.T) {
 	if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET state='verifying',checks=6,retry_at=$2::timestamptz+interval '1 minute' WHERE store_id=$1", c.store, lease); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.service.deferPausedReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrReplyUnknown) {
+	if err := c.service.deferUnsentReplyCheck(ctx, c.owner, r, "123", 1, 6, ErrStoreOperationsPaused); !errors.Is(err, ErrReplyUnknown) {
 		t.Fatal("stale refund", err)
 	}
 	if err := c.service.finishReply(ctx, c.owner, r, "123", "123", 1, 6, "accepted"); !errors.Is(err, ErrReplyUnknown) {
@@ -635,5 +635,82 @@ func TestRecoverReplyUnverifiedOwnerScopeDoesNotDispatchPostgres(t *testing.T) {
 	var state, reason string
 	if err := c.db.QueryRow(ctx, `SELECT state,check_reason FROM app.after_sales_replies WHERE store_id=$1 AND owner_user_id=$2`, c.store, other).Scan(&state, &reason); err != nil || state != "unknown" || reason != "read_permit_unverified" || len(c.calls()) != 0 {
 		t.Fatal("unverified scope not held", err)
+	}
+}
+
+func TestRecoverReplyLocalPermitFailureRefundsAttemptPostgres(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprintf("manual_%t", manual), func(t *testing.T) {
+			c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodGet {
+					t.Error("recovery must never dispatch a POST")
+				}
+				w.WriteHeader(http.StatusServiceUnavailable)
+			})
+			ctx := t.Context()
+			target := AfterSalesTarget{c.store, "MLB", "987654", "123"}
+			if _, err := c.db.Exec(ctx, `INSERT INTO app.after_sales_replies(store_id,owner_user_id,site_id,seller_id,kind,conversation_id,revision,state,checks,manual_checks,last_manual_check_at,last_manual_check_state,retry_at,source_hash,content_hash,check_reason)
+ VALUES($1,$2,'MLB','987654','question','123','123','unknown',5,2,now()-interval '2 minutes','unknown',now(),$3,$4,'not_observed')`, c.store, c.owner, replyHash("CBT123\x00question"), replyHash("answer")); err != nil {
+				t.Fatal(err)
+			}
+			// The claim query uses operations/messages flags only; make the actual
+			// later local permit SELECT fail, without failing claim or settlement.
+			if _, err := c.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN read_only_protection TO reply_test_read_only_unavailable"); err != nil {
+				t.Fatal(err)
+			}
+			var recoveryErr error
+			func() {
+				defer func() {
+					if _, err := c.db.Exec(ctx, "ALTER TABLE app.meli_store_connections RENAME COLUMN reply_test_read_only_unavailable TO read_only_protection"); err != nil {
+						t.Fatal(err)
+					}
+				}()
+				if manual {
+					recoveryErr = c.service.RecheckAfterSalesReply(ctx, c.owner, "question", target)
+				} else {
+					recoveryErr = c.service.RecoverReply(ctx)
+				}
+			}()
+			if !errors.Is(recoveryErr, ErrReplyUnknown) || len(c.calls()) != 0 {
+				t.Fatalf("local failure dispatched or misclassified: %v", recoveryErr)
+			}
+			var state, reason, last string
+			var checks, manualChecks int
+			var retry, manualAt *time.Time
+			if err := c.db.QueryRow(ctx, `SELECT state,checks,manual_checks,retry_at,check_reason,last_manual_check_state,last_manual_check_at FROM app.after_sales_replies WHERE store_id=$1`, c.store).Scan(&state, &checks, &manualChecks, &retry, &reason, &last, &manualAt); err != nil || state != "unknown" || checks != 5 || manualChecks != 2 || retry == nil || time.Until(*retry) < 50*time.Second || time.Until(*retry) > 65*time.Second || reason != "not_observed" || last != "unknown" {
+				t.Fatalf("local failure consumed receipt budget: %s %d %d %v %s %s %v", state, checks, manualChecks, retry, reason, last, err)
+			}
+			if manual && (manualAt == nil || time.Since(*manualAt) > 10*time.Second) {
+				t.Fatal("manual cooldown lost")
+			}
+			if manual {
+				recoveryErr = c.service.RecheckAfterSalesReply(ctx, c.owner, "question", target)
+			} else {
+				recoveryErr = c.service.RecoverReply(ctx)
+			}
+			if (manual && !errors.Is(recoveryErr, ErrReplyUnknown)) || (!manual && recoveryErr != nil) || len(c.calls()) != 0 {
+				t.Fatal("local retry bypassed cooldown", recoveryErr)
+			}
+			// Once due again, a genuine provider GET failure retains the existing
+			// counting behavior; the original unknown POST is never sent again.
+			if _, err := c.db.Exec(ctx, "UPDATE app.after_sales_replies SET retry_at=now(),last_manual_check_at=now()-interval '2 minutes' WHERE store_id=$1", c.store); err != nil {
+				t.Fatal(err)
+			}
+			if manual {
+				recoveryErr = c.service.RecheckAfterSalesReply(ctx, c.owner, "question", target)
+			} else {
+				recoveryErr = c.service.RecoverReply(ctx)
+			}
+			wantManual := 2
+			if manual {
+				wantManual = 3
+			}
+			if !errors.Is(recoveryErr, ErrReplyUnknown) || len(c.calls()) != 1 {
+				t.Fatalf("actual readback missing: %v calls=%d", recoveryErr, len(c.calls()))
+			}
+			if err := c.db.QueryRow(ctx, "SELECT state,checks,manual_checks,retry_at FROM app.after_sales_replies WHERE store_id=$1", c.store).Scan(&state, &checks, &manualChecks, &retry); err != nil || state != "unknown" || checks != 6 || manualChecks != wantManual || retry != nil {
+				t.Fatalf("actual provider failure did not spend the last check: %v %s %d %d", err, state, checks, manualChecks)
+			}
+		})
 	}
 }
