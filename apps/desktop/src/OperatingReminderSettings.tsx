@@ -14,7 +14,7 @@ type View = Settings & { available: boolean; key_configured: boolean; needs_rebi
 const rules = ["question", "message", "claim", "procurement", "dispatch"] as const;
 const labels = { question: "售前咨询超过时长", message: "售后本地消息待核对", claim: "索赔待处理超过时长", procurement: "未采购（待核实，暂不推送）", dispatch: "临近发货截止" };
 
-async function request<T>(method: "GET" | "PUT" | "POST", suffix = "", body?: Settings & { send_key?: string }, signal?: AbortSignal): Promise<T> {
+async function request<T>(method: "GET" | "PUT" | "POST", suffix = "", body?: object, signal?: AbortSignal): Promise<T> {
   const life = authLifetime();
   life.throwIfAborted();
   const send = (token: string) => { life.throwIfAborted(); signal?.throwIfAborted(); return fetch(apiBase + "/api/v1/account/operating-reminders" + suffix, {
@@ -77,8 +77,8 @@ export default function OperatingReminderSettings() {
     finally{setBusy(false);}
   }
   return <article className="account-card">
-    <h2>微信经营提醒</h2>
-    <p className="account-help">仅依据云端已同步本地证据，信息可能滞后，不主动读取平台或标记已读。每天最多五次（含测试及失败），普通事项每日汇总，紧急事项单独推送。未采购类暂缺可靠库存发货证据，暂不发送。</p>
+    <h2>经营提醒</h2>
+    <p className="account-help">仅依据云端已同步本地证据，信息可能滞后，不主动读取平台或标记已读。每渠道每天最多五次（含测试及失败，软件限额），普通事项每日汇总，紧急事项单独推送。未采购类暂缺可靠库存发货证据，暂不发送。</p>
     <p className="account-connection" role="status">{!view?"正在读取或暂不可用": view.available?"服务可用":"服务端尚未启用推送"} · {view?.needs_rebind?"SendKey 需重新绑定":view?.key_configured?"SendKey 已加密绑定":"尚未绑定"}</p>
     {notice&&<p className="account-message" role="status">{notice}</p>}
     {form&&view&&<form className="account-form" onSubmit={e=>{e.preventDefault();void save();}}>
@@ -101,5 +101,23 @@ export default function OperatingReminderSettings() {
       </div>
       {view.last_state&&<p className="account-help">最近结果：{view.last_state==="accepted"?"服务商已受理（不代表送达）":view.last_state==="rejected"?"已拒绝":view.last_state==="not_dispatched"?"未发送":"待核实（不自动重发）"}</p>}
     </form>}
+    {(["wechat","feishu","wecom"] as const).map(channel=><ReminderChannel key={channel} channel={channel}/>)}
   </article>;
+}
+
+type ChannelView={enabled:boolean;configured:boolean;needs_rebind:boolean;available:boolean;last_state:string};
+function ReminderChannel({channel}:{channel:"wechat"|"feishu"|"wecom"}){
+ const [v,setV]=useState<ChannelView>();const [enabled,setEnabled]=useState(false);const [webhook,setWebhook]=useState("");const [secret,setSecret]=useState("");const [busy,setBusy]=useState(false);const [notice,setNotice]=useState("");
+ const path="/channels/"+channel;
+ const name=channel==="wechat"?"微信渠道":channel==="feishu"?"飞书群机器人":"企业微信群机器人";
+ useEffect(()=>{const c=new AbortController();request<ChannelView>("GET",path,undefined,c.signal).then(row=>{if(!c.signal.aborted){setV(row);setEnabled(row.enabled)}}).catch(()=>{});return()=>c.abort()},[path]);
+ async function save(remove=false){if(busy)return;setBusy(true);setNotice("");try{const row=await request<ChannelView>("PUT",path,{enabled,...(remove?{webhook:""}:webhook?{webhook,...(channel==="feishu"?{secret}:{})}:{})});setV(row);setEnabled(row.enabled);setWebhook("");setSecret("");setNotice("已保存，未发送")}catch{setNotice("设置结果待核实")}finally{setBusy(false)}}
+ async function test(){if(busy||!window.confirm("确认发送一条测试提醒？将计入该渠道今日额度。"))return;setBusy(true);try{const r=await request<{state:string}>("POST",path+"/test");setNotice(r.state==="accepted"?"服务商已受理，送达请在群内确认":r.state==="rejected"?"服务商拒绝，请核对机器人配置":r.state==="not_dispatched"?"配置发生变化，未发送":"结果未知，请勿重复测试");setV(await request<ChannelView>("GET",path))}catch{setNotice("测试结果待核实，请勿重复发送")}finally{setBusy(false)}}
+ return <section aria-label={name}><h3>{name}</h3>{!v?<p className="account-help">渠道暂不可用</p>:<form className="account-form" onSubmit={e=>{e.preventDefault();void save()}}>
+ <label>渠道启用<select value={String(enabled)} disabled={busy} onChange={e=>setEnabled(e.target.value==="true")}><option value="false">关闭</option><option value="true">开启</option></select></label>
+ {channel!=="wechat"&&<label>官方 Webhook<input type="password" autoComplete="new-password" value={webhook} disabled={busy} placeholder="留空保留绑定" onChange={e=>setWebhook(e.target.value)}/></label>}
+ {channel==="feishu"&&<label>签名密钥（选填，换Webhook时设置）<input type="password" autoComplete="new-password" value={secret} disabled={busy} onChange={e=>setSecret(e.target.value)}/></label>}
+ <p className="account-help">{v.configured?"已加密绑定":"尚未绑定"} · {v.available?"服务可用":"服务端未启用"} · {v.needs_rebind?"需重新绑定":v.last_state==="unknown"?"上次结果待核实":""}</p>
+ <div className="account-actions"><Button type="submit" disabled={busy}>保存{name}</Button>{channel!=="wechat"&&<><Button type="button" variant="outline" disabled={busy||!v.available||!v.configured||v.needs_rebind} onClick={()=>void test()}>测试{name}</Button><Button type="button" variant="outline" disabled={busy||!v.configured} onClick={()=>{if(window.confirm("确认解除机器人绑定？"))void save(true)}}>移除绑定</Button></>}</div>
+ <p role="status">{notice}</p></form>}</section>;
 }

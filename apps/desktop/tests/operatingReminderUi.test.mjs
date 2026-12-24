@@ -16,12 +16,14 @@ const wait=async(check,msg)=>{for(let i=0;i<100;i++){if(check())return;await new
 const btn=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
 const rule={enabled:false,hours:24};
 let saved={enabled:false,stores:[],daily_minute:540,urgent:false,question:rule,message:rule,claim:rule,claim_deadline_hours:6,procurement:rule,dispatch:rule,available:false,key_configured:false,needs_rebind:false,last_state:""};
-let puts=0,tests=0;
+let puts=0,tests=0,robotTests=0; const channels={wechat:{enabled:true,configured:true},feishu:{enabled:false,configured:true},wecom:{enabled:false,configured:true}};
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
  const u=String(url);
  if(u.endsWith("/api/v1/stores"))return Response.json({items:[{id:"shop-1",nickname:"一号店",status:"connected",marketplaces_status:"verified",marketplaces:[]}]});
  if(u.endsWith("/api/v1/account/operating-reminders/test")){tests++;return Response.json({state:"unknown"});}
+ const match=u.match(/\/operating-reminders\/channels\/(wechat|feishu|wecom)(\/test)?$/);
+ if(match){const [,channel,test]=match; if(test){robotTests++;return Response.json({state:"unknown"})}if(opt.method==="PUT"){const b=JSON.parse(opt.body);channels[channel].enabled=b.enabled;}return Response.json({...channels[channel],available:saved.available,needs_rebind:false,last_state:""});}
  if(!u.endsWith("/api/v1/account/operating-reminders"))throw Error("unexpected request");
  if(opt.method==="PUT"){puts++;const body=JSON.parse(opt.body);assert(!("available" in body)&&!("key_configured" in body),"status fields submitted");saved={...saved,...body};delete saved.send_key;saved.key_configured=true;}
  return Response.json(saved);
@@ -41,6 +43,12 @@ const root=createRoot(document.querySelector("main"));
  flushSync(()=>btn("测试推送").click());
  await wait(()=>tests===1&&document.body.textContent.includes("勿重复测试"),"unknown not disclosed");
  assert(tests===1,"unknown automatically replayed");
+ await wait(()=>btn("测试飞书群机器人")&&!btn("测试飞书群机器人").disabled,"feishu unavailable");
+ assert(document.querySelector('section[aria-label="飞书群机器人"] input[type=password]').value==="","credential echoed");
+ flushSync(()=>btn("测试飞书群机器人").click());
+ await wait(()=>robotTests===1&&document.querySelector('section[aria-label="飞书群机器人"]').textContent.includes("勿重复测试"),"robot unknown not disclosed");
+ assert(tests===1&&robotTests===1,"robot sent via other channel");
+
  await wait(()=>!btn("保存经营提醒").disabled,"first test not complete");
  window.deferToken=true;
  flushSync(()=>btn("保存经营提醒").click());

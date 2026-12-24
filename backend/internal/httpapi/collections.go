@@ -73,6 +73,8 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/account/service-configs/", api.accountServiceConfigAction(accounts))
 	mux.HandleFunc("/api/v1/account/operating-reminders", api.operatingReminders(accounts, false))
 	mux.HandleFunc("/api/v1/account/operating-reminders/test", api.operatingReminders(accounts, true))
+	mux.HandleFunc("/api/v1/account/operating-reminders/channels/{channel}", api.reminderChannels(accounts))
+	mux.HandleFunc("/api/v1/account/operating-reminders/channels/{channel}/test", api.reminderChannels(accounts))
 	mux.HandleFunc("/api/v1/account/product-pricing", api.productPricingSettings)
 	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)

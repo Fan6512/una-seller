@@ -173,6 +173,9 @@ var listingNotificationPatchSQL string
 //go:embed 0055_operating_reminders.sql
 var operatingRemindersSQL string
 
+//go:embed 0056_operating_reminder_robots.sql
+var operatingReminderRobotsSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -428,6 +431,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, operatingRemindersSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply operating reminders: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, operatingReminderRobotsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply operating reminder robots: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

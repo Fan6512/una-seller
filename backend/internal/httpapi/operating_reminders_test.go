@@ -275,6 +275,72 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	if countFacts("dispatch") != 1 {
 		t.Fatal("dispatch current/delivered/stale/mismatched shipment evidence mismatch")
 	}
+	// Each group channel has separate quota/unknown state and exact final permission.
+	fw := "https://open.feishu.cn/open-apis/bot/v2/hook/12345678-1234-1234-1234-123456789012"
+	ww := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=12345678-1234-1234-1234-123456789012"
+	sig := "synthetic-sign"
+	must(service.saveReminderChannel(ctx, owner, "feishu", reminderChannelInput{true, &fw, &sig}))
+	must(service.saveReminderChannel(ctx, owner, "wecom", reminderChannelInput{true, &ww, nil}))
+	var enc []byte
+	must(store.DB.QueryRow(ctx, `SELECT feishu_ciphertext FROM app.operating_reminder_settings WHERE owner_user_id=$1`, owner).Scan(&enc))
+	if _, e = service.decrypt(other, reminderChannelAAD("feishu"), enc); e == nil {
+		t.Fatal("cross-owner credential")
+	}
+	if _, e = service.decrypt(owner, reminderChannelAAD("wecom"), enc); e == nil {
+		t.Fatal("cross-channel credential")
+	}
+	for _, channel := range []string{"feishu", "wecom"} {
+		view, e := service.reminderChannelView(ctx, owner, channel)
+		must(e)
+		raw, _ := json.Marshal(view)
+		if !view.Configured || bytes.Contains(raw, []byte("12345678")) || bytes.Contains(raw, []byte(sig)) {
+			t.Fatal("credential view leak")
+		}
+		d, e := service.reserveChannel(ctx, owner, channel, true)
+		must(e)
+		if d.id == "" {
+			t.Fatal("channel independent reservation missing")
+		}
+		state, e := service.dispatchReservedReminder(ctx, owner, d, func(context.Context, string, string) string { return "unknown" })
+		must(e)
+		if state != "unknown" {
+			t.Fatal("channel did not dispatch")
+		}
+		if _, e = service.reserveChannel(ctx, owner, channel, true); !errors.Is(e, errReminderQuota) {
+			t.Fatal("channel unknown replay")
+		}
+	}
+	// The prior WeChat daily reservation does not consume the same business item
+	// on another selected channel; the channel-specific daily and item keys do.
+	for _, channel := range []string{"feishu", "wecom"} {
+		d, e := service.reserveChannel(ctx, owner, channel, false)
+		must(e)
+		if d.id == "" {
+			t.Fatal("daily dedup crossed channels")
+		}
+		st, e := service.dispatchReservedReminder(ctx, owner, d, func(context.Context, string, string) string { return "accepted" })
+		must(e)
+		if st != "accepted" {
+			t.Fatal("daily permit failed")
+		}
+		if d, e := service.reserveChannel(ctx, owner, channel, false); e != nil || d.id != "" {
+			t.Fatal("daily replay")
+		}
+	}
+	// A binding disabled after reserve invalidates its permission independently.
+	_, e = store.DB.Exec(ctx, `DELETE FROM app.operating_reminder_sends WHERE owner_user_id=$1 AND channel='feishu' AND kind='test'`, owner)
+	must(e)
+	d, e := service.reserveChannel(ctx, owner, "feishu", true)
+	must(e)
+	if d.id == "" {
+		t.Fatal("test reservation missing")
+	}
+	must(service.saveReminderChannel(ctx, owner, "feishu", reminderChannelInput{Enabled: false}))
+	dispatched, e := service.dispatchReservedReminder(ctx, owner, d, func(context.Context, string, string) string { t.Fatal("disabled channel sent"); return "unknown" })
+	must(e)
+	if dispatched != "not_dispatched" {
+		t.Fatal("disable did not fence")
+	}
 	empty := ""
 	must(service.saveReminder(ctx, owner, reminderInput{v, &empty}))
 	view, e := service.reminderView(ctx, owner)
