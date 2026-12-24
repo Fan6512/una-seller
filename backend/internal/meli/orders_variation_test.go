@@ -1,9 +1,11 @@
 package meli
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestOrderDetailRetainsOfficialVariationAttributes(t *testing.T) {
@@ -40,5 +42,45 @@ func TestOrderDetailRetainsOfficialVariationAttributes(t *testing.T) {
 		if tc.known && tc.count == 0 && !strings.Contains(string(raw), `"variation_attributes":[]`) {
 			t.Fatalf("empty authoritative evidence lost: %s", raw)
 		}
+	}
+}
+
+// Exercise the same production expression used by refresh and sync writes.
+func TestOrderVariationSnapshotPreservesExactLineEvidencePostgres(t *testing.T) {
+	_, db, _, _ := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	const stored = `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"Previous","variation_attributes":[{"name":"Color","value_name":"Red"}],"image_url":"https://example.invalid/image.jpg"}]`
+	for _, tc := range []struct {
+		name, incoming, previous string
+		contains                 string
+		absent                   bool
+	}{
+		{"same", `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"New"}]`, stored, "Red", false},
+		{"differentVariation", `[{"element_id":"1","item_id":"MLB1","variation_id":"3","title":"New"}]`, stored, "", true},
+		{"differentItem", `[{"element_id":"1","item_id":"MLB2","variation_id":"2","title":"New"}]`, stored, "", true},
+		{"noElement", `[{"item_id":"MLB1","variation_id":"2","title":"New"}]`, stored, "", true},
+		{"explicitEmpty", `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"New","variation_attributes":[]}]`, stored, `"variation_attributes": []`, false},
+		{"newValue", `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"New","variation_attributes":[{"name":"Color","value_name":"Blue"}]}]`, stored, "Blue", false},
+		{"ambiguous", `[{"element_id":"1","item_id":"MLB1","variation_id":"2","title":"New"}]`, `[{"element_id":"1","item_id":"MLB1","variation_id":"2","variation_attributes":[{"name":"Color","value_name":"Red"}]},{"element_id":"1","item_id":"MLB1","variation_id":"2"}]`, "", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw string
+			if err := db.QueryRow(ctx, "SELECT ("+orderItemsWithSavedImages("$1::jsonb", "$2::jsonb")+")::text", tc.incoming, tc.previous).Scan(&raw); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(raw, `"title": "New"`) || strings.Contains(raw, "Previous") {
+				t.Fatalf("replaced original title: %s", raw)
+			}
+			if tc.absent && strings.Contains(raw, "variation_attributes") {
+				t.Fatalf("restored unmatched evidence: %s", raw)
+			}
+			if !tc.absent && !strings.Contains(raw, tc.contains) {
+				t.Fatalf("missing expected evidence: %s", raw)
+			}
+			if tc.name != "same" && strings.Contains(raw, "Red") {
+				t.Fatalf("restored stale value: %s", raw)
+			}
+		})
 	}
 }
