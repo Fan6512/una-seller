@@ -54,6 +54,8 @@ const deferred = [];
 let catalogPaginationFixture=false;
 const catalogPages=[];
 let catalogInitPosts=0;
+let catalogChildState="running";
+let catalogCountFailure=false;
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
@@ -153,6 +155,10 @@ window.fetch = (path, options) => {
     return Promise.resolve(lifecycleDescriptionRequests.length===1 ? Response.json({error:"listing_platform_unavailable"},{status:503}) : Response.json({description:"Fixture description"}));
   }
   if (pathname.endsWith("/published-listings/sync")) {
+    if(catalogPaginationFixture&&searchParams.get("site")) {
+      return Promise.resolve(Response.json({id:"running-child",state:catalogChildState,total:2,discovered:2,scan_complete:true,
+        processed:1,saved:1,partial:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
+    }
     if(catalogPaginationFixture&&!searchParams.get("site")) {
       if(options.method==="POST")catalogInitPosts++;
       return Promise.resolve(Response.json({id:"completed-run",state:"completed",total_scopes:1,completed_scopes:1,active_scopes:0,
@@ -163,11 +169,13 @@ window.fetch = (path, options) => {
   }
   if (pathname.endsWith("/published-listings")) {
     const offset=Number(searchParams.get("offset")??0);
-    if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1"});
+    if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1",state:catalogChildState});
+    if(catalogPaginationFixture&&catalogCountFailure&&searchParams.get("include_total")==="1")
+      return Promise.resolve(Response.json({error:"fixture count unavailable"},{status:503}));
     return Promise.resolve(Response.json({
     items: [{id: "MLB123", title: "Fixture listing", status: "active", sub_status: ["warning"], price: 12, currency_id: "USD", available_quantity: 10}],
     has_more: catalogPaginationFixture&&offset===0, synced_at: null,
-    ...(catalogPaginationFixture&&searchParams.get("include_total")==="1"?{total:21}:{})
+    ...(catalogPaginationFixture&&searchParams.get("include_total")==="1"?{total:catalogChildState==="failed"?22:21}:{})
   }));}
   if (decodeURIComponent(pathname).endsWith("/image-refresh")) {
     if (exerciseImages) return new Promise(resolve => imageRequests.push({ resolve, path, signal: options.signal }));
@@ -1133,6 +1141,18 @@ try {
   assert(document.querySelector(".published-initialization-sites"),"completed details not expandable");
   flushSync(()=>catalogButton("末页").click());
   await waitFor(()=>catalogPages.some(p=>p.offset===20&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("第 2 页 / 共 2 页"),"last-page jump did not request actual offset/count");
+  assert(document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"active sync made the count appear current");
+  const beforeTerminal=catalogPages.filter(p=>p.count).length;
+  catalogCountFailure=true;
+  catalogChildState="failed";
+  await new Promise(resolve=>setTimeout(resolve,2050));
+  await waitFor(()=>catalogButton("重新读取商品列表")&&!catalogButton("重新读取商品列表").disabled,"failed terminal count did not surface read failure");
+  assert(catalogPages.filter(p=>p.count).length===beforeTerminal+1&&document.querySelector(".product-pagination")?.textContent.includes("21 项（上次核实）"),
+    "failed terminal count must be attempted once and preserve stale total");
+  catalogCountFailure=false;
+  flushSync(()=>catalogButton("重新读取商品列表").click());
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("22 项")&&!document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"manual count retry did not establish fresh total");
+  assert(catalogPages.filter(p=>p.count).length===beforeTerminal+2,"unexpected additional count");
   catalogPaginationFixture=false;
   flushSync(()=>catalogButton("首页").click());
   await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("总页数待核实"),"omitted old API total fabricated");

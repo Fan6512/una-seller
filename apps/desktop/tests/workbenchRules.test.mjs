@@ -122,7 +122,7 @@ test("save deadlines and timeout messages are consistent and localized", () => {
   assert.equal(saveFailureMessage({name:"TypeError",message:"offline"}),null);
 });
 
-import { validProductTotal,lastProductPageOffset } from "../src/productPaginationRules.ts";
+import { validProductTotal,lastProductPageOffset,listingTaskRefreshDecision } from "../src/productPaginationRules.ts";
 test("product totals distinguish older API, zero, invalid and exact counts",()=>{
   for (const input of [undefined,null,-1,1.2,"5",NaN,Infinity])assert.equal(validProductTotal(input),null);
   assert.equal(validProductTotal(0),0);
@@ -132,4 +132,19 @@ test("product totals distinguish older API, zero, invalid and exact counts",()=>
   assert.equal(lastProductPageOffset(21,20),20);
   assert.equal(lastProductPageOffset(101,20),100);
   assert.equal(lastProductPageOffset(9999999,24),99984);
+});
+
+test("listing count refreshes once for every genuine terminal transition, not each active poll",()=>{
+  const task=(state,processed=2,saved=1,id="one")=>({id,state,processed,saved});
+  const active=task("running");
+  assert.deepEqual(listingTaskRefreshDecision(null,active),{changed:true,count:false,refresh:false});
+  assert.deepEqual(listingTaskRefreshDecision(active,active),{changed:false,count:false,refresh:false});
+  assert.deepEqual(listingTaskRefreshDecision(active,task("running",3,2)),{changed:true,count:false,refresh:true});
+  for(const state of ["completed","failed","needs_review"]){
+    const ended=task(state);
+    assert.deepEqual(listingTaskRefreshDecision(active,ended),{changed:true,count:true,refresh:true});
+    assert.deepEqual(listingTaskRefreshDecision(ended,ended),{changed:false,count:false,refresh:false});
+    assert.equal(listingTaskRefreshDecision(ended,task(state,2,1,"new-run")).count,true);
+  }
+  assert.equal(listingTaskRefreshDecision(task("needs_review"),task("retry_wait")).count,false);
 });

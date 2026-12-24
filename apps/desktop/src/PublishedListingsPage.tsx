@@ -1,3 +1,4 @@
+import { listingTaskRefreshDecision } from "./productPaginationRules";
 import { ProductPagination,lastProductPageOffset,validProductTotal } from "./ProductPagination";
 import { resolvePublishedScope, visibleStoreMarkets } from "./storeSiteVisibility";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
@@ -341,6 +342,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
   const [total,setTotal]=useState<number|null>(null);
+  const [totalCurrent,setTotalCurrent]=useState(false);
   const countRequested=useRef(true);
   const lastCountPath=useRef('');
   const [selectedId, setSelectedId] = useState("");
@@ -348,7 +350,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   const [notice, setNotice] = useState("");
   const active = useRef(false);
   const lastCacheHitPath = useRef("");
-  const lastProcessed = useRef<number | null>(null);
+  const lastTask = useRef<{id:string;state:ListingSyncTask["state"];processed:number;saved:number}|null>(null);
   const [task, setTask] = useState<ListingSyncTask | null>(null);
   const [taskLoading, setTaskLoading] = useState(true);
   const [taskRefresh, setTaskRefresh] = useState(0);
@@ -378,11 +380,15 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
         setTask(status);
         setError("");
         setTaskLoading(false);
-        if (lastProcessed.current !== status.processed || status.state === "completed") {
-          lastProcessed.current = status.processed;
-          if(status.state==='completed')countRequested.current=true;
+        const decision=listingTaskRefreshDecision(lastTask.current,status);
+        lastTask.current={id:status.id,state:status.state,processed:status.processed,saved:status.saved};
+        if(decision.changed)setTotalCurrent(false);
+        // All settled/paused child states can have a committed prefix, not
+        // only completed. Recount once per observed id/state transition.
+        if(decision.count)countRequested.current=true;
+        if(decision.refresh){
           invalidateListingPages(store);
-          setRevision((value) => value + 1);
+          setRevision(value=>value+1);
         }
         if (status.state === "queued" || status.state === "running" || status.state === "retry_wait") {
           timer = setTimeout(poll, 2_000);
@@ -394,6 +400,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
           // The parent initialization may have just created this child task,
           // or the selected scope may not have one yet. Keep a slow poll so
           // this panel recovers without changing stores or reopening the app.
+          if(lastTask.current){setTotalCurrent(false);}
           setTask(null);
           setError("");
           timer = setTimeout(poll, 30_000);
@@ -422,9 +429,16 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     setReading(true);
     setReadError("");
     const needCount=countRequested.current||lastCountPath.current!==pagePath;
+    if(needCount){
+      // Consume before dispatch. Failure or ordinary progress polling must not
+      // retry a potentially expensive count; manual refresh/page changes can.
+      countRequested.current=false;
+      lastCountPath.current=pagePath;
+      setTotalCurrent(false);
+    }
     loadListingPage(pagePath, controller.signal, needCount).then((next) => {
       if (controller.signal.aborted) return;
-      if(needCount){const count=validProductTotal(next.total);countRequested.current=false;lastCountPath.current=pagePath;setTotal(count);
+      if(needCount){const count=validProductTotal(next.total);setTotal(count);setTotalCurrent(count!==null);
         if(count!==null&&offset>lastProductPageOffset(count,pageSize)&&!hasUnsaved()){setOffset(lastProductPageOffset(count,pageSize));return;}}
       setLoaded({ path: pagePath, page: next });
       setSelectedId((old) => next.items.some((item) => item.id === old) ? old : "");
@@ -433,6 +447,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
         if (listingAccessDenied(e)) {
           invalidateListingPages(store);
           setTotal(null);
+          setTotalCurrent(false);
           setSelectedId("");
           setLoaded({ path: pagePath });
         }
@@ -551,8 +566,8 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
       copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}
       allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}
-    {(offset>0||page?.items.length||total!==null)?<ProductPagination offset={offset} pageSize={pageSize} total={readError?null:total}
-      hasMore={!!page?.has_more} disabled={reading} refreshing={!!taskActive}
+    {(offset>0||page?.items.length||total!==null)?<ProductPagination offset={offset} pageSize={pageSize} total={total}
+      hasMore={!!page?.has_more} disabled={reading} refreshing={!!taskActive||!totalCurrent}
       onChange={value=>{if(allowDiscard()){countRequested.current=true;setSelectedId("");setOffset(value);}}}/>:null}
   </>;
 }
