@@ -33,7 +33,10 @@ window.fetch = async (input, init) => {
   const method = init.method;
   if (method === "GET" && pathname === api && !search) return Response.json({ items: [] });
   if (method === "GET" && pathname === sales) {
-    if (!calls.length && search === "?kind=claim&limit=50") return Response.json({ items: [] });
+    if (!calls.length && search === "?kind=claim&limit=50") return Response.json({ items: scenario === "claim-labels" ? [
+      { ...scope, kind:"claim", resource_id:"901", status:"closed", stage:"claim", claim_type:"mediations", reason_code:"PDD9949", claim_evidence:"unknown" },
+      { ...scope, kind:"claim", resource_id:"902", status:"opened", stage:"dispute", claim_type:"cancel_sale", reason_code:"PNR9502", claim_evidence:"unknown" },
+    ] : [] });
     if (!calls.length && search === "?kind=message&limit=50") return Response.json({ items: [saved[0]] });
     if (scenario === "leave" && search === "?kind=message&limit=50") {
       calls.push("list");
@@ -84,6 +87,24 @@ async function expectState(check, sequence, step) {
 async function run() {
   createRoot(document.querySelector("main")).render(React.createElement(AfterSalesPage));
   await expectState(() => button("售后消息"), "", "tabs");
+  if (scenario === "claim-labels") {
+    const rows = () => [...document.querySelectorAll(".after-sales-record")];
+    const labels = row => [...row.querySelectorAll(".after-sales-claim-meta > span")].map(el =>
+      el.classList.contains("una-tooltip-anchor") ? el.querySelector("span[tabindex]").textContent : el.textContent
+    );
+    await expectState(() => rows().length === 2, "", "claims list");
+    const [unknown, known] = rows();
+    if (!["状态：已关闭","阶段：买卖双方协商","类型：买卖双方索赔","原因：待核实","责任证据：证据待核实"].every(text => labels(unknown).includes(text))) throw Error("unknown claim translation");
+    if (!["阶段：平台介入调解","类型：卖家取消交易","原因：卖家未回复"].every(text => labels(known).includes(text))) throw Error("verified claim translation");
+    const scope = unknown.querySelector(".after-sales-record-scope");
+    const diagnostics = [...scope.querySelectorAll("[role=tooltip]")];
+    if (!diagnostics.some(el => el.classList.contains("una-visually-hidden") && el.textContent === "子账号：345")) throw Error("seller diagnostics missing");
+    if ([...scope.children].some(el => el.classList.contains("una-tooltip-anchor")
+      ? el.querySelector("span[tabindex]").textContent.includes("345") : el.textContent.includes("345"))) throw Error("seller id exposed by default");
+    if (![...unknown.querySelectorAll("[role=tooltip]")].some(el => el.classList.contains("una-visually-hidden") && el.textContent === "平台原码：PDD9949")) throw Error("unknown reason code not retained");
+    await expectState(() => rows().length === 2, "", "no platform dispatch");
+    return;
+  }
   button("售后消息").click();
   await expectState(() => button("查看本单消息"), "", "list");
   button("查看本单消息").click();
@@ -188,6 +209,7 @@ test("CS-02 conversation page", async (t) => {
   try {
     await server.listen();
     for (const [scenario, label] of Object.entries({
+      "claim-labels": "known claim fields localized and unknown reason/seller code hidden in diagnostics",
       blocked: "blocked conversation is readable without a reply entry",
       partial: "partial conversation hides reply and keeps history available",
       retry: "failed readback keeps saved messages and retries only the GET",

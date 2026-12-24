@@ -4,6 +4,7 @@ import { ClaimActions } from "./ClaimActions";
 import { explicitOpenFailure, readRefreshedAfterSales, readThenRefreshAfterSales, refreshAndReadAfterSales,
   type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { Button, Select } from "./ui";
+import { Tooltip } from "./uiInteractions";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
@@ -32,6 +33,32 @@ const statusLabels: Record<string, string> = {
   resolved: "已解决",
   cancelled: "已取消",
 };
+
+// Verified platform enums and exact published reason example, never a prefix-based guess.
+// https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/manage-claims
+const claimStageLabels = new Map([
+  ["claim", "买卖双方协商"], ["dispute", "平台介入调解"], ["recontact", "关闭后再次联系"],
+  ["none", "不适用"], ["stale", "买家与平台处理"],
+]);
+const claimTypeLabels = new Map([
+  ["mediations", "买卖双方索赔"], ["fulfillment", "平台履约索赔"], ["ml_case", "延迟发货取消"],
+  ["cancel_sale", "卖家取消交易"], ["cancel_purchase", "买家取消购买"], ["change", "换货"], ["service", "服务取消"],
+]);
+const claimReasonLabels = new Map([["PNR9502", "卖家未回复"]]);
+
+function RecordIdentifier({ item, prefix }: { item: AfterSalesItem; prefix: string }) {
+  return <Tooltip<HTMLSpanElement> text={"子账号：" + (item.seller_id || "待核实")}>{binding =>
+    <span {...binding} tabIndex={0}>{prefix}{item.resource_id}</span>
+  }</Tooltip>;
+}
+
+function ClaimMetadataLabel({ field, code, labels }: { field: string; code?: string; labels: ReadonlyMap<string, string> }) {
+  const label = labels.get(code ?? "") ?? "待核实";
+  if (!code) return <span>{field}：{label}</span>;
+  return <Tooltip<HTMLSpanElement> text={"平台原码：" + code}>{binding =>
+    <span {...binding} tabIndex={0}>{field}：{label}</span>
+  }</Tooltip>;
+}
 
 function formatBeijing(value?: string | null) {
   if (!value || value.startsWith("0001-")) return "时间待核实";
@@ -111,7 +138,7 @@ function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipi
   if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>回复</Button></div>;
   return <section className="after-sales-record-answer" aria-label="回复编辑" data-motion-entry="content">
     {step === "edit" && result && <p role="status">{result}</p>}
-    <span>{recipient} · {item.site_id} · 子账号 {item.seller_id} · 记录 {item.resource_id}</span>
+    <span>{recipient} · {item.site_id} · <RecordIdentifier item={item} prefix="记录 " /></span>
     {step === "edit" ? <>
       <textarea autoFocus aria-label="回复正文" rows={4} value={text} onChange={e => setText(e.currentTarget.value)} />
       <span>{length} / 2000 字符 · 离开记录将清空草稿</span>
@@ -201,7 +228,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
     </div>
     <div className="after-sales-record-scope">
       {storeName} · {siteLabels[item.site_id] || item.site_id} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
-      <span>记录 ID：{item.resource_id}</span><span>子账号：{item.seller_id}</span>
+      <RecordIdentifier item={item} prefix="记录 ID：" />
       {onOpenConversation && item.kind === "message" && /^[0-9]{1,30}$/.test(item.related_id) && item.related_id !== "0" &&
         /^[0-9]{1,30}$/.test(item.seller_id) && item.seller_id !== "0" &&
         <button type="button" className="refresh-button" onClick={() => onOpenConversation({
@@ -219,9 +246,9 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, packReady }: {
     </>}
     {item.kind === "claim" && <div className="after-sales-claim-meta">
       <span>状态：{statusLabels[item.status] || item.status || "待确认"}</span>
-      <span>阶段：{item.stage || "待确认"}</span>
-      <span>类型：{item.claim_type || "待确认"}</span>
-      <span>原因：{item.reason_code || "待确认"}</span>
+      <ClaimMetadataLabel field="阶段" code={item.stage} labels={claimStageLabels} />
+      <ClaimMetadataLabel field="类型" code={item.claim_type} labels={claimTypeLabels} />
+      <ClaimMetadataLabel field="原因" code={item.reason_code} labels={claimReasonLabels} />
       <span>责任证据：{evidenceLabel(item.claim_evidence)}</span>
       <span>核验：{formatBeijing(item.checked_at)}</span>
       {item.due_at && <span>{item.due_kind === "resource" ? "卖家强制动作期限：" : item.evidence_current && item.claim_evidence === "verified" ? "详情核实期限：" : "详情期限（待核实）：" }{formatBeijing(item.due_at)}</span>}
