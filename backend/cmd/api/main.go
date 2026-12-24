@@ -478,7 +478,11 @@ func main() {
 			workerErr = candidate.CheckSchema(checkCtx)
 			checkCancel()
 			if workerErr != nil {
-				log.Printf("copy image worker disabled: phase=schema_preflight category=%s", dbdiagnostic.Classify(workerErr))
+				reason := dbdiagnostic.Classify(workerErr)
+				if errors.Is(workerErr, media.ErrCopyImageSchemaUnavailable) {
+					reason = "schema_contract_missing"
+				}
+				log.Printf("copy image worker disabled: phase=schema_preflight category=%s", reason)
 			} else {
 				imageWorker = candidate
 			}

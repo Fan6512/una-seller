@@ -35,6 +35,20 @@ func validSQLState(code string) bool {
 	}
 }
 
+// sanitizedError retains only a category produced by this package, not the
+// original error. Safe to return through a caller which may format the error.
+type sanitizedError struct{ category string }
+
+func (e sanitizedError) Error() string { return "database query failed: category=" + e.category }
+
+// Redact intentionally discards the raw error while preserving its safe type diagnosis.
+func Redact(err error) error {
+	if err == nil {
+		return nil
+	}
+	return sanitizedError{category: Classify(err)}
+}
+
 // Classify returns only fixed categories or a validated PostgreSQL SQLSTATE.
 // It intentionally does not infer a cause from an error's text.
 func Classify(err error) string {
@@ -43,6 +57,10 @@ func Classify(err error) string {
 	}
 	if errors.Is(err, context.Canceled) {
 		return "cancelled"
+	}
+	var safe sanitizedError
+	if errors.As(err, &safe) {
+		return safe.category
 	}
 	var parse *pgconn.ParseConfigError
 	if errors.As(err, &parse) {
