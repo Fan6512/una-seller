@@ -318,6 +318,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("media storage startup rejected: %v", err)
 	}
+	if accounts != nil && os.Getenv("UNA_SELLER_OPERATING_REMINDERS_ENABLED") == "1" {
+		checkCtx, stopCheck := context.WithTimeout(workerCtx, 5*time.Second)
+		reminderErr := accounts.ConfigureOperatingReminders(checkCtx)
+		stopCheck()
+		if reminderErr != nil {
+			log.Print("operating reminders disabled: schema preflight failed")
+		} else {
+			workers = append(workers, accounts.RunOperatingReminders)
+		}
+	}
 	handler := httpapi.HandlerWithMediaAssets(store, verifier, meliService, translator, dictionary, aiCopy, accounts, mediaAssets, workerCtx)
 	if os.Getenv("MELI_COMPENSATION_ENABLED") == "1" && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
 		log.Fatal("compensation requires the enabled notification worker")

@@ -102,3 +102,7 @@
   .account-card { padding: 18px; }
   .account-form { grid-template-columns: minmax(0, 1fr); }
 }
+
+.account-form select[multiple] {
+  height: 120px;
+}

@@ -26,13 +26,14 @@ var errAccountCredentialRebind = errors.New("credential rebind required after se
 // Secrets are encrypted at rest. The caller's authenticated Supabase owner UUID
 // is part of the authenticated encryption associated data and every SQL scope.
 type AccountServices struct {
-	db          *pgxpool.Pool
-	aead        cipher.AEAD
-	keyID       string
-	mu          sync.Mutex
-	ai          map[string]cachedAccountAI
-	translation map[string]cachedAccountTranslation
-	lastTest    map[string]time.Time
+	remindersEnabled bool
+	db               *pgxpool.Pool
+	aead             cipher.AEAD
+	keyID            string
+	mu               sync.Mutex
+	ai               map[string]cachedAccountAI
+	translation      map[string]cachedAccountTranslation
+	lastTest         map[string]time.Time
 }
 
 type cachedAccountAI struct {
