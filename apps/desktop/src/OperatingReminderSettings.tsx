@@ -78,7 +78,7 @@ export default function OperatingReminderSettings() {
   }
   return <article className="account-card">
     <h2>经营提醒</h2>
-    <p className="account-help">仅依据云端已同步本地证据，信息可能滞后，不主动读取平台或标记已读。每渠道每天最多五次（含测试及失败，软件限额），普通事项每日汇总，紧急事项单独推送。未采购类暂缺可靠库存发货证据，暂不发送。</p>
+    <p className="account-help">仅依据云端已同步本地证据，信息可能滞后，不主动读取平台或标记已读。总开关与所选渠道都需开启才能定时发送。新绑定微信请确认渠道已开启。每渠道每天最多五次（含测试及失败，软件限额），普通事项每日汇总，紧急事项单独推送。未采购类暂缺可靠库存发货证据，暂不发送。</p>
     <p className="account-connection" role="status">{!view?"正在读取或暂不可用": view.available?"服务可用":"服务端尚未启用推送"} · {view?.needs_rebind?"SendKey 需重新绑定":view?.key_configured?"SendKey 已加密绑定":"尚未绑定"}</p>
     {notice&&<p className="account-message" role="status">{notice}</p>}
     {form&&view&&<form className="account-form" onSubmit={e=>{e.preventDefault();void save();}}>

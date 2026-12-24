@@ -45,5 +45,20 @@ func TestOperatingReminderRobotProtocol(t *testing.T) {
 		if st != "accepted" || calls != 1 {
 			t.Fatal("response contract")
 		}
+		for _, r := range []struct {
+			code       int
+			body, want string
+		}{
+			{200, `{"` + c.field + `":1}`, "rejected"}, {200, `{"` + c.field + `":"0"}`, "unknown"}, {302, `{"` + c.field + `":0}`, "unknown"},
+		} {
+			calls := 0
+			got := sendRobot(context.Background(), c.channel, string(b), "经营提醒", reminderRoundTripper(func(*http.Request) (*http.Response, error) {
+				calls++
+				return &http.Response{StatusCode: r.code, Header: http.Header{"Location": {"https://example.invalid/token"}}, Body: io.NopCloser(strings.NewReader(r.body))}, nil
+			}), time.Unix(1700000000, 0))
+			if got != r.want || calls != 1 {
+				t.Fatalf("robot outcome %s calls=%d, want %s", got, calls, r.want)
+			}
+		}
 	}
 }
