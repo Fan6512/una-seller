@@ -828,7 +828,7 @@ func TestOrderPageReusesScopedPublishedThumbnail(t *testing.T) {
 		t.Fatalf("scoped thumbnail is missing: page=%+v err=%v", page, err)
 	}
 	line := page.Items[0].Items[0]
-	if line.OriginalImageURL != "https://http2.mlstatic.com/D_123-O.jpg" || len(line.CachedVariationAttributes) != 1 || line.CachedVariationAttributes[0].ValueName != "Blue" || line.PurchaseProduct != nil {
+	if line.OriginalImageURL != "https://http2.mlstatic.com/D_123-O.jpg" || line.OriginalImageSize != "1200x1200" || len(line.CachedVariationAttributes) != 1 || line.CachedVariationAttributes[0].ValueName != "Blue" || line.PurchaseProduct != nil {
 		t.Fatalf("list cached evidence incorrect %+v", line)
 	}
 	detail, err := svc.GetOrder(ctx, owner, store, scope, "10001")

@@ -11,6 +11,7 @@ export type OrderLine = {
   variation_id?: string;
   element_id?: string;
   original_image_url?: string;
+  original_image_size?: string;
   cached_variation_attributes?: { name: string; value_name: string }[];
   purchase_product?: { title?: string; family_name?: string; category_id?: string; sku?: string; attributes?: {name:string;value_name:string}[]; pictures?:string[]; description?:string; last_updated?:string };
   image_url?: string;

@@ -325,7 +325,7 @@
 .orders-search-toolbar .orders-heading-actions{margin-left:auto;justify-content:flex-end}
 .orders-image-control{position:relative;display:inline-flex;flex:none}
 .orders-image-control .orders-image{padding:0;cursor:pointer}
-.orders-image-menu{position:absolute;top:100%;left:0;z-index:15;background:var(--ui-surface);border:1px solid var(--ui-outline);border-radius:6px;box-shadow:0 4px 12px #0002;padding:5px;display:grid;gap:4px;min-width:160px}
+.orders-image-menu{position:fixed;max-width:260px;z-index:15;background:var(--ui-surface);border:1px solid var(--ui-outline);border-radius:6px;box-shadow:0 4px 12px #0002;padding:5px;display:grid;gap:4px;min-width:160px}
 .orders-image-menu button{white-space:nowrap;text-align:left;padding:7px;border:0;background:var(--ui-hover);color:var(--ui-text)}
 .orders-image-menu small{padding:5px;color:var(--ui-muted)}
 .order-product-open{display:block;max-width:100%;width:100%;text-align:left;background:none;border:0;padding:0;color:inherit;cursor:pointer}

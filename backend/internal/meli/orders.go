@@ -65,6 +65,7 @@ type OrderLine struct {
 	UnitPrice                   string                     `json:"unit_price"`
 	CurrencyID                  string                     `json:"currency_id"`
 	ImageURL                    string                     `json:"image_url,omitempty"`
+	OriginalImageSize           string                     `json:"original_image_size,omitempty"`
 	OriginalImageURL            string                     `json:"original_image_url,omitempty"`
 	CachedVariationAttributes   []OrderVariationAttribute  `json:"cached_variation_attributes,omitempty"`
 	PurchaseProduct             *OrderPurchaseProduct      `json:"purchase_product,omitempty"`
@@ -1109,6 +1110,9 @@ func scanOrder(rows pgx.Rows, extra ...any) (OrderRecord, error) {
 			}
 		}
 		line.OriginalImageURL = verifiedOrderOriginalPicture(line.Original, line.Thumbnail)
+		if line.OriginalImageURL != "" {
+			line.OriginalImageSize = orderEvidenceString(orderEvidenceObject(line.Original)["size"], 20)
+		}
 		if line.VariationAttributes == nil && !line.VariationAttributesConflict {
 			line.CachedVariationAttributes = verifiedOrderCachedVariation(line.Variant, line.VariationID)
 		}

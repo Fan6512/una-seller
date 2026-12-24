@@ -3,7 +3,7 @@ import {Dialog} from "./uiInteractions";
 import {Button} from "./ui";
 import {getOrder,orderVariationText,type OrderLine,type OrderScope} from "./orders";
 import {authLifetime} from "./auth";
-import {copyVerifiedOrderImage,trustedOrderImage} from "./orderImageClipboard";
+import {copyVerifiedOrderImage,copyOrderText,trustedOrderImage,verifiedOriginalDimensions} from "./orderImageClipboard";
 
 export type OrderProductSelection={orderId:string;scope:OrderScope;line:OrderLine};
 function sameOrderLine(a:OrderLine,b:OrderLine){
@@ -17,6 +17,7 @@ export default function OrderPurchaseProductDialog({selection,onClose,onNotice}:
   const [loading,setLoading]=useState(true);
   const [error,setError]=useState("");
   const [notice,setNotice]=useState("");
+  const [manualLink,setManualLink]=useState(false);
   const [picture,setPicture]=useState(0);
   useEffect(()=>{
     const controller=new AbortController();
@@ -35,11 +36,11 @@ export default function OrderPurchaseProductDialog({selection,onClose,onNotice}:
   const image=pictures[picture]??(picture===0&&trustedOrderImage(line?.image_url)?line?.image_url:undefined);
   const copy=async(value:string|undefined)=>{
     if(!value)return;
-    try{await navigator.clipboard.writeText(value);setNotice("已复制");}catch{setNotice("复制失败，请手动选择文字。");}
+    if(await copyOrderText(value))setNotice("已复制");else{if(value===line?.original_image_url)setManualLink(true);setNotice("复制失败，请手动选择文字。");}
   };
   const copyImage=async()=>{
-    try{await copyVerifiedOrderImage(line?.original_image_url);setNotice("已复制平台最大尺寸主图。");}
-    catch{setNotice("无法复制原图，请复制已核实原图链接后打开；未使用缩略图替代。");}
+    try{await copyVerifiedOrderImage(line?.original_image_url,line?.original_image_size);setNotice("已复制平台最大尺寸主图。");}
+    catch{setManualLink(true);setNotice("无法核实或复制原图，请手动复制原图链接后打开；未使用缩略图。");}
   };
   return <div className="order-purchase-dialog-host"><Dialog open title="商品详情 · 采购资料"
     description={selection.orderId+" · "+selection.scope.site+" / "+selection.scope.logistic+" · 已保存的商品资料"}
@@ -53,10 +54,11 @@ export default function OrderPurchaseProductDialog({selection,onClose,onNotice}:
         {!!pictures.length&&<div className="order-purchase-pictures">{pictures.map((url,index)=><button key={index+":"+url} type="button" aria-pressed={picture===index}
           aria-label={"查看图片 "+(index+1)} onClick={()=>setPicture(index)}><img src={url} alt="" referrerPolicy="no-referrer"/></button>)}</div>}
         <div className="order-purchase-image-actions">
-          <Button type="button" disabled={!line.original_image_url} onClick={()=>void copyImage()}>复制原图</Button>
-          <Button type="button" disabled={!trustedOrderImage(line.original_image_url)} onClick={()=>void copy(line.original_image_url)}>复制原图链接</Button>
+          <Button type="button" disabled={!trustedOrderImage(line.original_image_url)||!verifiedOriginalDimensions(line.original_image_size)} onClick={()=>void copyImage()}>复制原图</Button>
+          <Button type="button" disabled={!trustedOrderImage(line.original_image_url)||!verifiedOriginalDimensions(line.original_image_size)} onClick={()=>void copy(line.original_image_url)}>复制原图链接</Button>
         </div>
-        {!line.original_image_url&&<p className="order-purchase-muted">平台最大尺寸主图未核实；不会用缩略图代替复制。</p>}
+        {manualLink&&trustedOrderImage(line.original_image_url)&&<input readOnly value={line.original_image_url} aria-label="手动复制原图链接" onFocus={event=>event.currentTarget.select()}/>}
+        {(!line.original_image_url||!verifiedOriginalDimensions(line.original_image_size))&&<p className="order-purchase-muted">平台最大尺寸主图未核实；不会用缩略图代替复制。</p>}
       </div>
       <div>
         <h3>{product?.title||line.title||"商品标题未返回"}</h3>

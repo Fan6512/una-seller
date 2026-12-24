@@ -20,7 +20,7 @@ import { Button, Select } from "./ui";
 import { storeDisplayName } from "./storeDisplayName";
 import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
 import OrderPurchaseProductDialog,{type OrderProductSelection} from "./OrderPurchaseProductDialog";
-import {copyVerifiedOrderImage,trustedOrderImage} from "./orderImageClipboard";
+import {copyVerifiedOrderImage,copyOrderText,trustedOrderImage,verifiedOriginalDimensions} from "./orderImageClipboard";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
@@ -122,23 +122,33 @@ function DispatchCountdown({ order, now, logistic }: {
     {result.hint && <small>{result.hint}</small>}
   </div>;
 }
-function ProductThumbnail({ src, originalSrc, title, size = "list", onOpen, onNotice }: {
-  src?: string; originalSrc?:string; title: string; size?: "list" | "detail"; onOpen?:()=>void; onNotice:(message:string)=>void;
+function ProductThumbnail({ src, originalSrc, originalSize, title, size = "list", onOpen, onNotice }: {
+  src?: string; originalSrc?:string; originalSize?:string; title: string; size?: "list" | "detail"; onOpen?:()=>void; onNotice:(message:string)=>void;
 }) {
   const [failed, setFailed] = useState(false);
-  const [menu,setMenu]=useState(false);
-  useEffect(() => {setFailed(false);setMenu(false);}, [src,originalSrc]);
-  const original=trustedOrderImage(originalSrc)?originalSrc:undefined;
-  return <span className="orders-image-control" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setMenu(false);}} onKeyDown={event=>{if(event.key==="Escape")setMenu(false);}}>
+  const [menu,setMenu]=useState<{left:number;top:number}|null>(null);
+  const [manualLink,setManualLink]=useState(false);
+  useEffect(() => {setFailed(false);setMenu(null);}, [src,originalSrc,originalSize]);
+  const original=trustedOrderImage(originalSrc)&&verifiedOriginalDimensions(originalSize)?originalSrc:undefined;
+  const copyImage=async()=>{
+    try{await copyVerifiedOrderImage(original,originalSize);setMenu(null);onNotice("已复制平台最大尺寸主图。");}
+    catch{setManualLink(true);onNotice("无法核实或复制原图，请手动复制原图链接后打开；未使用缩略图。");}
+  };
+  const copyLink=async()=>{
+    if(original&&await copyOrderText(original)){setMenu(null);onNotice("已复制原图链接。");}
+    else{setManualLink(true);onNotice("复制链接失败，请手动选择链接文字。");}
+  };
+  return <span className="orders-image-control" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setMenu(null);}} onKeyDown={event=>{if(event.key==="Escape")setMenu(null);}}>
     <button type="button" className={"orders-image orders-image-" + size} aria-label="查看商品详情" onClick={onOpen}
-      disabled={!onOpen} onContextMenu={event=>{event.preventDefault();setMenu(true);}}>
+      disabled={!onOpen} onContextMenu={event=>{event.preventDefault();setManualLink(false);setMenu({left:Math.max(4,Math.min(event.clientX,window.innerWidth-270)),top:Math.max(4,Math.min(event.clientY,window.innerHeight-152))});}}>
       {trustedOrderImage(src) && !failed
         ? <img src={src} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt={title ? "商品主图：" + title : "商品主图"} onError={() => setFailed(true)} />
         : <span className="orders-image-placeholder" aria-label="暂无商品主图">暂无图片</span>}
     </button>
-    {menu&&<span className="orders-image-menu" role="group" aria-label="商品主图操作">
-      <button autoFocus type="button" disabled={!original} onClick={()=>{setMenu(false);void copyVerifiedOrderImage(original).then(()=>onNotice("已复制平台最大尺寸主图。"),()=>onNotice("无法复制原图，请复制已核实原图链接后打开；未用缩略图替代。"));}}>复制主图原图</button>
-      <button type="button" disabled={!original} onClick={()=>{setMenu(false);void navigator.clipboard.writeText(original!).then(()=>onNotice("已复制原图链接。"),()=>onNotice("复制链接失败。"));}}>复制原图链接</button>
+    {menu&&<span className="orders-image-menu" style={menu} role="group" aria-label="商品主图操作">
+      <button autoFocus type="button" disabled={!original} onClick={()=>void copyImage()}>复制主图原图</button>
+      <button type="button" disabled={!original} onClick={()=>void copyLink()}>复制原图链接</button>
+      {manualLink&&original&&<input readOnly value={original} aria-label="手动复制原图链接" onFocus={event=>event.currentTarget.select()}/>}
       {!original&&<small>原图未核实，不复制缩略图</small>}
     </span>}
   </span>;
@@ -1210,7 +1220,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     </td>
                     <td className="orders-product-cell">
                       <div className="orders-product-preview">
-                        <ProductThumbnail src={order.order_items[0]?.image_url} originalSrc={order.order_items[0]?.original_image_url} title={order.order_items[0]?.title || ""} onOpen={order.order_items[0]?()=>openProduct(order,order.order_items[0]):undefined} onNotice={setNotice} />
+                        <ProductThumbnail src={order.order_items[0]?.image_url} originalSrc={order.order_items[0]?.original_image_url} originalSize={order.order_items[0]?.original_image_size} title={order.order_items[0]?.title || ""} onOpen={order.order_items[0]?()=>openProduct(order,order.order_items[0]):undefined} onNotice={setNotice} />
                         <div className="orders-product-info">
                           <button className="order-product-open" type="button" onClick={()=>openProduct(order,order.order_items[0])} disabled={!order.order_items[0]}><TranslatedOrderTitle title={order.order_items[0]?.title || "平台未返回商品标题"} specification={orderVariationText(order.order_items[0], false)}
                             translated={translatedTitles.get(order.order_items[0]?.title || "")} /></button>
@@ -1287,7 +1297,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 {detail.order_items.length === 0 && <p className="orders-muted">平台未返回商品明细。</p>}
                 {detail.order_items.map((line, i) =>
                   <div className="orders-line-item" key={line.item_id + ":" + (line.variation_id ?? "") + ":" + i}>
-                    <ProductThumbnail src={line.image_url} originalSrc={line.original_image_url} title={line.title || line.item_id} size="detail" onOpen={()=>openProduct(detail,line)} onNotice={setNotice} />
+                    <ProductThumbnail src={line.image_url} originalSrc={line.original_image_url} originalSize={line.original_image_size} title={line.title || line.item_id} size="detail" onOpen={()=>openProduct(detail,line)} onNotice={setNotice} />
                     <div className="orders-line-content">
                       <TranslatedOrderTitle title={line.title || line.item_id} translated={translatedTitles.get(line.title)} specification={orderVariationText(line, false)} detail />
                       <small>商品 ID：{line.item_id}</small><Button size="compact" variant="ghost" onClick={()=>openProduct(detail,line)}>查看商品详情</Button>
