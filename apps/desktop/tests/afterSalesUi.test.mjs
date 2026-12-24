@@ -12,6 +12,7 @@ const fixture = String.raw`
 import React from "react";
 import { createRoot } from "react-dom/client";
 import AfterSalesPage from "/src/AfterSalesPage.tsx";
+import { rotateFixtureSession } from "./auth";
 
 const scope = { store_id: "store-a", site_id: "MLM", seller_id: "345", pack_id: "67890" };
 const messages = Array.from({ length: 16 }, (_, i) => ({
@@ -26,6 +27,8 @@ let refreshSignal;
 const calls = [];
 const unexpected = [];
 const refresh = Promise.withResolvers();
+const sendReply = Promise.withResolvers();
+const claimItem = id => ({...scope, kind:"claim", resource_id:id, status:"opened", stage:"claim", claim_type:"mediations", reason_code:"PNR9502", checked_at:"2026-12-24T00:00:00Z", claim_evidence:"verified", can_read_claim:id!=="903", can_claim_actions:id!=="903"});
 const api = "/api/v1/stores";
 const sales = api + "/after-sales";
 window.fetch = async (input, init) => {
@@ -33,6 +36,7 @@ window.fetch = async (input, init) => {
   const method = init.method;
   if (method === "GET" && pathname === api && !search) return Response.json({ items: [] });
   if (method === "GET" && pathname === sales) {
+    if (scenario === "claim-dialog" && search === "?kind=claim&limit=50") return Response.json({items:["901","902","903"].map(claimItem)});
     if (!calls.length && search === "?kind=claim&limit=50") return Response.json({ items: scenario === "claim-labels" ? [
       { ...scope, kind:"claim", resource_id:"901", status:"closed", stage:"claim", claim_type:"mediations", reason_code:"PDD9949", claim_evidence:"unknown" },
       { ...scope, kind:"claim", resource_id:"902", status:"opened", stage:"dispute", claim_type:"cancel_sale", reason_code:"PNR9502", claim_evidence:"unknown" },
@@ -55,6 +59,24 @@ window.fetch = async (input, init) => {
       if (scenario === "retry" && calls.length === 3) return Response.json({}, { status: 503 });
       return Response.json({ can_refresh: !explicit && scenario !== "local", can_open: explicit, items: calls.length === 1 ? saved : messages });
     }
+  }
+  if (scenario === "claim-dialog" && method === "POST" && pathname === sales + "/claim-messages") {
+    const target = JSON.parse(init.body);
+    if (!["901","902"].includes(target.resource_id) || target.store_id !== scope.store_id || target.seller_id !== scope.seller_id || target.site_id !== scope.site_id) throw Error("claim scope changed");
+    calls.push("claim:" + target.resource_id);
+    return Response.json({revision:"revision:" + target.resource_id, seller_role:"respondent", receiver_role:"complainant", can_reply:true, messages:[{sender_role:"complainant",receiver_role:"respondent",date_created:"2026-12-24T00:00:00Z",message:"模拟索赔消息",translated_message:""}]});
+  }
+  if (scenario === "claim-dialog" && method === "POST" && pathname === sales + "/reply") {
+    const target = JSON.parse(init.body);
+    if (target.receiver_role !== "complainant" || target.confirmed !== true) throw Error("wrong claim reply");
+    if (target.resource_id === "902" && target.text === "草稿乙") {
+      calls.push("unknown-send");
+      return Response.json({error:"after_sales_unknown"},{status:503});
+    }
+    if (target.resource_id !== "901" || target.text !== "草稿甲") throw Error("wrong claim reply");
+    calls.push("send");
+    await sendReply.promise;
+    return Response.json({status:"accepted"});
   }
   if (explicit && method === "POST" && pathname === sales + "/open" && !search &&
       init.body === JSON.stringify({ ...scope, confirmed_platform_read: true })) {
@@ -92,8 +114,78 @@ async function expectState(check, sequence, step) {
     throw Error([step, calls, unexpected, document.body.innerText].join(" | "));
 }
 async function run() {
-  createRoot(document.querySelector("main")).render(React.createElement(AfterSalesPage));
+  let root = createRoot(document.querySelector("main"));
+  root.render(React.createElement(AfterSalesPage));
   await expectState(() => button("售后消息"), "", "tabs");
+  if (scenario === "claim-dialog") {
+    const details = () => [...document.querySelectorAll(".after-sales-record button")].filter(el=>el.innerText==="查看详情");
+    const dialog = () => document.querySelector("dialog[open]");
+    const field = () => dialog()?.querySelector("textarea");
+    const write = value => {
+      const input = field();
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(input,value);
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    };
+    const escape = () => dialog().dispatchEvent(new Event("cancel",{cancelable:true}));
+    await expectState(() => details().length===3, "", "claim rows");
+    details()[2].click();
+    await expectState(() => dialog() && document.body.innerText.includes("当前未开放索赔对话读取") && !button("读取平台对话（可能标为已读）"), "", "closed gates display explanation with zero provider reads");
+    button("关闭详情").click();
+    await expectState(() => !dialog(), "", "close gated modal");
+    details()[0].click();
+    await expectState(() => dialog() && button("读取平台对话（可能标为已读）"), "", "open claim is local only");
+    button("读取平台对话（可能标为已读）").click();
+    await expectState(() => dialog() && button("回复"), "claim:901", "explicit read");
+    button("回复").click();
+    await expectState(() => !!field(), "claim:901", "edit");
+    write("草稿甲");
+    field().dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+    await new Promise(resolve=>setTimeout(resolve,20));
+    escape();
+    await expectState(() => dialog() && field()?.value==="草稿甲", "claim:901", "IME cancel must not close");
+    field().dispatchEvent(new CompositionEvent("compositionend",{bubbles:true}));
+    await new Promise(resolve=>setTimeout(resolve,20));
+    escape();
+    await expectState(() => !dialog(), "claim:901", "ESC closes and preserves draft");
+    details()[1].click();
+    await expectState(() => dialog() && button("读取平台对话（可能标为已读）"), "claim:901", "other claim stays local");
+    button("读取平台对话（可能标为已读）").click();
+    await expectState(() => button("回复"), "claim:901,claim:902", "read other claim");
+    button("回复").click();
+    await expectState(() => field()?.value==="", "claim:901,claim:902", "draft isolated by claim/participants");
+    write("草稿乙");
+    button("关闭详情").click();
+    await expectState(() => !dialog(), "claim:901,claim:902", "button closes preserving second draft");
+    details()[0].click();
+    await expectState(() => button("继续编辑回复"), "claim:901,claim:902", "cached explicit conversation reopens without platform read");
+    button("继续编辑回复").click();
+    await expectState(() => field()?.value==="草稿甲", "claim:901,claim:902", "first draft restored");
+    button("核对回复").click();
+    await expectState(() => button("确认发送至美客多"), "claim:901,claim:902", "confirm");
+    button("确认发送至美客多").click();
+    await expectState(() => calls.at(-1)==="send" && dialog().querySelector("button:disabled"), "claim:901,claim:902,send", "send started");
+    escape();
+    await expectState(() => !!dialog(), "claim:901,claim:902,send", "busy cannot close");
+    sendReply.resolve();
+    await expectState(() => button("关闭详情") && document.body.innerText.includes("已收到美客多索赔发送回执"), "claim:901,claim:902,send", "receipt observed");
+    button("关闭详情").click();
+    await expectState(() => !dialog(), "claim:901,claim:902,send", "close accepted");
+    details()[1].click(); await expectState(() => button("继续编辑回复"), "claim:901,claim:902,send", "other draft retained");
+    button("继续编辑回复").click(); await expectState(() => field()?.value==="草稿乙", "claim:901,claim:902,send", "success cleared only corresponding draft");
+    button("核对回复").click(); await expectState(() => button("确认发送至美客多"), "claim:901,claim:902,send", "confirm second");
+    button("确认发送至美客多").click();
+    await expectState(() => button("关闭详情") && dialog().innerText.includes("草稿乙") && dialog().innerText.includes("勿重复发送"), "claim:901,claim:902,send,unknown-send", "unknown preserves and blocks");
+    button("关闭详情").click(); await expectState(() => !dialog(), "claim:901,claim:902,send,unknown-send", "close unknown second");
+    details()[1].click(); await expectState(() => dialog() && dialog().innerText.includes("草稿乙") && !button("回复") && !button("继续编辑回复"), "claim:901,claim:902,send,unknown-send", "reopen cannot resend unknown");
+    button("关闭详情").click(); await expectState(() => !dialog(), "claim:901,claim:902,send,unknown-send", "close pending");
+    root.unmount(); rotateFixtureSession();
+    root=createRoot(document.querySelector("main")); root.render(React.createElement(AfterSalesPage));
+    await expectState(() => details().length===3, "claim:901,claim:902,send,unknown-send", "new login");
+    details()[1].click(); await expectState(() => button("读取平台对话（可能标为已读）"), "claim:901,claim:902,send,unknown-send", "new login clears cached conversation");
+    button("读取平台对话（可能标为已读）").click(); await expectState(() => button("回复"), "claim:901,claim:902,send,unknown-send,claim:902", "new login no old draft");
+    button("回复").click(); await expectState(() => field()?.value==="", "claim:901,claim:902,send,claim:902", "no cross-login draft");
+    return;
+  }
   if (scenario === "claim-labels") {
     const rows = () => [...document.querySelectorAll(".after-sales-record")];
     const labels = row => [...row.querySelectorAll(".after-sales-claim-meta > span")].map(el =>
@@ -222,8 +314,9 @@ test("CS-02 conversation page", async (t) => {
       load(id) {
         if (id === "\0conversation.js") return fixture;
         if (id === "\0mock-auth") return `
-          const signal = new AbortController().signal;
-          export const authLifetime = () => signal;
+          let session = new AbortController();
+          export const authLifetime = () => session.signal;
+          export const rotateFixtureSession = () => { session.abort(); session = new AbortController(); };
           export const getAccessToken = async () => "fixture";
           export const rejectSession = () => { throw Error("unexpected rejection"); };
         `;
@@ -244,6 +337,7 @@ test("CS-02 conversation page", async (t) => {
     await server.listen();
     for (const [scenario, label] of Object.entries({
       "claim-labels": "known claim fields localized and unknown reason/seller code hidden in diagnostics",
+      "claim-dialog": "native claim modal explicit reads, Escape/IME, exact draft retention, one send and login isolation",
       blocked: "blocked conversation is readable without a reply entry",
       partial: "partial conversation hides reply and keeps history available",
       retry: "failed readback keeps saved messages and retries only the GET",

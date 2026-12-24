@@ -25,6 +25,8 @@ var (
 	ErrMessageOrderUnresolved = errors.New("message order unresolved")
 	ErrMessageEventNotFound   = errors.New("message event not found in verified pack pages")
 	ErrMessagePlatformRead    = errors.New("message platform read failed")
+	ErrMessageUnreadEmpty     = fmt.Errorf("unread inventory empty: %w", ErrMessageOrderUnresolved)
+	ErrMessageUnreadUnmatched = fmt.Errorf("unread inventory has no exact local scope: %w", ErrMessageOrderUnresolved)
 )
 
 // Job identifies the authorized scope for the handler's official read.
@@ -369,6 +371,10 @@ func (w *Worker) retry(ctx context.Context, j Job, cause error) error {
 			delay = cooldown
 		}
 		refund = true
+	case errors.Is(cause, ErrMessageUnreadEmpty):
+		reason = "message_unread_inventory_empty"
+	case errors.Is(cause, ErrMessageUnreadUnmatched):
+		reason = "message_unread_scope_unmatched"
 	case errors.Is(cause, ErrMessageOrderUnresolved):
 		reason = "message_order_unresolved"
 	case errors.Is(cause, ErrMessageEventNotFound):

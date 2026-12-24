@@ -19,7 +19,7 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /平台记录的回复/);
   assert.match(page, /item\.direction === "outgoing" \? "卖家发出"/);
   assert.match(page, /不含索赔沟通记录/);
-  assert.match(page, /item.can_read_claim && <ClaimMessages/);
+  assert.match(page, /item.can_read_claim \? <ClaimMessages/);
   assert.match(page, /读取可能改变平台已读状态/);
   assert.match(api, /claim-messages", "POST"/);
   assert.match(page, /error && items\.length === 0[\s\S]*重试读取/);
@@ -39,7 +39,7 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(actions, /禁止重复提交/);
   assert.match(api, /available_offers/);
   assert.match(actions, /request_id: crypto\.randomUUID\(\)/);
-  assert.match(page, /item.can_claim_actions && <ClaimActions/);
+  assert.match(page, /item.can_claim_actions \? <ClaimActions/);
   assert.match(api, /\.\.\.intent, confirmed: true/);
   assert.match(api, /claim-actions\/recheck/);
   assert.match(page, /submitted.current \|\| step !== "review"/);
@@ -52,7 +52,7 @@ test("after-sales page explains cached results without claiming unread state", (
 test("question confirmation reports platform observation, never request attribution or re-arm", () => {
   assert.match(page, /已在美客多核实相同答复，无需重发/);
   assert.match(page, /setMessage\(verifiedQuestionReply\)/);
-  assert.match(page, /response.status === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
+  assert.match(page, /accepted \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
   assert.match(page, /item.reply_state === "accepted" \? \(item.kind === "claim" \? verifiedClaimReply : verifiedQuestionReply\)/);
   assert.match(page, /thread\?\.can_reply && thread.receiver_role/);
   assert.match(api, /revision: thread\?\.revision, receiver_role: thread\?\.receiver_role/);

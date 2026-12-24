@@ -54,6 +54,8 @@ func TestAfterSalesUnreadHintsPostgres(t *testing.T) {
 			_, _ = w.Write([]byte(`{"userId":987655,"results":[{"resource":"/packs/700","count":99}]}`))
 		case 3:
 			_, _ = w.Write([]byte(`{"userId":0,"results":[]}`))
+		case 4:
+			_, _ = w.Write([]byte(`{"userId":0,"results":[{"resource":"/packs/799","count":5}]}`))
 		default:
 			_, _ = w.Write([]byte(`{"userId":0,"results":[{"resource":"/packs/700","count":3},{"resource":"/packs/799","count":5}]}`))
 		}
@@ -90,11 +92,20 @@ func TestAfterSalesUnreadHintsPostgres(t *testing.T) {
 		if err == nil || result.Apply != nil {
 			t.Fatalf("unknown or failed hint snapshot accepted: %d", i)
 		}
-		if i == 3 && !errors.Is(err, notifications.ErrMessageOrderUnresolved) {
+		if i == 3 && (!errors.Is(err, notifications.ErrMessageUnreadEmpty) || !errors.Is(err, notifications.ErrMessageOrderUnresolved)) {
 			t.Fatalf("empty inventory should not confirm absence: %v", err)
 		}
 		assertHints()
 	}
+	mode.Store(4)
+	unmatched, err := c.prepare(t, job)
+	if err != nil || !unmatched.HintOnly {
+		t.Fatalf("valid but unmatched index should reach local intersection: %v", err)
+	}
+	if err := c.apply(t, unmatched); !errors.Is(err, notifications.ErrMessageUnreadUnmatched) || !errors.Is(err, notifications.ErrMessageOrderUnresolved) {
+		t.Fatalf("unmatched scope must stay retryable without confirming absence: %v", err)
+	}
+	assertHints()
 	// A newer positive observation reappears after local acknowledgement.
 	if _, err := c.db.Exec(ctx, "UPDATE app.meli_after_sales_unread_hints SET handled_at=observed_at WHERE store_id=$1", c.store); err != nil {
 		t.Fatal(err)
@@ -109,7 +120,7 @@ func TestAfterSalesUnreadHintsPostgres(t *testing.T) {
 		t.Fatalf("new positive hint not applied: %v", err)
 	}
 	assertHints()
-	if len(c.calls()) != 6 {
+	if len(c.calls()) != 7 {
 		t.Fatalf("readback or retry issued unexpected provider calls: %d", len(c.calls()))
 	}
 }

@@ -1166,6 +1166,8 @@ func TestNotificationMessageFailureReasonsPostgres(t *testing.T) {
 		{"aaaaaaaaaaaaaaaa", "message_order_unresolved", ErrMessageOrderUnresolved},
 		{"bbbbbbbbbbbbbbbb", "message_platform_read_failed", errors.Join(ErrMessagePlatformRead, errors.New("synthetic upstream detail"))},
 		{"cccccccccccccccc", "message_event_not_found", ErrMessageEventNotFound},
+		{"dddddddddddddddd", "message_unread_inventory_empty", ErrMessageUnreadEmpty},
+		{"eeeeeeeeeeeeeeee", "message_unread_scope_unmatched", ErrMessageUnreadUnmatched},
 	} {
 		assertACK(t, h, 200, "marketplace_messages", tc.id, testChildA, tc.id)
 		w := NewWorker(p, testApp, map[string]Prepare{"marketplace_messages": func(context.Context, Job) (VerifiedResource, error) {

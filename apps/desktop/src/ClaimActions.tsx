@@ -42,12 +42,12 @@ function readPending(key: string): string {
 // The list keys each record by its exact store/site/seller/claim identity.
 // This additional key also prevents a late response from replacing another
 // claim if a parent reuses the component.
-export function ClaimActions({ item }: { item: AfterSalesItem }) {
+export function ClaimActions({ item, onBusyChange }: { item: AfterSalesItem; onBusyChange?: (busy: boolean) => void }) {
   if (!item.can_claim_actions) return null;
-  return <ClaimActionPanel key={pendingKey(item)} item={item} />;
+  return <ClaimActionPanel key={pendingKey(item)} item={item} onBusyChange={onBusyChange} />;
 }
 
-function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
+function ClaimActionPanel({ item, onBusyChange }: { item: AfterSalesItem; onBusyChange?: (busy: boolean) => void }) {
   const key = pendingKey(item);
   const [pending, setPending] = useState(() => readPending(key));
   const [options, setOptions] = useState<ClaimActionOptions>();
@@ -68,6 +68,8 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
     mounted.current = true;
     return () => { mounted.current = false; readController.current?.abort(); };
   }, []);
+
+  useEffect(() => { onBusyChange?.(loading || Boolean(busy)); return () => onBusyChange?.(false); }, [loading, busy, onBusyChange]);
 
   function clearPending(expected: string) {
     try {
@@ -205,7 +207,7 @@ function ClaimActionPanel({ item }: { item: AfterSalesItem }) {
     }
   }
 
-  if (disabled) return null;
+  if (disabled) return <p className="after-sales-data-note">索赔处理操作尚未启用。</p>;
   const operation = options?.operation;
   const blocked = Boolean(pending || isPending(operation));
   const needsRecheck = blocked;
