@@ -117,3 +117,29 @@ func TestIndependentStoreModeProbeBoundaries(t *testing.T) {
 		})
 	}
 }
+
+func TestStoreModeProviderFailureClassification(t *testing.T) {
+	parent, cancel := context.WithCancel(t.Context())
+	cancel()
+	for _, tc := range []struct {
+		ctx  context.Context
+		err  error
+		want bool
+	}{
+		{parent, cbtReadFailure{"safe", "http_rejected", 403}, true},
+		{parent, cbtReadFailure{"safe", "identity_mismatch", 0}, true},
+		{parent, cbtReadFailure{"safe", "invalid_response_shape", 0}, true},
+		{parent, cbtReadFailure{"safe", "deadline", 0}, false},
+		{t.Context(), cbtReadFailure{"safe", "deadline", 0}, true},
+		{t.Context(), cbtReadFailure{"safe", "unavailable", 0}, true},
+		{t.Context(), cbtReadFailure{"safe", "invalid_request", 0}, false},
+		{t.Context(), context.DeadlineExceeded, false},
+		{t.Context(), ErrStoreOperationsPaused, false},
+		{t.Context(), ErrCBTProbeStale, false},
+		{t.Context(), errors.New("local database check unavailable"), false},
+	} {
+		if storeModeProviderFailure(tc.ctx, tc.err) != tc.want {
+			t.Fatalf("unexpected provider failure classification: %v", tc.err)
+		}
+	}
+}
