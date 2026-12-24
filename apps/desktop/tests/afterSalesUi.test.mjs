@@ -121,9 +121,15 @@ const showing = items => {
   return rows.length === items.length && rows.every((row,i) => row.checkVisibility() && row.innerText === items[i].body);
 };
 async function expectState(check, sequence, step) {
-  for (let i = 0; i < 150 && !check(); i++) await new Promise(resolve => setTimeout(resolve, 10));
-  if (!check() || calls.join() !== sequence || unexpected.length)
-    throw Error([step, calls, unexpected, document.body.innerText].join(" | "));
+  const expected = sequence ? sequence.split(",") : [];
+  for (let i = 0; i < 150; i++) {
+    // The previous DOM can already satisfy check while the clicked action
+    // awaits WebCrypto. Require the complete expected request sequence too.
+    if (unexpected.length || calls.some((value, index) => value !== expected[index])) break;
+    if (check() && calls.length === expected.length) return;
+    await new Promise(resolve => setTimeout(resolve, 10));
+  }
+  throw Error([step, calls, unexpected, document.body.innerText].join(" | "));
 }
 async function run() {
   let root = createRoot(document.querySelector("main"));
