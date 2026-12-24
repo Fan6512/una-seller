@@ -1,5 +1,6 @@
 import { ProductPagination,lastProductPageOffset,validProductTotal } from "./ProductPagination";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   PAGE_SIZE, addProductGroupMember, createProductGroup, deleteProductGroup,
   formatMoney, formatShortDate, getCollectionPage, getProductGroup, listProductGroups,
@@ -90,10 +91,11 @@ function effectiveCount(group: ProductGroup) {
     member.lifecycle === "active").length;
 }
 
-export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onRequestLeave }: {
+export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onRequestLeave, headerActions }: {
   onDirtyChange?: (dirty: boolean) => void;
   onRegisterSave: WorkbenchSaveRegistration;
   onRequestLeave: WorkbenchLeaveRequest;
+  headerActions?: HTMLDivElement|null;
 }) {
   const [groups, setGroups] = useState<ProductGroup[]>([]);
   const [groupOffset,setGroupOffset]=useState(0);
@@ -484,9 +486,10 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   const activeMembers = group ? effectiveCount(group) : 0;
   const visibleMembers = group ? group.members.filter(member => member.lifecycle !== "transferred") : [];
 
+  const viewControls=<WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />;
   return (
     <>
-    <WorkbenchViewControls view={split.view} onChange={split.setView} detailAvailable={selectedID!==null&&!listError} />
+    {headerActions===undefined?viewControls:headerActions?createPortal(viewControls,headerActions):null}
     <div ref={workspaceRef} className="workspace product-groups-workspace" data-workbench-view={effectiveWorkbenchView(split.view,selectedID!==null&&!listError)}
       style={{ gridTemplateColumns: workbenchGridTemplateColumns(split.ratio, 250, 320), columnGap: 0, rowGap: 0 }}>
       <section className="list-pane" aria-label="同款组列表">

@@ -3,7 +3,6 @@ import { ProductPagination,lastProductPageOffset,validProductTotal } from "./Pro
 import { resolvePublishedScope, visibleStoreMarkets } from "./storeSiteVisibility";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useRef, useState } from "react";
-import { authLifetime } from "./auth";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import CopyBatchActions from "./CopyBatchActions";
 import { copyBatchEnabled, cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
@@ -137,38 +136,33 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
         </DesktopToolbarScope>
         <span className="published-filter-hint">{pinnedMarket ? "当前站点已隐藏。保存或放弃修改后生效。" : "每个站点的数据独立显示"}</span>
       </div>
-      <ListingInitialization key={store.id} store={store} markets={verifiedMarkets}
+      {store.operations_enabled===false&&<p className="published-filter-hint">店铺已停用，历史商品仍可查看；请在店铺管理重新启用后继续操作。</p>}
+      <div className="published-sync-layout">
+      <ListingInitialization key={store.id} store={store} markets={verifiedMarkets} scope={scopeValue}
         beginSync={beginSync} installingUpdate={installingUpdate}
         allowDiscard={allowDiscard} hasUnsaved={hasUnsaved} />
-      {store.operations_enabled===false&&<p className="published-filter-hint">店铺已停用，历史商品仍可查看；请在店铺管理重新启用后继续操作。</p>}
       {scopeValue
         ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} storePaused={store.operations_enabled===false} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
         : <div className="published-empty"><p>{verifiedMarkets.length ? "该店铺没有显示的站点，可在店铺管理中重新打开。" : "该店铺尚无已验证的站点，请检查站点关联。"}</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
+      </div>
     </>}
   </div>;
 }
 
-const collapsedInitializationRuns = new WeakMap<AbortSignal, Map<string,string>>();
-function ListingInitialization({ store, markets, beginSync, installingUpdate, allowDiscard, hasUnsaved }: {
+function ListingInitialization({ store, markets, scope, beginSync, installingUpdate, allowDiscard, hasUnsaved }: {
   store: StoreConnection;
   markets: StoreMarketplace[];
+  scope: string;
   beginSync: BeginSync;
   installingUpdate: boolean;
   allowDiscard: () => boolean;
   hasUnsaved: () => boolean;
 }) {
   const [status, setStatus] = useState<ListingInitializationStatus | null>(null);
-  const lifetime=authLifetime();
-  const [collapsedRun,setCollapsedRun]=useState<string|null>(()=>collapsedInitializationRuns.get(lifetime)?.get(store.id)??null);
-  function setRunCollapsed(run: string|null) {
-    if(lifetime.aborted)return;
-    let entries=collapsedInitializationRuns.get(lifetime);
-    if(!entries){entries=new Map();collapsedInitializationRuns.set(lifetime,entries);}
-    if(run)entries.set(store.id,run);else entries.delete(store.id);
-    setCollapsedRun(run);
-  }
+  const [expandedRun,setExpandedRun]=useState<string|null>(null);
+  useEffect(()=>setExpandedRun(null),[scope]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -259,7 +253,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     return "排队中";
   }
 
-  const stateLabel = status?.scopes_changed ? "站点范围已变化"
+  const stateLabel = !status&&loading ? "读取状态…" : !status&&error ? "状态待核实" : status?.scopes_changed ? "站点范围已变化"
     : status?.state === "completed" ? "全部站点初始化完成"
       : status?.state === "failed" ? "初始化有站点失败"
         : status?.state === "needs_review" ? "初始化暂停，等待人工核实"
@@ -269,17 +263,20 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   const progress = listingSyncPercent(aggregate?.ratio === 1 && status?.state !== "completed" ? 0.99 : aggregate?.ratio);
   const progressLabel = aggregate ? listingSyncCountLabel(aggregate) : "";
 
-  const canCollapse = status?.state === "completed" && !status.scopes_changed && !status.active_scopes &&
-    !status.needs_review_scopes && !status.failed_scopes && !error && !busy && verified;
-  const collapsed = canCollapse && collapsedRun === status?.id;
-  return <section className="published-sync-bar" aria-label="全店全站点初始化同步">
+  const attention=!!(status?.scopes_changed||status?.state==="failed"||needsReview||status?.failed_scopes||status?.needs_review_scopes||(!active&&status?.active_scopes));
+  const canToggle=!!status&&!active&&!attention&&!error&&!busy&&verified;
+  const expanded=!!status&&(!!active||attention||expandedRun===status.id);
+  useEffect(()=>{if(active)setExpandedRun(null);},[active,status?.id]);
+  return <section className={"published-sync-bar published-init-bar"+(!expanded?" is-compact":"")} aria-label="全店全站点初始化同步">
     <div className="published-sync-main">
       <div className="published-sync-heading">
         <h2>全店全站点初始化</h2>
-        {status && <span className="published-sync-state">{stateLabel}</span>}
+        <span className="published-sync-state">{stateLabel}</span>
+        <span className="published-sync-context">{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</span>
+        {!expanded&&!!status?.partial&&<span className="published-sync-attention">部分响应 {status.partial}</span>}
+        {!expanded&&!!status?.skipped&&<span className="published-sync-attention">跳过 {status.skipped}</span>}
       </div>
-      <p>{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</p>
-      {status && !collapsed && <>
+      {status && expanded && <>
         {progress !== null && <div className="published-progress" role="progressbar" aria-label="全店初始化进度"
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
           <span style={{ width: progress + "%" }} />
@@ -297,8 +294,8 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
       </>}
     </div>
     <div className="published-sync-actions">
-      {canCollapse && <Button size="compact" variant="secondary" onClick={() => setRunCollapsed(collapsed ? null : status!.id)}
-        aria-expanded={!collapsed}>{collapsed ? "查看初始化详情" : "收起初始化详情"}</Button>}
+      {canToggle && <Button size="compact" variant="secondary" onClick={() => setExpandedRun(expanded ? null : status!.id)}
+        aria-expanded={expanded}>{expanded ? "收起初始化详情" : "查看初始化详情"}</Button>}
       <button className="primary-action" type="button" onClick={() => void start()}
         disabled={store.operations_enabled===false || !verified || installingUpdate || busy || loading || !!active || !!needsReview}>
         {busy ? "提交中…" : active ? "初始化中" : needsReview ? "等待核实" :
@@ -309,7 +306,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     {status?.scopes_changed && <p className="published-alert" role="alert">店铺站点映射已变化，当前进度属于旧范围。旧任务结束后，请按新映射重新初始化。</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
-    {!collapsed && status?.items?.length ? <ul className="published-initialization-sites">
+    {expanded && status?.items?.length ? <ul className="published-initialization-sites">
       {status.items.map(item => {
         const counts = listingSyncScopeCounts(item);
         const current = item.scan_complete ? counts.processed : counts.discovered;
@@ -352,6 +349,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   const lastCacheHitPath = useRef("");
   const lastTask = useRef<{id:string;state:ListingSyncTask["state"];processed:number;saved:number}|null>(null);
   const [task, setTask] = useState<ListingSyncTask | null>(null);
+  const [expandedTask,setExpandedTask]=useState<string|null>(null);
   const [taskLoading, setTaskLoading] = useState(true);
   const [taskRefresh, setTaskRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -501,12 +499,15 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   const taskCounts = task ? listingSyncScopeCounts(task) : null;
   const taskActive = task?.state === "queued" || task?.state === "running" || task?.state === "retry_wait";
   const taskNeedsReview = task?.state === "needs_review";
+  const taskAttention=taskNeedsReview||task?.state==="failed";
+  const taskExpanded=!!task&&(!!taskActive||taskAttention||expandedTask===task.id);
+  useEffect(()=>{if(taskActive)setExpandedTask(null);},[taskActive,task?.id]);
   const canRestart = task?.state === "failed" || (taskNeedsReview &&
     (!task?.review || task.review.reason === "listing_scan_incomplete" || task.review.reason === "listing_scan_restart_limit"));
 
   return <>
-    <div className="published-sync-bar">
-    <p className="page-actions">
+    <div className={"published-sync-bar published-scope-bar"+(!taskExpanded?" is-compact":"")}>
+    {(canRestart||taskNeedsReview)&&<p className="page-actions">
       {canRestart && <button className="primary-action" type="button" onClick={() => void sync(true)}
         disabled={storePaused || installingUpdate || busy || reading || taskLoading || !!readError || !!taskActive}>
         {taskNeedsReview ? "重新开始此站点扫描" : "重新扫描此站点"}
@@ -528,19 +529,21 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
               void sync(false, current);
             }
           }}>确认跳过并继续</button>}
-    </p>
+    </p>}
     {installingUpdate && <p role="status">正在启动更新安装，重启后可查看服务器同步任务。</p>}
     {task && <div className="published-task-status" role="status">
       <div className="published-task-status-heading">
         <strong>{task.state === "completed" ? "同步完成" : task.state === "failed" ? "同步失败" :
           task.state === "needs_review" ? "等待核实" : task.state === "retry_wait" ? "等待重试" :
             task.state === "queued" ? "排队中" : task.scan_complete ? "处理商品详情" : "扫描商品"}</strong>
-        <span>{task.scan_complete ? "处理 " + taskCounts!.processed : "发现 " + taskCounts!.discovered}
+        {!taskExpanded&&!!task.partial&&<span className="published-sync-attention">部分响应 {task.partial}</span>}
+        {!taskExpanded&&!!task.skipped&&<span className="published-sync-attention">跳过 {task.skipped}</span>}
+        {taskExpanded&&<span>{task.scan_complete ? "处理 " + taskCounts!.processed : "发现 " + taskCounts!.discovered}
           {taskCounts!.total !== null ? "/" + taskCounts!.total : " 件"} · 保存 {task.saved}
           {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
-          {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>
+          {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>}
       </div>
-      {taskPercent !== null && <div className="published-progress"
+      {taskExpanded&&taskPercent !== null && <div className="published-progress"
         role="progressbar" aria-label="当前站点同步进度" aria-valuemin={0} aria-valuemax={100}
         aria-valuenow={taskPercent}>
         <span style={{ width: taskPercent + "%" }} />
@@ -550,6 +553,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
       {task.state === "retry_wait" && !!task.error_code && <span>{listingRetryReason(task.error_code)}</span>}
       {taskActive && <span>后台运行 · 关闭客户端不影响同步</span>}
     </div>}
+    {task&&!taskActive&&!taskAttention&&<Button size="compact" variant="secondary" onClick={()=>setExpandedTask(taskExpanded?null:task.id)} aria-expanded={taskExpanded}>{taskExpanded?"收起同步详情":"查看同步详情"}</Button>}
     {notice && <p role="status">{notice}</p>}
     {taskLoading && <p role="status">正在读取服务器同步状态…</p>}
     <p className="published-sync-time">最近同步 · {page?.synced_at

@@ -240,6 +240,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
 
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
   const inboxWorkspaceRef = useRef<HTMLDivElement>(null);
+  const [groupHeaderActions,setGroupHeaderActions]=useState<HTMLDivElement|null>(null);
   const inboxSplit = useWorkbenchSplit("una-seller:workbench-split:inbox");
   const [showTransferred,setShowTransferred] = useState(false);
   const [checked,setChecked] = useState<Set<string>>(()=>new Set());
@@ -812,6 +813,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>workspaceTab!=="groups"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
             <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>workspaceTab!=="products"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
           </div>
+          {workspaceTab==="groups" && <div className="workbench-header-actions" ref={setGroupHeaderActions} />}
           {workspaceTab==="inbox" && <>
             <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />
             <button type="button" className="refresh-button" onClick={reload} disabled={listLoading || draftDirty || approving} aria-label="刷新采集箱"><Icon name="refresh" size={16} /> 刷新</button>
@@ -821,7 +823,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
               initialSelectedId={initialOwnProductId} onInitialSelectionHandled={()=>setInitialOwnProductId(null)} />
           : workspaceTab==="groups"
-            ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} />
+            ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} headerActions={groupHeaderActions} />
             : <>
         <div className="workbench-approval">
           <label><input type="checkbox" checked={showTransferred} disabled={approving}

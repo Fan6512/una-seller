@@ -28,6 +28,8 @@ import React from "react";
 import { createRoot } from "react-dom/client";
 import ProductGroupsPage from "/src/ProductGroupsPage.tsx";
 import { updateGroupCopy } from "/src/collections.ts";
+import "/src/styles.css";
+import "/src/workbench.css";
 
 const group = {id:"group-a", name:"Sample", procurement_raw_text:"confirmed glass",
   procurement_confirmed_facts:{}, candidates:{}, input_digest:"input-a", revision:1, facts_version:1,
@@ -108,7 +110,13 @@ const choose = async (index, value) => {
 };
 const root = createRoot(document.querySelector("main"));
 let registeredSave;
-const props = {onRegisterSave:save=>{registeredSave=save}, onRequestLeave:action=>action()};
+const header=document.createElement("div");
+header.className="workbench-header";
+header.style.width="850px";
+header.innerHTML='<div class="workbench-tabs"><button>采集箱</button><button>同款组</button><button>产品箱</button></div><div class="workbench-header-actions"></div>';
+document.querySelector("main").before(header);
+const headerActions=header.querySelector(".workbench-header-actions");
+const props = {onRegisterSave:save=>{registeredSave=save}, onRequestLeave:action=>action(),headerActions};
 const changeText = (input,text) => {
   Object.getOwnPropertyDescriptor(input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype,"value").set.call(input,text);
   input.dispatchEvent(new Event("input",{bubbles:true}));
@@ -120,6 +128,13 @@ const mount = () => root.render(React.createElement(ProductGroupsPage,props));
 const textValue = value => [...(panel()?.querySelectorAll("input,textarea") ?? [])].some(el=>el.value===value);
 async function run() {
   mount();
+  await wait(()=>headerActions.querySelector(".workbench-view-controls"),"view controls not in shared header");
+  const tabsRect=header.querySelector(".workbench-tabs").getBoundingClientRect();
+  const controlsRect=headerActions.getBoundingClientRect();
+  if(Math.abs((tabsRect.top+tabsRect.bottom)-(controlsRect.top+controlsRect.bottom))>4||controlsRect.left<tabsRect.right||document.querySelector("main .workbench-view-controls"))throw Error("same-group view control wrapped or duplicated");
+  header.style.width="300px";
+  if(header.scrollWidth>header.clientWidth+1)throw Error("narrow workbench toolbar overflow");
+  header.style.width="850px";
   const pagination=()=>document.querySelector(".product-pagination");
   await wait(()=>pagination()?.textContent.includes("共 5 页")&&btn("下一页"),"exact 24-row page must enable next from total");
   btn("下一页").click();
