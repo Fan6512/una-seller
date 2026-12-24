@@ -135,6 +135,17 @@ curl -i https://mkd.186512.xyz/api/v1/collections
 - **排查办法**：先在本机已登录客户端内仅检查 Access Token *header* 的 `alg` / 是否有 `kid`；不要把完整 Access Token、Refresh Token、Authorization Header、签名密钥、完整账号会话截图写入日志或提交 PR。出现只读接口 `503` 时，检查 JWKS 网络与时钟/NTP；写接口 `503` 则优先检查远端 `/auth/v1/user` 可达性。必要时回滚该 PR 对应后端二进制，恢复全部接口远程验证，不需要修改 Supabase 密钥或清理数据库。
 - 性能验收以部署后客户端 RTT / API Auth 耗时 / 数据库耗时 **P95** 为准。CI PASS 不能代替实机延迟与真实签名算法确认。
 
+## Release migration failure recovery (offline)
+
+A release rehearsal is evidence for its exact candidate SHA only; the synthetic 0052 baseline is not a production backup. The ordinary `api migrate` has a 15-second total Go context. A timeout or nonzero exit can occur after earlier migration statements committed; neither a healthy previous revision nor `maintenance=true` proves the new schema is complete.
+
+1. Stop the upgrade on any migration failure or ambiguous completion. Confirm the old and candidate API processes are stopped, all other writers/workers are isolated and no previous migration session or transaction is still active (including lock waits). Do not start the API to investigate a partially migrated schema.
+2. Preserve the exact candidate binary/source and migration hashes, exit code, sanitized logs, pre-deploy encrypted database backup and old binary/config checksums. Verify the backup restore evidence and inspect the actual schema, constraints, privileges, worker state and affected data against the pre-deploy baseline. Do not infer rollback of all steps from the exit code.
+3. Resolve the cause offline. Only after confirming no active migration and no unexpected partial data/schema discrepancy, and with the approved candidate, rerun the ordinary idempotent `api migrate` under its unchanged 15-second limit. Recheck success and the full expected schema, ACL/RLS, sentinels and maintenance state before restarting. If incompatible/unknown data or repeated failures remain, HOLD for explicit reviewed recovery; do not edit historical SQL, manually patch the runtime row, widen timeouts or restore data autonomously.
+4. For a previously published copy contract, follow [Drained maintenance reopen](WB-06E-FIRST-USE-ACTIVATION.md#drained-maintenance-reopen-already-published-contract) only after successful migration and actual offline isolation with the exact approved policy: `api copy-contract-reopen check`, then `apply-after-offline-approval` after explicit approval. Never manually change maintenance or replay an unknown send. Startup and Worker enablement remain separately approved.
+
+A database restore or old binary restart after partial migration is not an automatic fallback. Require verified schema/binary compatibility, reconciled writes, the approved recoverable backup and a separately reviewed recovery decision.
+
 ## 6. 回滚
 Go 服务可执行文件更新前备份上一版；需要回滚时恢复对应二进制并 `sudo systemctl restart una-seller-api`。Nginx 每次修改前备份新建的 `mkd` vhost，`nginx -t` 失败绝不 reload；已有其他站点保持原样。不要清空 Supabase 数据库或修改其他 Docker 容器。
 
