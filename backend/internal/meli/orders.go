@@ -55,15 +55,16 @@ type OrderVariationAttribute struct {
 }
 
 type OrderLine struct {
-	ElementID           string                     `json:"element_id,omitempty"`
-	ItemID              string                     `json:"item_id"`
-	Title               string                     `json:"title"`
-	VariationID         string                     `json:"variation_id,omitempty"`
-	VariationAttributes *[]OrderVariationAttribute `json:"variation_attributes,omitempty"`
-	Quantity            int                        `json:"quantity"`
-	UnitPrice           string                     `json:"unit_price"`
-	CurrencyID          string                     `json:"currency_id"`
-	ImageURL            string                     `json:"image_url,omitempty"`
+	ElementID                   string                     `json:"element_id,omitempty"`
+	ItemID                      string                     `json:"item_id"`
+	Title                       string                     `json:"title"`
+	VariationID                 string                     `json:"variation_id,omitempty"`
+	VariationAttributes         *[]OrderVariationAttribute `json:"variation_attributes,omitempty"`
+	VariationAttributesConflict bool                       `json:"variation_attributes_conflict,omitempty"`
+	Quantity                    int                        `json:"quantity"`
+	UnitPrice                   string                     `json:"unit_price"`
+	CurrencyID                  string                     `json:"currency_id"`
+	ImageURL                    string                     `json:"image_url,omitempty"`
 }
 
 type OrderRecord struct {
@@ -380,7 +381,7 @@ func parseOrderDetail(data []byte, expectedID, seller, site string) (OrderRecord
 	if len(payload.OrderItems) > 100 {
 		return OrderRecord{}, ErrOrderInvalidResponse
 	}
-	seenElements := make(map[string]OrderLine)
+	seenElements := make(map[string]int)
 	for _, item := range payload.OrderItems {
 		if item.Quantity <= 0 || item.Quantity > 100000 ||
 			!orderAmountPattern.MatchString(item.UnitPrice.String()) ||
@@ -419,17 +420,51 @@ func parseOrderDetail(data []byte, expectedID, seller, site string) (OrderRecord
 				return OrderRecord{}, ErrOrderInvalidResponse
 			}
 			line.ElementID = elementID
-			if previous, found := seenElements[elementID]; found {
-				if !reflect.DeepEqual(previous, line) {
+			if index, found := seenElements[elementID]; found {
+				previous := &record.Items[index]
+				// The optional display evidence is not commercial identity.
+				// Keep rejecting contradictory money, quantity and identity.
+				a, b := *previous, line
+				a.VariationAttributes, b.VariationAttributes = nil, nil
+				a.VariationAttributesConflict, b.VariationAttributesConflict = false, false
+				if !reflect.DeepEqual(a, b) {
 					return OrderRecord{}, ErrOrderInvalidResponse
 				}
+				mergeOrderVariationEvidence(previous, line)
 				continue
 			}
-			seenElements[elementID] = line
+			seenElements[elementID] = len(record.Items)
 		}
 		record.Items = append(record.Items, line)
 	}
 	return record, nil
+}
+
+// Equal duplicate element rows count once. Descriptive evidence may be missing
+// in one row; confirmed disagreement (including empty versus nonempty) is an
+// explicit unknown result and prevents reusing a previously known description.
+func mergeOrderVariationEvidence(previous *OrderLine, observed OrderLine) {
+	if previous.VariationAttributesConflict || observed.VariationAttributes == nil {
+		return
+	}
+	if previous.VariationAttributes == nil {
+		previous.VariationAttributes = observed.VariationAttributes
+		return
+	}
+	counts := make(map[OrderVariationAttribute]int)
+	for _, a := range *previous.VariationAttributes {
+		counts[a]++
+	}
+	for _, a := range *observed.VariationAttributes {
+		counts[a]--
+	}
+	for _, n := range counts {
+		if n != 0 {
+			previous.VariationAttributes = nil
+			previous.VariationAttributesConflict = true
+			return
+		}
+	}
 }
 
 // Legacy snapshots lack element IDs. Equal commercial lines are only candidates
@@ -490,8 +525,11 @@ func orderItemsWithSavedImages(incoming, stored string) string {
 	return `(SELECT COALESCE(jsonb_agg(
 	 (CASE WHEN saved.url IS NOT NULL THEN jsonb_set(line.value,'{image_url}',to_jsonb(saved.url),true)
 	      ELSE line.value END) ||
-	 CASE WHEN NOT (line.value ? 'variation_attributes') AND spec.attrs IS NOT NULL
-	      THEN jsonb_build_object('variation_attributes',spec.attrs)
+	 CASE WHEN NOT (line.value ? 'variation_attributes')
+             AND NOT (line.value @> '{"variation_attributes_conflict":true}'::jsonb)
+	      THEN CASE WHEN spec.conflict THEN '{"variation_attributes_conflict":true}'::jsonb
+	                WHEN spec.attrs IS NOT NULL THEN jsonb_build_object('variation_attributes',spec.attrs)
+	                ELSE '{}'::jsonb END
 	      ELSE '{}'::jsonb END ORDER BY line.pos),'[]'::jsonb)
 	 FROM jsonb_array_elements(` + incoming + `) WITH ORDINALITY AS line(value,pos)
 	 LEFT JOIN LATERAL (
@@ -501,7 +539,8 @@ func orderItemsWithSavedImages(incoming, stored string) string {
 	 ) saved ON true
      LEFT JOIN LATERAL (
        SELECT CASE WHEN count(*)=1 AND bool_and(jsonb_typeof(old.value->'variation_attributes')='array')
-         THEN jsonb_agg(old.value->'variation_attributes')->0 END AS attrs
+         THEN jsonb_agg(old.value->'variation_attributes')->0 END AS attrs,
+              count(*)=1 AND bool_and(old.value @> '{"variation_attributes_conflict":true}'::jsonb) AS conflict
        FROM jsonb_array_elements(` + stored + `) AS old(value)
        WHERE COALESCE(line.value->>'element_id','')<>''
          AND old.value->>'element_id'=line.value->>'element_id'
