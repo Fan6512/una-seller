@@ -1,51 +1,80 @@
 import { useSyncExternalStore } from "react";
 
-// UI-only, device-local preference. Never publishing authorization.
+// Account preference only. Never publishing authorization. No global device
+// storage: an old unauthenticated localStorage key cannot establish ownership.
 export type SiteTitleMode = "platform_auto" | "localized";
-const storageKey = "una-seller:site-title-mode:v1";
-const changeEvent = "una-seller:site-title-mode-changed";
-let fallback: SiteTitleMode = "localized";
-let memoryOnly = false;
-
-export function getSiteTitleMode(): SiteTitleMode {
-  if (memoryOnly) return fallback;
-  try {
-    const value = window.localStorage.getItem(storageKey);
-    fallback = value === "platform_auto" || value === "localized" ? value : "localized";
-  } catch {
-    // Keep the last usable preference when storage is unavailable.
-  }
-  return fallback;
+export type TitlePreference = {mode: SiteTitleMode; revision: number};
+type Snapshot = TitlePreference & {phase: "loading"|"ready"|"saving"|"unconfirmed"|"unavailable"; notice: string; accountEpoch: number; confirmedEpoch: number};
+type PreferenceIO = {
+  read(signal: AbortSignal): Promise<TitlePreference>;
+  write(input: TitlePreference,signal: AbortSignal): Promise<TitlePreference>;
+};
+const initial: Snapshot = {mode:"localized",revision:0,phase:"loading",notice:"",accountEpoch:0,confirmedEpoch:0};
+let snapshot = initial;
+let epoch = 0;
+function resetSnapshot(): Snapshot {return {...initial,accountEpoch:++epoch,confirmedEpoch:epoch};}
+let binding: {io:PreferenceIO;controller:AbortController} | undefined;
+const listeners = new Set<() => void>();
+function update(next: Snapshot) {
+  snapshot=next;
+  for (const listener of listeners) listener();
 }
-
-export function setSiteTitleMode(mode: SiteTitleMode): void {
-  if (mode !== "platform_auto" && mode !== "localized") return;
-  fallback = mode;
-  try {
-    window.localStorage.setItem(storageKey, mode);
-    memoryOnly = false;
-  } catch {
-    // A failed write must not let an older readable value undo this selection.
-    memoryOnly = true;
-  }
-  window.dispatchEvent(new Event(changeEvent));
+function valid(value: TitlePreference) {
+  return (value?.mode==="platform_auto"||value?.mode==="localized")&&
+    Number.isSafeInteger(value.revision)&&value.revision>=0;
 }
+export function getTitlePreferenceSnapshot(){return snapshot;}
+export function getSiteTitleMode(){return snapshot.mode;}
+export function subscribeSiteTitleMode(listener:()=>void) {
+  listeners.add(listener);
+  return ()=>{listeners.delete(listener);};
+}
+export function useTitlePreference(){return useSyncExternalStore(subscribeSiteTitleMode,getTitlePreferenceSnapshot,()=>initial);}
+export function useSiteTitleMode(){return useTitlePreference().mode;}
 
-export function subscribeSiteTitleMode(listener: () => void): () => void {
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== storageKey && event.key !== null) return;
-    if (event.storageArea && event.storageArea !== window.localStorage) return;
-    memoryOnly = false;
-    listener();
+// Isolated editor previews may choose a mode in memory; not a cloud save.
+export function setSiteTitleMode(mode:SiteTitleMode) {
+  if(binding|| (mode!=="localized"&&mode!=="platform_auto"))return;
+  update({...snapshot,mode});
+}
+export function bindTitlePreference(io:PreferenceIO) {
+  binding?.controller.abort();
+  const current={io,controller:new AbortController()};
+  binding=current;
+  update(resetSnapshot());
+  void reloadTitlePreference();
+  return ()=>{
+    current.controller.abort();
+    if(binding===current){binding=undefined;update(resetSnapshot());}
   };
-  window.addEventListener(changeEvent, listener);
-  window.addEventListener("storage", onStorage);
-  return () => {
-    window.removeEventListener(changeEvent, listener);
-    window.removeEventListener("storage", onStorage);
-  };
 }
-
-export function useSiteTitleMode(): SiteTitleMode {
-  return useSyncExternalStore(subscribeSiteTitleMode, getSiteTitleMode, () => "localized");
+export async function reloadTitlePreference() {
+  const current=binding;
+  if(!current||snapshot.phase==="saving")return;
+  // A refresh while loading is permitted only to retry after a prior read.
+  update({...snapshot,phase:"loading",notice:""});
+  const previous=snapshot;
+  try {
+    const result=await current.io.read(current.controller.signal);
+    if(binding!==current||current.controller.signal.aborted||snapshot!==previous)return;
+    if(!valid(result))throw Error("invalid title preference");
+    update({...result,phase:"ready",notice:"",accountEpoch:previous.accountEpoch,confirmedEpoch:++epoch});
+  } catch {
+    if(binding!==current||current.controller.signal.aborted||snapshot!==previous)return;
+    update({...snapshot,phase:"unavailable",notice:"云端标题偏好暂不可读取，请重新读取。未确认的本机值不会写入账号。"});
+  }
+}
+export async function saveTitlePreference(mode:SiteTitleMode) {
+  const current=binding, before=snapshot;
+  if(!current||before.phase!=="ready"||(mode!=="localized"&&mode!=="platform_auto"))return;
+  update({...before,phase:"saving",notice:""});
+  try {
+    const result=await current.io.write({mode,revision:before.revision},current.controller.signal);
+    if(binding!==current||current.controller.signal.aborted)return;
+    if(!valid(result)||result.mode!==mode||result.revision!==before.revision+1)throw Error("unconfirmed");
+    update({...result,phase:"ready",notice:"已保存云端标题偏好。",accountEpoch:before.accountEpoch,confirmedEpoch:++epoch});
+  } catch {
+    if(binding!==current||current.controller.signal.aborted)return;
+    update({...before,phase:"unconfirmed",notice:"保存未确认或云端版本已变化，请重新读取后核对，勿重复提交。"});
+  }
 }

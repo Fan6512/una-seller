@@ -57,7 +57,7 @@ jobs:
           git status --porcelain=v1 > "$out/source-status.txt"
           test ! -s "$out/source-status.txt"
           sha256sum backend/migrations/*.sql > "$out/migration-source-sha256.txt"
-          for migration in 0047_store_mode_evidence.sql 0048_wb06e_worker_control_foundation.sql 0049_wb06e_batch_continuation.sql 0050_after_sales_unread_hints.sql 0051_store_operation_settings.sql 0052_published_listing_drafts.sql 0055_operating_reminders.sql 0056_operating_reminder_robots.sql; do
+          for migration in 0047_store_mode_evidence.sql 0048_wb06e_worker_control_foundation.sql 0049_wb06e_batch_continuation.sql 0050_after_sales_unread_hints.sql 0051_store_operation_settings.sql 0052_published_listing_drafts.sql 0055_operating_reminders.sql 0056_operating_reminder_robots.sql 0057_user_title_preferences.sql; do
             grep -Eq "  backend/migrations/$migration$" "$out/migration-source-sha256.txt"
           done
           sha256sum -c "$out/migration-source-sha256.txt" >/dev/null
@@ -135,7 +135,7 @@ jobs:
           go test -v -race -p 1 -count=1 -timeout 20m ./internal/meli 2>&1 | tee "$out/race-meli.log"
           go test -v -race -p 1 -count=1 -timeout 15m ./migrations 2>&1 | tee "$out/race-migrations.log"
           go test -v -race -p 1 -count=1 -timeout 15m ./internal/media 2>&1 | tee "$out/race-media.log"
-      - name: Rehearse PG17 fresh, replay, 0036/0039/0046/0049/0050 upgrades, backup restore, roles and lock timeout
+      - name: Rehearse PG17 fresh, replay, 0036/0039/0046/0049/0050/0056 upgrades, backup restore, roles and lock timeout
         shell: bash
         env:
           PG_CONTAINER: ${{ job.services.postgres.id }}
@@ -151,7 +151,7 @@ jobs:
           }
           migrate() {
             local db="$1"
-            case "$db" in fresh_test|synthetic_0036|synthetic_0039|synthetic_0046|synthetic_0049|synthetic_0050|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
+            case "$db" in fresh_test|synthetic_0036|synthetic_0039|synthetic_0046|synthetic_0049|synthetic_0050|synthetic_0056|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
             local start end rc
             start="$(date +%s%N)"
             set +e
@@ -392,6 +392,20 @@ jobs:
             AND (SELECT indnkeyatts=3 AND pg_get_expr(indpred,indrelid) LIKE '%cancelled_at IS NULL%' FROM pg_index WHERE indexrelid='app.operating_reminder_daily_once'::regclass);
           SQL
           }
+          verify_migration_0057() {
+            pg -d "$1" -At <<'SQL' | grep -qx 't'
+          SELECT (SELECT relrowsecurity FROM pg_class WHERE oid='app.user_title_preferences'::regclass)
+            AND (SELECT count(*)=4 FROM pg_constraint WHERE conrelid='app.user_title_preferences'::regclass AND contype IN ('p','f','c') AND convalidated)
+            AND (SELECT count(*)=4 FROM information_schema.columns WHERE table_schema='app' AND table_name='user_title_preferences' AND is_nullable='NO')
+            AND NOT EXISTS (SELECT 1 FROM pg_policy WHERE polrelid='app.user_title_preferences'::regclass)
+            AND NOT EXISTS (SELECT 1 FROM pg_class c CROSS JOIN LATERAL aclexplode(COALESCE(c.relacl,acldefault('r',c.relowner))) g
+              WHERE c.oid='app.user_title_preferences'::regclass AND g.grantee=0)
+            AND NOT EXISTS (SELECT 1 FROM pg_roles r WHERE r.rolname IN ('anon','authenticated','service_role')
+              AND (has_table_privilege(r.oid,'app.user_title_preferences','SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER,MAINTAIN')
+                OR EXISTS (SELECT 1 FROM pg_attribute a WHERE a.attrelid='app.user_title_preferences'::regclass AND a.attnum>0 AND NOT a.attisdropped
+                  AND has_column_privilege(r.oid,a.attrelid,a.attnum,'SELECT,INSERT,UPDATE,REFERENCES'))));
+          SQL
+          }
           {
             printf 'PG server: '; pg -d postgres -Atc 'SHOW server_version'
             printf 'Candidate: '; cat "$out/source-sha.txt"
@@ -412,6 +426,7 @@ jobs:
             verify_migration_0050 fresh_test 0
             verify_migrations_0051_0052 fresh_test
             verify_migration_0055 fresh_test
+            verify_migration_0057 fresh_test
             printf 'Fresh/replay schema identical sha256=%s\n' "$first_hash"
 
             pg -d postgres -q -c 'CREATE DATABASE synthetic_0036'
@@ -432,6 +447,7 @@ jobs:
             verify_migration_0050 synthetic_0036 0
             verify_migrations_0051_0052 synthetic_0036
             verify_migration_0055 synthetic_0036
+            verify_migration_0057 synthetic_0036
             migrate restore_test
             verify_migrated restore_test
             verify_schema restore_test
@@ -439,6 +455,7 @@ jobs:
             verify_migration_0050 restore_test 0
             verify_migrations_0051_0052 restore_test
             verify_migration_0055 restore_test
+            verify_migration_0057 restore_test
             printf 'Synthetic 0036 upgrade, replay and backup restore passed\n'
 
             pg -d postgres -q -c 'CREATE DATABASE synthetic_0039'
@@ -455,6 +472,7 @@ jobs:
             verify_migration_0050 synthetic_0039 0
             verify_migrations_0051_0052 synthetic_0039
             verify_migration_0055 synthetic_0039
+            verify_migration_0057 synthetic_0039
             pg -d synthetic_0039 -Atc "SELECT (SELECT id='aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' AND state='queued' AND task_kind='single_copy' AND copy_reviewed_revision=0 FROM app.meli_copy_tasks)
               AND (SELECT owner_user_id='11111111-1111-4111-8111-111111111111' AND state='ready' AND asset_id='99999999-9999-4999-8999-999999999999' AND copy_attempts=0 FROM app.media_refs)
               AND (SELECT count(*)=1 FROM app.media_assets WHERE id='99999999-9999-4999-8999-999999999999')" | grep -qx 't'
@@ -507,6 +525,7 @@ jobs:
             verify_migration_0050 synthetic_0046 0
             verify_migrations_0051_0052 synthetic_0046
             verify_migration_0055 synthetic_0046
+            verify_migration_0057 synthetic_0046
             printf 'Synthetic 0046 upgrade and replay preserved legacy batch, selections and coordinator with safe control defaults\n'
 
             # Exact previous 0049 schema from approved embedded migration order.
@@ -536,6 +555,7 @@ jobs:
             verify_migration_0050 synthetic_0049 0
             verify_migrations_0051_0052 synthetic_0049
             verify_migration_0055 synthetic_0049
+            verify_migration_0057 synthetic_0049
             previous_rows synthetic_0049 >"$private/0050-after.txt"
             cmp -s "$private/0049-before.txt" "$private/0050-after.txt"
             pg -d synthetic_0049 -q <<'SQL'
@@ -564,6 +584,7 @@ jobs:
             verify_migration_0050 synthetic_0049 1
             verify_migrations_0051_0052 synthetic_0049
             verify_migration_0055 synthetic_0049
+            verify_migration_0057 synthetic_0049
             verify_migrations_0047_0049 synthetic_0049
             pg -d synthetic_0049 -Atc 'SELECT to_jsonb(h) FROM app.meli_after_sales_unread_hints h' >"$private/hint-after.txt"
             cmp -s "$private/hint-before.txt" "$private/hint-after.txt"
@@ -584,6 +605,7 @@ jobs:
             verify_migration_0050 synthetic_0050 1
             verify_migrations_0051_0052 synthetic_0050
             verify_migration_0055 synthetic_0050
+            verify_migration_0057 synthetic_0050
             pg -d synthetic_0050 -Atc "SELECT (SELECT operations_enabled AND messages_enabled AND NOT read_only_protection AND publication_enabled
               FROM app.meli_store_connections WHERE id='77777777-7777-4777-8777-777777777777')
               AND (SELECT published_listing_source IS NULL FROM app.own_products WHERE id='66666666-6666-4666-8666-666666666666')" | grep -qx 't'
@@ -630,7 +652,52 @@ jobs:
             verify_migration_0050 synthetic_0050 1
             verify_migrations_0051_0052 synthetic_0050
             verify_migration_0055 synthetic_0050
+            verify_migration_0057 synthetic_0050
             printf 'Exact 0050 to 0051/0052 upgrade and replay preserved old rows, unread hints, non-default policy, source draft and worker-off state\n'
+
+            # Exact previous 0056 schema; no local title preference can be attributed
+            # to an account by the server. Preserve old paid/pricing configuration.
+            pg -d postgres -q -c 'CREATE DATABASE synthetic_0056'
+            apply_through synthetic_0056 56 0056_operating_reminder_robots.sql
+            pg -d synthetic_0056 -Atc "SELECT to_regclass('app.user_title_preferences') IS NULL" | grep -qx 't'
+            pg -d synthetic_0056 -q <<'SQL'
+          INSERT INTO app.users(id) VALUES ('11111111-1111-4111-8111-111111111111'),('22222222-2222-4222-8222-222222222222');
+          INSERT INTO app.user_product_pricing_settings(owner_user_id,package_fee_cny,revision)
+            VALUES ('11111111-1111-4111-8111-111111111111',2.25,7);
+          SQL
+            pg -d synthetic_0056 -Atc 'SELECT to_jsonb(x) FROM app.user_product_pricing_settings x' >"$private/0056-pricing-before.txt"
+            migrate synthetic_0056
+            verify_schema synthetic_0056
+            verify_migration_0055 synthetic_0056
+            verify_migration_0057 synthetic_0056
+            pg -d synthetic_0056 -Atc 'SELECT count(*)=0 FROM app.user_title_preferences' | grep -qx 't'
+            pg -d synthetic_0056 -Atc 'SELECT to_jsonb(x) FROM app.user_product_pricing_settings x' >"$private/0057-pricing-after.txt"
+            cmp -s "$private/0056-pricing-before.txt" "$private/0057-pricing-after.txt"
+            pg -d synthetic_0056 -q <<'SQL'
+          INSERT INTO app.user_title_preferences(owner_user_id,mode,revision,updated_at) VALUES
+            ('11111111-1111-4111-8111-111111111111','platform_auto',3,'2026-12-01T00:00:00Z'),
+            ('22222222-2222-4222-8222-222222222222','localized',1,'2026-12-02T00:00:00Z');
+          DO $$ BEGIN
+            BEGIN
+              UPDATE app.user_title_preferences SET mode='unknown';
+              RAISE EXCEPTION 'invalid title mode unexpectedly accepted';
+            EXCEPTION WHEN check_violation THEN NULL;
+            END;
+            BEGIN
+              UPDATE app.user_title_preferences SET revision=0;
+              RAISE EXCEPTION 'invalid title revision unexpectedly accepted';
+            EXCEPTION WHEN check_violation THEN NULL;
+            END;
+          END $$;
+          SQL
+            pg -d synthetic_0056 -Atc 'SELECT to_jsonb(x) FROM app.user_title_preferences x ORDER BY owner_user_id' >"$private/0057-before-replay.txt"
+            upgraded_hash="$(schema_hash synthetic_0056)"
+            migrate synthetic_0056
+            test "$upgraded_hash" = "$(schema_hash synthetic_0056)"
+            verify_migration_0057 synthetic_0056
+            pg -d synthetic_0056 -Atc 'SELECT to_jsonb(x) FROM app.user_title_preferences x ORDER BY owner_user_id' >"$private/0057-after-replay.txt"
+            cmp -s "$private/0057-before-replay.txt" "$private/0057-after-replay.txt"
+            printf 'Exact 0056 → 0057 upgrade/replay verified empty initial preferences, prior pricing, owner choices, constraints and ACLs\n'
 
             pg -d postgres -q -c 'CREATE DATABASE lock_test'
             apply_through lock_test 36 0036_finance_image_evidence.sql
@@ -657,6 +724,7 @@ jobs:
             verify_migration_0050 lock_test 0
             verify_migrations_0051_0052 lock_test
             verify_migration_0055 lock_test
+            verify_migration_0057 lock_test
             printf 'Lock wait timeout failed closed and recovered after lock release\n'
 
             pg -d synthetic_0036 -q -c 'GRANT USAGE ON SCHEMA app TO limited_app; GRANT SELECT ON app.own_products TO limited_app;'

@@ -76,6 +76,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/account/operating-reminders/channels/{channel}", api.reminderChannels(accounts))
 	mux.HandleFunc("/api/v1/account/operating-reminders/channels/{channel}/test", api.reminderChannels(accounts))
 	mux.HandleFunc("/api/v1/account/product-pricing", api.productPricingSettings)
+	mux.HandleFunc("/api/v1/account/title-preferences", api.titlePreferences)
 	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
