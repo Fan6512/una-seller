@@ -1,0 +1,120 @@
+name: PR345 isolated paired diagnosis (not a merge gate)
+
+on:
+  push:
+    branches: [diag/pr345-wh-paired-20261225]
+    paths:
+      - '.github/workflows/pr345-paired-diagnosis.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  paired:
+    if: github.repository == 'Fan6512/una-seller' && github.ref == 'refs/heads/diag/pr345-wh-paired-20261225'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      WH_PERF_01A: '1'
+      A_SHA: '947beccd9cdad26e61ac9d8b50b08295ee096e76'
+      B_SHA: '9780266b308bd15ef4e1e9bb0743d63c4a790878'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: '947beccd9cdad26e61ac9d8b50b08295ee096e76'
+          path: arm-a
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: '9780266b308bd15ef4e1e9bb0743d63c4a790878'
+          path: arm-b
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: arm-a/backend/go.mod
+          cache: false
+      - name: Verify exact sources and isolated runner
+        shell: bash
+        env:
+          PG_SERVICE_ID: ${{ job.services.postgres.id }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/pr345-paired"
+          {
+            test "$(git -C arm-a rev-parse HEAD)" = "$A_SHA"
+            test "$(git -C arm-b rev-parse HEAD)" = "$B_SHA"
+            echo "A=$A_SHA B=$B_SHA workflow=$GITHUB_SHA run=$GITHUB_RUN_ID attempt=$GITHUB_RUN_ATTEMPT"
+            cmp arm-a/backend/go.mod arm-b/backend/go.mod
+            cmp arm-a/backend/go.sum arm-b/backend/go.sum
+            cmp arm-a/backend/internal/notifications/d1_d2_v131_test.go arm-b/backend/internal/notifications/d1_d2_v131_test.go
+            cmp arm-a/backend/internal/notifications/performance_traffic_test.go arm-b/backend/internal/notifications/performance_traffic_test.go
+            go version
+            nproc
+            free -b
+            df -B1 .
+            docker inspect --format '{{.Image}}' "$PG_SERVICE_ID"
+            docker exec "$PG_SERVICE_ID" psql -X -v ON_ERROR_STOP=1 -U postgres -d una_seller_test -c "SHOW server_version" -c "SHOW synchronous_commit" -c "SHOW fsync" -c "SHOW full_page_writes" -c "SHOW max_connections"
+          } 2>&1 | tee "$RUNNER_TEMP/pr345-paired/source-and-runner.log"
+      - name: Counterbalanced A-B and B-A, same original tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/pr345-paired"
+          failed=0
+          # AB then BA. Each arm/test process has a unique loopback _test database
+          # name; the existing notification test harness creates and owns its
+          # derived _notifications database. No production DB is reachable.
+          for round in 1 2; do
+            if [[ "$round" == 1 ]]; then arms=(a b); else arms=(b a); fi
+            for arm in "${arms[@]}"; do
+              case "$arm" in a) sha="$A_SHA";; b) sha="$B_SHA";; esac
+              for lane in d1 traffic; do
+                case "$lane" in
+                  d1) testname=TestWHPerfD1D2ConcurrentAttemptIdentityBoundToEvent;;
+                  traffic) testname=TestNotificationPostgresPerformanceTraffic;;
+                esac
+                db="diag345_${round}_${arm}_${lane}_test"
+                report="$out/r${round}-${arm}-${lane}.log"
+                echo "DIAG round=$round arm=$arm sha=$sha test=$testname db=$db" | tee "$report"
+                status=0
+                (
+                  cd "arm-$arm/backend" || exit 1
+                  [[ "$(git rev-parse HEAD)" == "$sha" ]] || exit 1
+                  TEST_DATABASE_URL="postgresql://postgres:postgres@127.0.0.1:5432/$db?sslmode=disable" \
+                    go test -v -p 1 -count=1 -run "^${testname}$" ./internal/notifications
+                ) 2>&1 | tee -a "$report" || status=$?
+                if [[ "$status" == 0 ]] && ! grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report" && grep -Eq "^--- PASS: $testname " "$report"; then
+                  if [[ "$lane" == traffic ]] && ! grep -Eq "^[[:space:]]*--- PASS: $testname/open_r100_traced " "$report"; then
+                    status=1
+                  fi
+                else
+                  status=1
+                fi
+                echo "DIAG_RESULT round=$round arm=$arm sha=$sha lane=$lane status=$status" | tee -a "$report" "$out/results.log"
+                if [[ "$status" != 0 ]]; then failed=1; fi
+              done
+            done
+          done
+          exit "$failed"
+      - name: Upload all original paired logs, including failure
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: pr345-paired-diagnosis
+          path: ${{ runner.temp }}/pr345-paired/
+          if-no-files-found: error
+          retention-days: 30
