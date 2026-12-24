@@ -7,7 +7,7 @@ import { recordCacheHit } from "./DevelopmentDiagnostics";
 import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, storeOperationFields, completeStoreOperationSettings, type StoreOperationSetting, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { sourceSiteLabel } from "./marketplaceLabels";
-import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode } from "./storeModes";
+import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode, historicalPublicationEvidence } from "./storeModes";
 
 const statusText: Record<StoreConnection["status"], string> = {
   connected: "已连接",
@@ -381,6 +381,9 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                   {item.operations_enabled!==false&&item.read_only_protection!==true&&item.publication_enabled===false&&<p className="store-note">允许刊登已关闭，不能发起新刊登，其他授权业务不受影响。</p>}
                   {operationUnknown[item.id]&&<div className="store-card-actions"><p className="store-row-feedback store-error" role="alert">云端修改结果未确认，请重新读取再操作。</p><button type="button" className="refresh-button" disabled={operationBusy[item.id]} onClick={()=>void readOperation(item)}>重新读取</button></div>}
                 </div>
+                {item.operation_mode_status==="failed"&&<p className="store-note" role="status">
+                  {storeModeStatusLabel(item)}{item.operation_mode_retry_at&&Number.isFinite(Date.parse(item.operation_mode_retry_at))?"；下次可核实："+new Date(item.operation_mode_retry_at).toLocaleString():""}。刊登模式待核不表示已获刊登权限。
+                </p>}
                 <p className="store-note">官方昵称：{item.nickname || "未提供"} · CBT 主账号 ID：{item.seller_id}</p>
                 <div className="store-alias-row">
                   <label>
@@ -472,7 +475,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                   <p className="store-note">
                     {item.publication_mode_checked_at ? "最近 C0 取证：" + new Date(item.publication_mode_checked_at).toLocaleString() : "尚未取得有效 C0 刊登路由证据。"}
                   </p>
-                  <p className="store-note">C0 是官方只读账号模式识别，不代表具备商品创建或图片上传权限；软件不会修改官方店铺经营模式。</p>
+                  <p className="store-note">{historicalPublicationEvidence(item)||"C0 是官方只读账号模式识别，不代表具备商品创建或图片上传权限；软件不会修改官方店铺经营模式。"}</p>
                   <div className="store-card-actions">
                     {item.status !== "disconnected" &&
                       <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null || item.operations_enabled===false} onClick={() => void check(item)}>检查授权</button>}

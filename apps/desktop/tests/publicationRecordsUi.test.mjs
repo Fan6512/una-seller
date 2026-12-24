@@ -11,29 +11,104 @@ import React from "react";
 import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
 import {ProductPublication} from "/src/OwnProductsPage.tsx";
+import TitleModeSettingsPage from "/src/TitleModeSettingsPage.tsx";
+import {bindTitlePreference,getSiteTitleMode,reloadTitlePreference} from "/src/titleModePreference.ts";
 const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
 const wait=async(check,msg)=>{for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,10))}throw Error(msg)};
 const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
 const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"MLB",logistic_type:"remote",state:"confirmed_not_created",scope_current:true,submitted_at:"2026-11-21T00:00:00Z",platform_http_status:400,platform_error_code:"body.required_fields"}];
-let posts=0,reads=0,pending=false;
+let posts=0,reads=0,pending=false,manualExercise=false;
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
- if(opt.method==="POST"){posts++;const body=JSON.parse(opt.body);assert(body.site_id==="MLM"&&!body.verify,"unexpected create");return Response.json({error:"result unknown"},{status:503})}
+ if(opt.method==="POST"){posts++;const body=JSON.parse(opt.body);assert(body.site_id==="MLM"&&!body.verify,"unexpected create");
+  assert(body.title_mode===(manualExercise?"localized":"platform_auto"),"publication did not use explicit or confirmed mode");
+  return manualExercise?Response.json({error:"fixture validation"},{status:422}):Response.json({error:"result unknown"},{status:503})}
  reads++;
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
  return Response.json({targets:[target],records:pending?[...records,{request_id:"unknown-mx",store_id:"one",store_name:"Shop",site_id:"MLM",logistic_type:"remote",state:"pending_verify",scope_current:true,submitted_at:"2026-11-22T00:00:00Z"}]:records});
 };
 const root=createRoot(document.querySelector("main")),product={id:"p",revision:1,listing_fields:{}};
 (async()=>{
+ // Actual settings component: preserve the locally chosen radio while a
+ // promise is pending, do not publish that draft as confirmed, and fence an old account.
+ let saved={mode:"localized",revision:2};
+ let resolveWrite,rejectWrite;
+ let dispose=bindTitlePreference({read:async()=>saved,write:()=>new Promise((resolve,reject)=>{resolveWrite=resolve;rejectWrite=reject})});
+ flushSync(()=>root.render(React.createElement(TitleModeSettingsPage)));
+ const radio=mode=>document.querySelector('input[name="site-title-mode"][value="'+mode+'"]');
+ const radioClick=mode=>flushSync(()=>radio(mode).click());
+ const clicked=text=>[...document.querySelectorAll("button")].find(b=>b.textContent.trim()===text);
+ await wait(()=>clicked("保存云端设置")&&clicked("保存云端设置").disabled&&radio("localized").checked&&!radio("localized").matches(":disabled"),"settings did not load");
+ radioClick("platform_auto");
+ flushSync(()=>clicked("保存云端设置").click());
+ await wait(()=>!!rejectWrite&&clicked("保存中…")&&radio("platform_auto").checked,"saving radio changed");
+ assert(getSiteTitleMode()==="localized","unconfirmed radio became global default");
+ rejectWrite(Error("lost reply"));
+ await wait(()=>document.body.textContent.includes("保存未确认")&&radio("platform_auto").checked,"unknown write lost draft");
+ assert(clicked("保存云端设置").disabled,"unknown setting allowed repeat write");
+ flushSync(()=>clicked("重新读取").click());
+ await wait(()=>radio("localized").checked&&!radio("localized").matches(":disabled"),"readback did not restore confirmed setting");
+ radioClick("platform_auto");
+ resolveWrite=undefined;
+ flushSync(()=>clicked("保存云端设置").click());
+ await wait(()=>!!resolveWrite&&radio("platform_auto").checked,"second save not dispatched");
+ saved={mode:"platform_auto",revision:3};resolveWrite(saved);
+ await wait(()=>getSiteTitleMode()==="platform_auto"&&!radio("platform_auto").matches(":disabled"),"confirmed setting did not propagate");
+ radioClick("localized");
+ resolveWrite=undefined;
+ flushSync(()=>clicked("保存云端设置").click());
+ await wait(()=>!!resolveWrite&&radio("localized").checked,"third save not pending");
+ const staleWrite=resolveWrite,oldDispose=dispose;
+ dispose=bindTitlePreference({read:async()=>({mode:"platform_auto",revision:1}),write:async()=>{throw Error("unexpected write")}});
+ await wait(()=>radio("platform_auto").checked&&!radio("platform_auto").matches(":disabled"),"account replacement leaked old choice");
+ oldDispose();staleWrite({mode:"localized",revision:4});
+ await new Promise(r=>setTimeout(r,10));
+ assert(radio("platform_auto").checked&&getSiteTitleMode()==="platform_auto","late account receipt overwrote new account");
+ dispose();
+
+ // Actual publication component: no implicit local fallback before the cloud
+ // preference is available. A deliberate per-publication choice is permitted.
+ let failRead;
+ let cloudResolved=false;
+ dispose=bindTitlePreference({read:()=>cloudResolved?Promise.resolve({mode:"platform_auto",revision:1}):new Promise((_,reject)=>{failRead=reject}),write:async()=>{throw Error("unexpected write")}});
+ manualExercise=true;
+ flushSync(()=>root.render(React.createElement(ProductPublication,{key:"manual",product,disabled:false})));
+ flushSync(()=>button("准备刊登").click());
+ const strategy=()=>[...document.querySelectorAll("select")].find(x=>[...x.options].some(y=>y.value==="platform_auto"));
+ await wait(()=>button("确认刊登")?.disabled&&strategy()?.value==="","initial cloud read guessed title policy");
+ assert(posts===0&&document.body.textContent.includes("正在读取云端标题偏好"),"initial loading not explained");
+ failRead(Error("preference unavailable"));
+ await wait(()=>button("重新读取标题偏好")&&button("确认刊登").disabled,"failed read did not remain closed");
+ flushSync(()=>{const el=strategy();Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),"value").set.call(el,"localized");el.dispatchEvent(new Event("change",{bubbles:true}))});
+ await wait(()=>button("确认刊登")&&!button("确认刊登").disabled,"explicit choice did not allow prepare");
+ cloudResolved=true;await reloadTitlePreference();
+ await wait(()=>getSiteTitleMode()==="platform_auto","cloud re-read not observed");
+ await new Promise(r=>setTimeout(r,20));
+ assert(strategy().value==="localized","cloud read overwrote explicit per-target mode");
+ flushSync(()=>button("确认刊登").click());
+ await wait(()=>posts===1&&document.body.textContent.includes("fixture validation"),"explicit manual mode not dispatched once");
+ // Account replacement invalidates the old per-publication manual override.
+ let newAccountRead;
+ const previous=dispose;
+ dispose=bindTitlePreference({read:()=>new Promise(resolve=>{newAccountRead=resolve}),write:async()=>{throw Error("unexpected write")}});
+ previous();
+ await wait(()=>strategy()?.value===""&&button("确认刊登")?.disabled,"manual title strategy crossed account switch");
+ newAccountRead({mode:"platform_auto",revision:8});
+ await wait(()=>strategy()?.value==="platform_auto","new account cloud policy not selected");
+ // A fresh editor inherits the confirmed cloud mode, not the manual override.
+ manualExercise=false;posts=0;reads=0;
  flushSync(()=>root.render(React.createElement(ProductPublication,{key:"first",product,disabled:false})));
  flushSync(()=>button("准备刊登").click());
  await wait(()=>button("确认刊登")&&!button("确认刊登").disabled,"new create target missing");
+ assert(strategy().value==="platform_auto","fresh publication ignored confirmed cloud default");
  assert(document.body.textContent.includes("确认未创建")&&document.body.textContent.includes("MLB"),"older target history not shown");
  flushSync(()=>button("确认刊登").click());
  await wait(()=>reads>=2&&button("确认刊登")?.disabled,"lost outcome not held");
  assert(posts===1&&document.body.textContent.includes("待核实"),"historical rejection unlocked sibling");
  pending=true;
+ dispose();
+ bindTitlePreference({read:()=>new Promise(()=>{}),write:async()=>{throw Error("unexpected write")}});
  flushSync(()=>root.render(React.createElement(ProductPublication,{key:"reload",product,disabled:false})));
  flushSync(()=>button("准备刊登").click());
  await wait(()=>button("读取官方结果")&&!button("读取官方结果").disabled,"reload did not restore unknown readback");
