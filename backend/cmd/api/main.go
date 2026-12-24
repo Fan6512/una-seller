@@ -15,6 +15,7 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/dbdiagnostic"
 	"github.com/Fan6512/una-seller/backend/internal/httpapi"
 	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
@@ -105,7 +106,15 @@ func main() {
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		defer cancel()
-		store, err = collections.Open(ctx, dsn)
+		poolMax := int32(3)
+		if !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
+			var poolErr error
+			poolMax, poolErr = runtimePoolMax(os.Getenv("UNA_SELLER_DB_MAX_CONNS"), formalBatch || batchRequested)
+			if poolErr != nil {
+				log.Fatal(poolErr)
+			}
+		}
+		store, err = collections.OpenWithMaxConns(ctx, dsn, poolMax)
 		if err != nil {
 			log.Fatal(err)
 		}
@@ -170,7 +179,11 @@ func main() {
 		schemaErr := meliService.CheckCopyTaskSchema(check)
 		stopCheck()
 		if schemaErr != nil {
-			log.Printf("product copy disabled: required schema preflight failed: %v", schemaErr)
+			reason := dbdiagnostic.Classify(schemaErr)
+			if errors.Is(schemaErr, meli.ErrCopyTaskSchemaUnavailable) {
+				reason = "schema_contract_missing"
+			}
+			log.Printf("product copy disabled: phase=schema_preflight category=%s", reason)
 		} else {
 			copyTasksSchemaReady = true
 		}
@@ -404,13 +417,19 @@ func main() {
 			log.Fatal("receipt recovery requires database and Mercado Libre OAuth")
 		}
 		checkCtx, checkCancel := context.WithTimeout(workerCtx, 5*time.Second)
+		recoveryPhase := "schema_preflight"
 		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,check_reason,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
 		if err == nil && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
+			recoveryPhase = "coordination_preflight"
 			err = meliService.EnableSharedOrderCoordination(checkCtx)
 		}
 		checkCancel()
 		if err != nil {
-			log.Fatal("receipt recovery schema or coordination unavailable")
+			reason := dbdiagnostic.Classify(err)
+			if errors.Is(err, meli.ErrOrderCoordinationSchemaUnavailable) {
+				reason = "schema_contract_missing"
+			}
+			log.Fatalf("receipt recovery unavailable: phase=%s category=%s", recoveryPhase, reason)
 		}
 		workers = append(workers, func(ctx context.Context) {
 			ticker := time.NewTicker(time.Minute)
@@ -424,7 +443,7 @@ func main() {
 						return
 					}
 					if err := meliService.RecoverReply(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, meli.ErrReplyUnknown) {
-						log.Print("after-sales receipt recovery failed")
+						log.Printf("after-sales receipt recovery failed: phase=recover category=%s", dbdiagnostic.Classify(err))
 					}
 				}
 			}
@@ -459,13 +478,20 @@ func main() {
 			workerErr = candidate.CheckSchema(checkCtx)
 			checkCancel()
 			if workerErr != nil {
-				log.Printf("copy image worker disabled: required image schema unavailable: %v", workerErr)
+				reason := dbdiagnostic.Classify(workerErr)
+				if errors.Is(workerErr, media.ErrCopyImageSchemaUnavailable) {
+					reason = "schema_contract_missing"
+				}
+				log.Printf("copy image worker disabled: phase=schema_preflight category=%s", reason)
 			} else {
 				imageWorker = candidate
 			}
 		}
 	}
-	server := &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 5 * time.Second}
+	if db != nil {
+		workers = append(workers, func(ctx context.Context) { runPoolObservation(ctx, db, log.Default()) })
+	}
+	server := &http.Server{Addr: addr, Handler: httpapi.RecoverHTTP(handler, log.Default()), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 60 * time.Second}
 	// Copy stays opt-in until image processing and product readiness are
 	// delivered. A normal startup never creates a copy task.
 	if !copyTasksEnabled {

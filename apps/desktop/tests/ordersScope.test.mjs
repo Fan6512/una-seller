@@ -28,6 +28,10 @@ import ListingSyncMonitor from "/src/ListingSyncMonitor.tsx";
 import {OperationFeedbackToaster,renderOperationFeedback} from "/src/OperationFeedbackToaster.tsx";
 import { createFeedback } from "/src/operationFeedback.ts";
 import { listStores, updateStoreDisplayName } from "/src/stores.ts";
+import { savePurchase } from "/src/orderPurchases.ts";
+import { saveAccountService, testAccountService, deleteAccountService } from "/src/accountServices.ts";
+import { saveProductPricingSettings } from "/src/productPricing.ts";
+import { syncOrders } from "/src/orders.ts";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { displayOrderStatus, hasProcurement, orderMoney, orderStatusLabel, orderVariationText,
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus, orderBusinessStatus } from "/src/orders.ts";
@@ -344,6 +348,48 @@ const start = async () => {
 let active = 0;
 try {
   if(location.pathname==="/orders-scope-fixture"){
+  // Exercise the actual request entry points: one dispatch per explicit action,
+  // precise UNKNOWN response, no broad status-code reinterpretation.
+  const originalRequest=window.fetch;
+  try {
+    const scope={storeId:"two",site:"MLB",logistic:"remote"};
+    const signal=new AbortController().signal;
+    const config={provider:"fixture",api_key:"fixture"};
+    const actions=[
+      ()=>savePurchase(scope,"102","12345678","1",null,signal),
+      ()=>saveAccountService("ai",config,signal),
+      ()=>testAccountService("ai",signal),
+      ()=>deleteAccountService("ai",signal),
+      ()=>saveProductPricingSettings({},signal),
+      ()=>syncOrders(scope,signal),
+    ];
+    let count=0,status=503;
+    let reply={code:"OPERATION_OUTCOME_UNKNOWN",error:"fixture misleading failure"};
+    window.fetch=async()=>{count++;return Response.json(reply,{status});};
+    for(const action of actions){
+      const before=count;
+      let failure;
+      try {await action();} catch(error){failure=error;}
+      assert(failure && /待核实.*勿重复提交/.test(failure.message),"unknown outcome misclassified");
+      assert(count===before+1,"unknown outcome replayed request");
+    }
+    reply={error:"ordinary unavailable"};
+    let ordinary;
+    try{await testAccountService("ai",signal);}catch(error){ordinary=error;}
+    assert(ordinary?.message==="云端密钥功能尚未启用或暂不可用","ordinary 503 changed");
+    for(const [code,body,pattern] of [
+      [401,{},/登录令牌已更新/],
+      [422,{error:"fixture invalid"},/fixture invalid/],
+      [429,{},/请求过于频繁/],
+    ]){
+      status=code;reply=body;
+      const before=count;
+      let failure;
+      try{await testAccountService("ai",signal);}catch(error){failure=error;}
+      assert(pattern.test(failure?.message),"ordinary service error changed: "+code);
+      assert(count===before+1,"ordinary service write replayed: "+code);
+    }
+  } finally {window.fetch=originalRequest;}
   let feedbackView;
   const feedback = createFeedback(view => { feedbackView = view; });
   const root = createRoot(document.querySelector("main"));
