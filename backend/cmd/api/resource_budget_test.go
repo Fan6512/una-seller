@@ -33,7 +33,7 @@ func TestRuntimePoolBudgetAndObservation(t *testing.T) {
 		t.Fatal("idle metric noise")
 	}
 	observePool(logger, poolObservation{acquired: 3, empty: 1, cancelled: 1, acquireTime: 4 * time.Millisecond, emptyWait: 2 * time.Millisecond}, poolObservation{acquired: 7, empty: 3, cancelled: 2, acquireTime: 21 * time.Millisecond, emptyWait: 11 * time.Millisecond, max: 3, total: 3, active: 2, idle: 1}, 5*time.Minute)
-	for _, s := range []string{"window_ms=300000", "max=3", "active=2", "acquired=4", "empty_acquired=2", "cancelled=1", "acquire_ms=17", "empty_wait_ms=9"} {
+	for _, s := range []string{"window_ms=300000", "max=3", "active=2", "acquired=4", "empty_acquired=2", "cancelled=1", "acquire_total_ms=17", "empty_wait_ms=9"} {
 		if !strings.Contains(b.String(), s) {
 			t.Fatal("incorrect interval counters")
 		}

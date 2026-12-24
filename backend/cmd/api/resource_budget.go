@@ -50,7 +50,7 @@ func observePool(log *log.Logger, before, after poolObservation, window time.Dur
 	if n == 0 && empty == 0 && cancelled == 0 {
 		return
 	}
-	log.Printf("db_pool window_ms=%d max=%d total=%d active=%d idle=%d acquired=%d empty_acquired=%d cancelled=%d acquire_ms=%d empty_wait_ms=%d", window.Milliseconds(), after.max, after.total, after.active, after.idle, n, empty, cancelled, (after.acquireTime - before.acquireTime).Milliseconds(), (after.emptyWait - before.emptyWait).Milliseconds())
+	log.Printf("db_pool window_ms=%d max=%d total=%d active=%d idle=%d acquired=%d empty_acquired=%d cancelled=%d acquire_total_ms=%d empty_wait_ms=%d", window.Milliseconds(), after.max, after.total, after.active, after.idle, n, empty, cancelled, (after.acquireTime - before.acquireTime).Milliseconds(), (after.emptyWait - before.emptyWait).Milliseconds())
 }
 func runPoolObservation(ctx context.Context, pool *pgxpool.Pool, logger *log.Logger) {
 	ticker := time.NewTicker(5 * time.Minute)

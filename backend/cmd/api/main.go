@@ -15,6 +15,7 @@ import (
 
 	"github.com/Fan6512/una-seller/backend/internal/cbtcategory"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/dbdiagnostic"
 	"github.com/Fan6512/una-seller/backend/internal/httpapi"
 	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
@@ -178,7 +179,11 @@ func main() {
 		schemaErr := meliService.CheckCopyTaskSchema(check)
 		stopCheck()
 		if schemaErr != nil {
-			log.Print("product copy disabled: required schema preflight failed")
+			reason := dbdiagnostic.Classify(schemaErr)
+			if errors.Is(schemaErr, meli.ErrCopyTaskSchemaUnavailable) {
+				reason = "schema_contract_missing"
+			}
+			log.Printf("product copy disabled: phase=schema_preflight category=%s", reason)
 		} else {
 			copyTasksSchemaReady = true
 		}
@@ -412,13 +417,19 @@ func main() {
 			log.Fatal("receipt recovery requires database and Mercado Libre OAuth")
 		}
 		checkCtx, checkCancel := context.WithTimeout(workerCtx, 5*time.Second)
+		recoveryPhase := "schema_preflight"
 		_, err := db.Exec(checkCtx, "SELECT state,attempt,checks,source_hash,content_hash,retry_at,check_reason,manual_checks,last_manual_check_at,last_manual_check_state FROM app.after_sales_replies LIMIT 0")
 		if err == nil && os.Getenv("MELI_WEBHOOK_ENABLED") != "1" {
+			recoveryPhase = "coordination_preflight"
 			err = meliService.EnableSharedOrderCoordination(checkCtx)
 		}
 		checkCancel()
 		if err != nil {
-			log.Fatal("receipt recovery schema or coordination unavailable")
+			reason := dbdiagnostic.Classify(err)
+			if errors.Is(err, meli.ErrOrderCoordinationSchemaUnavailable) {
+				reason = "schema_contract_missing"
+			}
+			log.Fatalf("receipt recovery unavailable: phase=%s category=%s", recoveryPhase, reason)
 		}
 		workers = append(workers, func(ctx context.Context) {
 			ticker := time.NewTicker(time.Minute)
@@ -432,7 +443,7 @@ func main() {
 						return
 					}
 					if err := meliService.RecoverReply(ctx); err != nil && ctx.Err() == nil && !errors.Is(err, meli.ErrReplyUnknown) {
-						log.Print("after-sales receipt recovery failed")
+						log.Printf("after-sales receipt recovery failed: phase=recover category=%s", dbdiagnostic.Classify(err))
 					}
 				}
 			}
@@ -467,7 +478,7 @@ func main() {
 			workerErr = candidate.CheckSchema(checkCtx)
 			checkCancel()
 			if workerErr != nil {
-				log.Print("copy image worker disabled: required image schema unavailable")
+				log.Printf("copy image worker disabled: phase=schema_preflight category=%s", dbdiagnostic.Classify(workerErr))
 			} else {
 				imageWorker = candidate
 			}

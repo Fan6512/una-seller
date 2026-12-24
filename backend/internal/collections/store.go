@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/dbdiagnostic"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -464,26 +465,26 @@ func Open(ctx context.Context, dsn string) (*Store, error) { return OpenWithMaxC
 // Maintenance tools and migrations retain the existing three-connection default.
 func OpenWithMaxConns(ctx context.Context, dsn string, maxConns int32) (*Store, error) {
 	if maxConns < 2 || maxConns > 5 {
-		return nil, errors.New("database pool maximum outside 2–5")
+		return nil, errors.New("database pool maximum outside 2–5: phase=config category=pool_bounds")
 	}
 	if strings.TrimSpace(dsn) == "" {
-		return nil, errors.New("DATABASE_URL is empty")
+		return nil, errors.New("DATABASE_URL is empty: phase=config category=missing")
 	}
 	cfg, err := pgxpool.ParseConfig(dsn)
 	if err != nil {
-		return nil, errors.New("database configuration invalid")
+		return nil, fmt.Errorf("database configuration invalid: phase=config category=%s", dbdiagnostic.Classify(err))
 	}
 	if cfg.MinConns > maxConns || cfg.MinIdleConns > maxConns {
-		return nil, errors.New("database minimum exceeds pool maximum")
+		return nil, errors.New("database minimum exceeds pool maximum: phase=config category=pool_bounds")
 	}
 	cfg.MaxConns = maxConns
 	pool, err := pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
-		return nil, errors.New("database pool initialization failed")
+		return nil, fmt.Errorf("database pool initialization failed: phase=pool_init category=%s", dbdiagnostic.Classify(err))
 	}
 	if err = pool.Ping(ctx); err != nil {
 		pool.Close()
-		return nil, errors.New("connect database failed")
+		return nil, fmt.Errorf("connect database failed: phase=connect category=%s", dbdiagnostic.Classify(err))
 	}
 	return &Store{DB: pool}, nil
 }
