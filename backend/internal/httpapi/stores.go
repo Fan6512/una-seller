@@ -181,8 +181,9 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
 		var input struct {
 			meli.AfterSalesTarget
-			Kind string `json:"kind"`
-			Pack string `json:"pack_id"`
+			Kind  string                   `json:"kind"`
+			Pack  string                   `json:"pack_id"`
+			Draft *meli.ReplyDraftEvidence `json:"draft,omitempty"`
 		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		decoder.DisallowUnknownFields()
@@ -200,7 +201,11 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusBadRequest, "after_sales_invalid")
 			return
 		}
-		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget)
+		var expected []meli.ReplyDraftEvidence
+		if input.Draft != nil {
+			expected = append(expected, *input.Draft)
+		}
+		err := a.service.RecheckAfterSalesReply(r.Context(), owner, input.Kind, input.AfterSalesTarget, expected...)
 		writeAfterSalesResult(w, map[string]string{"status": "accepted"}, err)
 		return
 	}
@@ -217,14 +222,21 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/api/v1/stores/after-sales/claim-messages" {
-		var target meli.AfterSalesTarget
+		var target struct {
+			meli.AfterSalesTarget
+			Draft *meli.ReplyDraftEvidence `json:"draft,omitempty"`
+		}
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
 			writeError(w, 400, "after_sales_invalid")
 			return
 		}
-		result, err := a.service.ClaimMessages(r.Context(), owner, target)
+		var expected []meli.ReplyDraftEvidence
+		if target.Draft != nil {
+			expected = append(expected, *target.Draft)
+		}
+		result, err := a.service.ClaimMessages(r.Context(), owner, target.AfterSalesTarget, expected...)
 		writeAfterSalesResult(w, result, err)
 		return
 	}

@@ -28,6 +28,8 @@ const calls = [];
 const unexpected = [];
 const refresh = Promise.withResolvers();
 const sendReply = Promise.withResolvers();
+let proofReads = 0;
+let claim902Sends = 0;
 const claimItem = id => ({...scope, kind:"claim", resource_id:id, status:"opened", stage:"claim", claim_type:"mediations", reason_code:"PNR9502", checked_at:"2026-12-24T00:00:00Z", claim_evidence:"verified", can_read_claim:id!=="903", can_claim_actions:id!=="903"});
 const api = "/api/v1/stores";
 const sales = api + "/after-sales";
@@ -64,12 +66,22 @@ window.fetch = async (input, init) => {
     const target = JSON.parse(init.body);
     if (!["901","902"].includes(target.resource_id) || target.store_id !== scope.store_id || target.seller_id !== scope.seller_id || target.site_id !== scope.site_id) throw Error("claim scope changed");
     calls.push("claim:" + target.resource_id);
-    return Response.json({revision:"revision:" + target.resource_id, seller_role:"respondent", receiver_role:"complainant", can_reply:true, messages:[{sender_role:"complainant",receiver_role:"respondent",date_created:"2026-12-24T00:00:00Z",message:"模拟索赔消息",translated_message:""}]});
+    let revision = target.resource_id === "901" ? "1".repeat(64) : "2".repeat(64);
+    let receipt = {};
+    if (target.draft) {
+      const digest = Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("草稿乙"))), b=>b.toString(16).padStart(2,"0")).join("");
+      if (target.resource_id !== "902" || target.draft.content_hash !== digest || target.draft.revision !== (claim902Sends === 1 ? "2".repeat(64) : "3".repeat(64))) throw Error("wrong receipt evidence");
+      proofReads++;
+      revision = "3".repeat(64);
+      receipt = proofReads === 1 ? {reply_state:"rejected"} : proofReads === 2 ? {reply_state:"rejected",draft_receipt_state:"rejected"} : {reply_state:"accepted",draft_receipt_state:"accepted",can_reply:false};
+    }
+    return Response.json({revision,seller_role:"respondent", receiver_role:"complainant", can_reply:true, messages:[{sender_role:"complainant",receiver_role:"respondent",date_created:"2026-12-24T00:00:00Z",message:"模拟索赔消息",translated_message:""}],...receipt});
   }
   if (scenario === "claim-dialog" && method === "POST" && pathname === sales + "/reply") {
     const target = JSON.parse(init.body);
     if (target.receiver_role !== "complainant" || target.confirmed !== true) throw Error("wrong claim reply");
     if (target.resource_id === "902" && target.text === "草稿乙") {
+      claim902Sends++;
       calls.push("unknown-send");
       return Response.json({error:"after_sales_unknown"},{status:503});
     }
@@ -177,13 +189,22 @@ async function run() {
     await expectState(() => button("关闭详情") && dialog().innerText.includes("草稿乙") && dialog().innerText.includes("勿重复发送"), "claim:901,claim:902,send,unknown-send", "unknown preserves and blocks");
     button("关闭详情").click(); await expectState(() => !dialog(), "claim:901,claim:902,send,unknown-send", "close unknown second");
     details()[1].click(); await expectState(() => dialog() && dialog().innerText.includes("草稿乙") && !button("回复") && !button("继续编辑回复"), "claim:901,claim:902,send,unknown-send", "reopen cannot resend unknown");
-    button("关闭详情").click(); await expectState(() => !dialog(), "claim:901,claim:902,send,unknown-send", "close pending");
+    button("更新平台对话（可能标为已读）").click();
+    await expectState(() => button("更新平台对话（可能标为已读）") && dialog().innerText.includes("草稿乙") && !button("继续编辑回复"), "claim:901,claim:902,send,unknown-send,claim:902", "different rejected receipt cannot rearm draft");
+    button("更新平台对话（可能标为已读）").click();
+    await expectState(() => button("继续编辑回复"), "claim:901,claim:902,send,unknown-send,claim:902,claim:902", "matching rejected receipt permits manual edit");
+    button("继续编辑回复").click(); await expectState(() => field()?.value==="草稿乙", "claim:901,claim:902,send,unknown-send,claim:902,claim:902", "matching rejection preserves draft");
+    button("核对回复").click(); await expectState(() => button("确认发送至美客多"), "claim:901,claim:902,send,unknown-send,claim:902,claim:902", "retry requires manual confirmation");
+    button("确认发送至美客多").click(); await expectState(() => button("关闭详情") && dialog().innerText.includes("草稿乙"), "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send", "second unknown");
+    button("更新平台对话（可能标为已读）").click();
+    await expectState(() => button("更新平台对话（可能标为已读）") && !dialog().innerText.includes("草稿乙") && !button("继续编辑回复"), "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902", "matching accepted receipt clears draft");
+    button("关闭详情").click(); await expectState(() => !dialog(), "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902", "close confirmed");
     root.unmount(); rotateFixtureSession();
     root=createRoot(document.querySelector("main")); root.render(React.createElement(AfterSalesPage));
-    await expectState(() => details().length===3, "claim:901,claim:902,send,unknown-send", "new login");
-    details()[1].click(); await expectState(() => button("读取平台对话（可能标为已读）"), "claim:901,claim:902,send,unknown-send", "new login clears cached conversation");
-    button("读取平台对话（可能标为已读）").click(); await expectState(() => button("回复"), "claim:901,claim:902,send,unknown-send,claim:902", "new login no old draft");
-    button("回复").click(); await expectState(() => field()?.value==="", "claim:901,claim:902,send,claim:902", "no cross-login draft");
+    await expectState(() => details().length===3, "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902", "new login");
+    details()[1].click(); await expectState(() => button("读取平台对话（可能标为已读）"), "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902", "new login clears cached conversation");
+    button("读取平台对话（可能标为已读）").click(); await expectState(() => button("回复"), "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902,claim:902", "new login no old draft");
+    button("回复").click(); await expectState(() => field()?.value==="", "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902,claim:902", "no cross-login draft");
     return;
   }
   if (scenario === "claim-labels") {

@@ -10,7 +10,7 @@ import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSiteP
 import { storeDisplayName } from "./storeDisplayName";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList,
+  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, type ReplyDraftEvidence, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList,
   type AfterSalesConversation, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type AfterSalesUnreadHint, type StoreConnection,
 } from "./stores";
 
@@ -113,11 +113,19 @@ function ReplyReceiptCheck({ item, onAccepted }: { item: AfterSalesItem; onAccep
     busyRef.current = true;
     setBusy(true);
     try {
-      const result = await recheckAfterSalesReply(item);
-      if (result.status === "accepted") {
+      const lifetime = authLifetime();
+      const pending = pendingReplyDraft(item, lifetime);
+      const evidence = pending ? await replyDraftEvidence(pending.draft).catch(() => undefined) : undefined;
+      if (lifetime.aborted) return;
+      const result = await recheckAfterSalesReply(item, evidence);
+      if (result.status === "accepted" && !lifetime.aborted) {
         setAccepted(true);
         setMessage(verifiedQuestionReply);
-        onAccepted?.();
+        // Only a match-fenced check can clear a locally retained attempt.
+        if (pending && evidence && pending.drafts.get(pending.key) === pending.draft) {
+          pending.drafts.set(pending.key, { text: "", blocked: true, result: verifiedQuestionReply, revision: pending.draft.revision });
+          onAccepted?.();
+        }
       }
     } catch {
       setMessage("尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
@@ -145,6 +153,20 @@ function replyDraftSession(lifetime: AbortSignal) {
   return drafts;
 }
 
+function pendingReplyDraft(item: AfterSalesItem, lifetime: AbortSignal) {
+  const drafts = replyDraftSession(lifetime);
+  const prefix = [item.kind, item.store_id, item.site_id, item.seller_id, item.related_id, item.resource_id];
+  const matches = [...drafts].filter(([key, draft]) => draft.blocked && draft.text && draft.revision &&
+    prefix.every((value, index) => JSON.parse(key)[index] === (value ?? null)));
+  return matches.length === 1 ? { key: matches[0][0], draft: matches[0][1], drafts } : undefined;
+}
+async function replyDraftEvidence(draft: ReplyDraft): Promise<ReplyDraftEvidence> {
+  // Match the Go receipt's CRLF and Unicode TrimSpace normalization.
+  const normalized = draft.text.replace(/\r\n/g, "\n").replace(/^[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+|[\u0009-\u000d\u0020\u0085\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000]+$/gu, "");
+  const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(normalized));
+  return { revision: draft.revision!, content_hash: Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("") };
+}
+
 function ReplyEditor({ item, recipient, thread, onBusyChange }: {
   item: AfterSalesItem; recipient: string; thread?: ClaimThread; onBusyChange?: (busy: boolean) => void;
 }) {
@@ -152,7 +174,7 @@ function ReplyEditor({ item, recipient, thread, onBusyChange }: {
   const draftKey = JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id,
     item.related_id, item.resource_id, recipient, thread?.seller_role, thread?.receiver_role]);
   const drafts = replyDraftSession(lifetime);
-  const revision = thread?.revision ?? item.checked_at;
+  const revision = thread?.revision ?? item.resource_id;
   const initial = drafts.get(draftKey);
   const acceptedBefore = initial?.result === verifiedClaimReply || initial?.result === verifiedQuestionReply;
   const [step, setStep] = useState<"closed" | "edit" | "review" | "sending" | "done">(initial?.blocked && (!acceptedBefore || initial.revision === revision) ? "done" : "closed");
@@ -195,7 +217,7 @@ function ReplyEditor({ item, recipient, thread, onBusyChange }: {
       const refused = e instanceof StoreRequestError && ["store_read_only","store_operations_paused","store_messages_paused",
         "after_sales_disabled","after_sales_invalid","after_sales_scope","after_sales_history_changed",
         "after_sales_conversation_blocked","after_sales_conversation_unverified","after_sales_reply_history_too_long",
-        "after_sales_translation_pending","after_sales_claim_rejected"].includes(e.code);
+        "after_sales_translation_pending"].includes(e.code);
       keepDraft(text, message, !refused);
     }
     setStep("done");
@@ -264,8 +286,18 @@ function ClaimMessages({ item, onReadBusy, onReplyBusy }: { item: AfterSalesItem
     threads.delete(key);
     setError("");
     try {
-      const result = await readClaimThread(item, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]));
+      const pending = pendingReplyDraft(item, lifetime);
+      const evidence = pending ? await replyDraftEvidence(pending.draft).catch(() => undefined) : undefined;
+      if (controller.signal.aborted || lifetime.aborted) return;
+      const result = await readClaimThread(item, AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]), evidence);
       if (!controller.signal.aborted && !lifetime.aborted) {
+        if (pending && evidence && pending.drafts.get(pending.key) === pending.draft) {
+          if (result.draft_receipt_state === "accepted") {
+            pending.drafts.set(pending.key, { text: "", blocked: true, result: verifiedClaimReply, revision: pending.draft.revision });
+          } else if (result.draft_receipt_state === "rejected" && result.reply_state === "rejected" && result.can_reply) {
+            pending.drafts.set(pending.key, { ...pending.draft, blocked: false, result: "平台确认原回复未被接受。草稿保留，需重新核对并手动确认。" });
+          }
+        }
         threads.set(key, result);
         if (threads.size > 30) threads.delete(threads.keys().next().value!);
         setThread(result);
@@ -295,7 +327,7 @@ function ClaimMessages({ item, onReadBusy, onReplyBusy }: { item: AfterSalesItem
     {thread?.reply_state && !item.reply_state && <p role="status">{thread.reply_state === "accepted" ? verifiedClaimReply :
       thread.reply_state === "rejected" ? (thread.can_reply ? "美客多明确拒绝了上次发送。处理授权后，可再手动确认一次。" : "美客多明确拒绝了发送，工作台不再重试。") : claimReplyLocked}</p>}
     {thread?.can_reply && thread.receiver_role &&
-      <ReplyEditor key={thread.revision} item={item} thread={thread}
+      <ReplyEditor key={thread.revision + ":" + (thread.draft_receipt_state ?? "")} item={item} thread={thread}
         recipient={"索赔回复给" + claimRole(thread.receiver_role, thread.seller_role)} onBusyChange={onReplyBusy} />}
   </section>;
 }

@@ -296,6 +296,8 @@ func TestClaimMessagesPostgres(t *testing.T) {
 				messageMode.Store(0)
 			}
 			err = send()
+			proof := ReplyDraftEvidence{Revision: reply.Revision, ContentHash: fmt.Sprintf("%x", replyHash(reply.Text))}
+			wrong := ReplyDraftEvidence{Revision: reply.Revision, ContentHash: fmt.Sprintf("%x", replyHash("different claim reply"))}
 			if receipt.want == "rejected" {
 				if !errors.Is(err, ErrClaimReplyRejected) || posts.Load() != 1 || readsAfterPost.Load() != 0 {
 					t.Fatal("explicit rejection", err, posts.Load(), readsAfterPost.Load())
@@ -303,9 +305,13 @@ func TestClaimMessagesPostgres(t *testing.T) {
 				if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {
 					t.Fatal("stale retry was not stopped", err, posts.Load())
 				}
-				fresh, err := c.service.ClaimMessages(ctx, c.owner, target)
-				if err != nil || !fresh.CanReply || fresh.ReplyState != "rejected" || fresh.Revision == reply.Revision {
+				fresh, err := c.service.ClaimMessages(ctx, c.owner, target, proof)
+				if err != nil || !fresh.CanReply || fresh.ReplyState != "rejected" || fresh.DraftReceiptState != "rejected" || fresh.Revision == reply.Revision {
 					t.Fatal("fresh confirmation was not offered", err, fresh)
+				}
+				mismatch, err := c.service.ClaimMessages(ctx, c.owner, target, wrong)
+				if err != nil || !mismatch.CanReply || mismatch.DraftReceiptState != "" {
+					t.Fatal("different draft incorrectly linked to rejected receipt", err, mismatch)
 				}
 				reply.Revision = fresh.Revision
 				if err := send(); !errors.Is(err, ErrClaimReplyRejected) || posts.Load() != 2 {
@@ -346,9 +352,13 @@ func TestClaimMessagesPostgres(t *testing.T) {
 				if _, err := c.db.Exec(ctx, "UPDATE app.meli_claim_notifications SET checked_at=checked_at+interval '1 second' WHERE store_id=$1 AND claim_id='123'", c.store); err != nil {
 					t.Fatal(err)
 				}
-				refreshed, err := c.service.ClaimMessages(ctx, c.owner, target)
-				if err != nil || refreshed.Revision == reply.Revision || refreshed.ReplyState != "accepted" || refreshed.CanReply {
+				refreshed, err := c.service.ClaimMessages(ctx, c.owner, target, proof)
+				if err != nil || refreshed.Revision == reply.Revision || refreshed.ReplyState != "accepted" || refreshed.DraftReceiptState != "accepted" || refreshed.CanReply {
 					t.Fatal("projection refresh unlocked an accepted turn", err, refreshed)
+				}
+				mismatch, err := c.service.ClaimMessages(ctx, c.owner, target, wrong)
+				if err != nil || mismatch.DraftReceiptState != "" {
+					t.Fatal("accepted receipt must not clear an unrelated draft", err, mismatch)
 				}
 				reply.Revision = refreshed.Revision
 				if err := send(); !errors.Is(err, ErrAfterSalesHistoryChanged) || posts.Load() != 1 {

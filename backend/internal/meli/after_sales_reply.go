@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
@@ -26,6 +27,28 @@ var (
 func replyHash(text string) []byte {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))))
 	return sum[:]
+}
+
+// ReplyDraftEvidence matches a locally retained attempted draft to its exact
+// persisted receipt. It is optional on explicit reads; never a send permission.
+type ReplyDraftEvidence struct {
+	Revision    string `json:"revision"`
+	ContentHash string `json:"content_hash"`
+}
+
+func (e ReplyDraftEvidence) decoded(kind string) ([]byte, bool) {
+	if len(e.ContentHash) != 64 || (kind == "claim" && len(e.Revision) != 64) {
+		return nil, false
+	}
+	if kind == "claim" {
+		if _, err := hex.DecodeString(e.Revision); err != nil {
+			return nil, false
+		}
+	} else if (kind != "question" && kind != "message") || !notifications.ValidResourceID(map[string]string{"question": "marketplace_questions", "message": messageTopic}[kind], e.Revision) {
+		return nil, false
+	}
+	b, err := hex.DecodeString(e.ContentHash)
+	return b, err == nil
 }
 
 type AfterSalesReply struct {
@@ -327,7 +350,15 @@ func (s *Service) RecoverReply(ctx context.Context) error {
 }
 
 // RecheckAfterSalesReply reads the platform using current credentials only.
-func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string, target AfterSalesTarget) error {
+func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string, target AfterSalesTarget, expected ...ReplyDraftEvidence) error {
+	if len(expected) > 1 {
+		return ErrInvalidAfterSalesFilter
+	}
+	if len(expected) == 1 {
+		if _, ok := expected[0].decoded(kind); !ok || (kind == "question" && expected[0].Revision != target.Resource) {
+			return ErrInvalidAfterSalesFilter
+		}
+	}
 	switch kind {
 	case "question":
 		if !target.valid(owner, "marketplace_questions") {
@@ -347,7 +378,22 @@ func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string
 	if s.db == nil {
 		return ErrAfterSalesSyncDisabled
 	}
-	return s.recoverReply(ctx, owner, kind, target)
+	if len(expected) == 1 {
+		bounded, cancel := context.WithTimeout(ctx, 14*time.Second)
+		defer cancel()
+		ctx = bounded
+		content, _ := expected[0].decoded(kind)
+		var accepted bool
+		if err := s.db.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.after_sales_replies
+ WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4 AND kind=$5
+ AND conversation_id=$6 AND revision=$7 AND content_hash=$8 AND state='accepted')`, owner, target.Store, target.Site, target.Seller, kind, target.Resource, expected[0].Revision, content).Scan(&accepted); err != nil {
+			return err
+		}
+		if accepted {
+			return nil
+		}
+	}
+	return s.recoverReply(ctx, owner, kind, target, expected...)
 }
 
 // Only claimed receipt recovery opts into a distinct, proven predispatch error.
@@ -357,7 +403,7 @@ var errReplyRecoveryReadNotDispatched = errors.New("reply recovery local permit 
 
 const replyRecoveryReadNotDispatchedReason = "local_permit_not_dispatched"
 
-func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind string, target AfterSalesTarget) error {
+func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind string, target AfterSalesTarget, expected ...ReplyDraftEvidence) error {
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
 	var r AfterSalesReply
@@ -366,6 +412,12 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 	var checks int
 	var content []byte
 	manual := manualOwner != ""
+	var expectedRevision string
+	var expectedContent []byte
+	if manual && len(expected) == 1 {
+		expectedRevision = expected[0].Revision
+		expectedContent, _ = expected[0].decoded(manualKind)
+	}
 	r.manualCheck = manual
 	query := "UPDATE app.after_sales_replies SET state='verifying',checks=checks+1,retry_at=now()+interval '1 minute'," +
 		"last_manual_check_at=CASE WHEN $1 THEN now() ELSE last_manual_check_at END," +
@@ -375,11 +427,12 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 		" AND (NOT $8 OR kind<>'message')" +
 		" AND NOT EXISTS(SELECT 1 FROM app.meli_store_connections c WHERE c.id=after_sales_replies.store_id AND c.owner_user_id=after_sales_replies.owner_user_id AND (NOT c.operations_enabled OR (after_sales_replies.kind='message' AND NOT c.messages_enabled)))" +
 		" AND state IN ('reserved','unknown','verifying') AND content_hash IS NOT NULL AND source_hash IS NOT NULL" +
+		" AND (NOT $1 OR $9::text='' OR (revision=$9 AND content_hash=$10::bytea))" +
 		" AND (NOT $1 AND retry_at<=now() OR $1 AND owner_user_id::text=$2 AND kind=$3 AND store_id::text=$4 AND site_id=$5 AND seller_id=$6 AND conversation_id=$7" +
 		" AND state='unknown' AND (last_manual_check_at IS NULL OR last_manual_check_at<=now()-interval '1 minute'))" +
 		" ORDER BY retry_at NULLS LAST LIMIT 1 FOR UPDATE SKIP LOCKED)" +
 		" RETURNING owner_user_id::text,store_id::text,site_id,seller_id,kind,conversation_id,revision,attempt,checks,source_hash,content_hash,retry_at"
-	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource, s.cfg.AfterSalesExplicitOpenEnabled).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content, &r.checkLeaseUntil)
+	err := s.db.QueryRow(ctx, query, manual, manualOwner, manualKind, target.Store, target.Site, target.Seller, target.Resource, s.cfg.AfterSalesExplicitOpenEnabled, expectedRevision, expectedContent).Scan(&owner, &r.Store, &r.Site, &r.Seller, &r.Kind, &conversation, &r.Resource, &attempt, &checks, &r.sourceHash, &content, &r.checkLeaseUntil)
 	if errors.Is(err, pgx.ErrNoRows) {
 		if manual {
 			return ErrReplyUnknown
