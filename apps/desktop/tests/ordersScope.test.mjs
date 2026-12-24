@@ -64,6 +64,7 @@ let catalogParentState="completed";
 let catalogCountFailure=false;
 let catalogOverrideTotal=null;
 let catalogFallbackFailure=false;
+const listingSearchRequests=[];
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
@@ -184,6 +185,12 @@ window.fetch = (path, options) => {
   }
   if (pathname.endsWith("/published-listings")) {
     const offset=Number(searchParams.get("offset")??0);
+    const q=searchParams.get("q");
+    if(q){
+      listingSearchRequests.push({q,offset,site:searchParams.get("site"),logistic:searchParams.get("logistic_type"),count:searchParams.get("include_total")==="1"});
+      const results=q==="no-match"?[]:q==="MLB999"?[{id:"MLB999",title:"Cached remote item",status:"active"}]:q==="sku:MLB999"?[{id:"MLB998",title:"Same code SKU",status:"active"}]:Array.from({length:21},(_,i)=>({id:"MLB"+(1000+i),title:"Fixture SKU "+i,status:"active"}));
+      return Promise.resolve(Response.json({items:results.slice(offset,offset+20),search_query:q,search_kind:q==="MLB999"?"id":q.startsWith("sku:")?"sku":"all",has_more:offset+20<results.length,synced_at:null,...(searchParams.get("include_total")==="1"?{total:results.length}:{})}));
+    }
     if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1",state:catalogChildState,scope:searchParams.get("logistic_type")});
     if(catalogPaginationFixture&&((catalogCountFailure&&searchParams.get("include_total")==="1")||(catalogFallbackFailure&&offset===0&&searchParams.get("include_total")!=="1")))
       return Promise.resolve(Response.json({error:"fixture count unavailable"},{status:503}));
@@ -1331,6 +1338,28 @@ try {
   catalogPaginationFixture=false;
   flushSync(()=>catalogButton("首页").click());
   await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("总页数待核实"),"omitted old API total fabricated");
+  // Search submits to the selected server scope, not just the loaded gallery.
+  const listingSearchInput=()=>document.querySelector('input[aria-label="搜索本站点全部商品"]');
+  const searchFor=async q=>{
+    const field=listingSearchInput();
+    flushSync(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,q);field.dispatchEvent(new Event("input",{bubbles:true}));});
+    flushSync(()=>catalogButton("搜索").click());
+    await waitFor(()=>listingSearchRequests.at(-1)?.q===q&&!catalogButton("搜索").disabled,"search did not dispatch");
+  };
+  await searchFor("MLB999");
+  await waitFor(()=>document.querySelector(".published-gallery-card")?.textContent.includes("Cached remote item")&&document.querySelector(".product-pagination")?.textContent.includes("1 项"),"cached ID beyond original page not found");
+  flushSync(()=>catalogButton("按 SKU 查找同名编码").click());
+  await waitFor(()=>listingSearchRequests.at(-1)?.q==="sku:MLB999"&&document.querySelector(".published-gallery-card")?.textContent.includes("Same code SKU"),"ID-shaped SKU search lost");
+  await searchFor("SKU");
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("21 项")&&!catalogButton("下一页").disabled,"search matching page count");
+  flushSync(()=>catalogButton("下一页").click());
+  await waitFor(()=>listingSearchRequests.at(-1)?.q==="SKU"&&listingSearchRequests.at(-1)?.offset===20&&document.querySelector(".published-gallery-card")?.textContent.includes("Fixture SKU 20"),"search pagination lost query");
+  await searchFor("no-match");
+  await waitFor(()=>document.body.textContent.includes("本站点已保存商品中没有匹配项"),"empty search result not displayed");
+  assert(listingSearchInput()&&listingSearchRequests.at(-1)?.offset===0,"new search did not reset page");
+  flushSync(()=>catalogButton("清空搜索").click());
+  await waitFor(()=>document.querySelector(".published-gallery-card")?.textContent.includes("Fixture listing")&&!listingSearchInput().value&&!document.querySelector(".published-cover-button")?.disabled,"clear did not restore scope page");
+  assert(catalogInitPosts===0,"search dispatched unexpected sync");
   // Resume regular legacy fixture for the remaining interaction regressions.
 
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
@@ -1693,7 +1722,7 @@ try {
   }
   document.body.dataset.result = "pass";
 } catch (error) {
-  document.body.dataset.result = "fail";
+  document.body.dataset.result = "fail"; document.body.dataset.error = error.message;
   document.body.append(error.message);
 }
 `;
@@ -1741,7 +1770,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
     try{
       const {stdout,stderr}=await promisify(execFile)(chrome,[
         "--headless","--no-sandbox","--disable-background-networking",`--user-data-dir=${orderProfile}`,
-        "--enable-logging=stderr","--dump-dom","--virtual-time-budget=10000",`http://127.0.0.1:${port}/orders-scope-fixture`,
+        "--enable-logging=stderr","--dump-dom","--virtual-time-budget=15000",`http://127.0.0.1:${port}/orders-scope-fixture`,
       ],{timeout:30_000});
       assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-1600)+"\nChrome diagnostics:\n"+stderr.slice(-3000));
     }finally{await rm(orderProfile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}

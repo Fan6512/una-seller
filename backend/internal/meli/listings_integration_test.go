@@ -44,6 +44,78 @@ func TestPublishedListingsReadPagination(t *testing.T) {
 	}
 }
 
+func TestPublishedSearchScopeAndLiteralPaginationPostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx := t.Context()
+	// A forbidden transport makes any unexpected platform request fail the test.
+	var calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
+	defer server.Close()
+	s.apiURL = server.URL
+	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987655,"site_id":"MLB","logistic_type":"fulfillment"},{"user_id":987656,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1::uuid`, store); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+	SELECT $1::uuid,'MLB','remote','MLB'||n,jsonb_build_object('id','MLB'||n,'seller_id','987654','title','Searchable Mug','seller_custom_field','Batch_'||n)
+	FROM generate_series(100,120)n
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB121','{"id":"MLB121","seller_id":"987654","title":"Literal %_ title","attributes":[{"id":"SELLER_SKU","value_name":"UniqueSku"}],"variations":[{"seller_custom_field":"VariationOnly"},{"seller_custom_field":"MLB120"},{"seller_custom_field":"MLB888"},{"seller_custom_field":"ABC123"},{"attributes":[{"id":"SELLER_SKU","value_name":"NestedSku"}]}]}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB122','{"id":"MLB122","seller_id":"987654","title":null,"attributes":{},"variations":[null,{"attributes":null}]}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB123','{"id":"MLB123","seller_id":"WRONG","title":"Searchable Mug"}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','fulfillment','MLB100','{"id":"MLB100","seller_id":"987655","title":"Searchable Mug"}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLM','remote','MLM100','{"id":"MLM100","seller_id":"987656","title":"Searchable Mug"}'::jsonb`, store); err != nil {
+		t.Fatal(err)
+	}
+	var otherStore string
+	if err := db.QueryRow(ctx, `INSERT INTO app.meli_store_connections(owner_user_id,seller_id,access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status)
+	SELECT owner_user_id,seller_id||'1',access_token_ciphertext,refresh_token_ciphertext,access_token_expires_at,marketplaces,marketplaces_status FROM app.meli_store_connections WHERE id=$1::uuid RETURNING id::text`, store).Scan(&otherStore); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+	VALUES($1::uuid,'MLB','remote','MLB200','{"id":"MLB200","seller_id":"987654","title":"Searchable Mug"}')`, otherStore); err != nil {
+		t.Fatal(err)
+	}
+	scope := ListingScope{Site: "MLB", Logistic: "remote"}
+	for _, tc := range []struct {
+		query            string
+		offset, n, total int
+		more             bool
+	}{
+		{"searchable mug", 0, 20, 21, true}, {"SEARCHABLE MUG", 20, 1, 21, false},
+		{"mlb120", 0, 1, 1, false}, {"uniqueSKU", 0, 1, 1, false}, {"variationonly", 0, 1, 1, false},
+		{"nestedsku", 0, 1, 1, false}, {"MLB888", 0, 1, 1, false}, {"ABC123", 0, 1, 1, false}, {"sku:MLB120", 0, 1, 1, false}, {"%_", 0, 1, 1, false}, {"Batch_", 20, 1, 21, false},
+		{"no such item", 0, 0, 0, false}, {"", 0, 20, 23, true}, {"SEARCHABLE MUG", 40, 0, 21, false},
+	} {
+		page, err := s.SearchPublished(ctx, owner, store, scope, tc.offset, tc.query, true)
+		if err != nil || page.Total == nil || *page.Total != int64(tc.total) || len(page.Items) != tc.n || page.HasMore != tc.more || page.SearchQuery != tc.query {
+			t.Fatalf("search %q offset%d: %+v err=%v", tc.query, tc.offset, page, err)
+		}
+	}
+	for _, tc := range []struct{ query, id, kind string }{{"MLB120", "MLB120", "id"}, {"sku:MLB120", "MLB121", "sku"}, {"MLB888", "MLB121", "all"}} {
+		page, err := s.SearchPublished(ctx, owner, store, scope, 0, tc.query, true)
+		if err != nil || len(page.Items) != 1 || page.SearchKind != tc.kind || !strings.Contains(string(page.Items[0]), `"id":"`+tc.id+`"`) {
+			// JSON spacing can vary; decode the actual ID rather than requiring compact JSON.
+			if err != nil || len(page.Items) != 1 || page.SearchKind != tc.kind {
+				t.Fatalf("kind %q: %+v %v", tc.query, page, err)
+			}
+			var item struct {
+				ID string `json:"id"`
+			}
+			if json.Unmarshal(page.Items[0], &item) != nil || item.ID != tc.id {
+				t.Fatalf("wrong item %q: %s", tc.query, page.Items[0])
+			}
+		}
+	}
+	if _, err := s.SearchPublished(ctx, store, store, scope, 0, "mug", true); err == nil {
+		t.Fatal("foreign owner read")
+	}
+	if _, err := s.SearchPublished(ctx, owner, store, scope, 0, strings.Repeat("x", 121), true); !errors.Is(err, ErrListingSearchInvalid) {
+		t.Fatal("unbounded query accepted")
+	}
+	if calls.Load() != 0 {
+		t.Fatalf("search accessed platform %d times", calls.Load())
+	}
+}
+
 func TestPublishedListingGETPlatformErrors(t *testing.T) {
 	for _, code := range []int{401, 403, 429, 500} {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {

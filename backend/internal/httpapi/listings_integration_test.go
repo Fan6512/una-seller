@@ -193,6 +193,14 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if status != http.StatusOK || countedPage["total"] != float64(2) || len(countedPage["items"].([]any)) != 0 {
 		t.Fatalf("counted out-of-range cache page: HTTP %d body=%v", status, countedPage)
 	}
+	status, _, searchPage := call(http.MethodGet, listingPath+"?site=CBT&q=cbt2&include_total=1")
+	if status != http.StatusOK || searchPage["search_query"] != "cbt2" || searchPage["total"] != float64(1) || len(searchPage["items"].([]any)) != 1 || searchPage["items"].([]any)[0].(map[string]any)["id"] != "CBT2" {
+		t.Fatalf("search route did not return matching cached ID: HTTP %d body=%v", status, searchPage)
+	}
+	status, _, invalidSearch := call(http.MethodGet, listingPath+"?site=CBT&q="+strings.Repeat("x", 121))
+	if status != http.StatusBadRequest || invalidSearch["code"] != "listing_search_invalid" {
+		t.Fatalf("invalid search accepted: HTTP %d body=%v", status, invalidSearch)
+	}
 	status, _, secondPage := call(http.MethodGet, listingPath+"?site=CBT&offset=1")
 	if status != http.StatusOK || len(secondPage["items"].([]any)) != 1 {
 		t.Fatalf("listing page offset was not preserved: HTTP %d body=%v", status, secondPage)
