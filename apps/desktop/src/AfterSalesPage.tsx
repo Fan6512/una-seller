@@ -58,7 +58,13 @@ function claimReasonLabel(code?: string) {
 }
 
 function RecordIdentifier({ item, prefix }: { item: AfterSalesItem; prefix: string }) {
-  return <Tooltip<HTMLSpanElement> text={"子账号：" + (item.seller_id || "待核实")}>{binding =>
+  const details = ["子账号：" + (item.seller_id || "待核实")];
+  if (item.kind === "claim") details.push(
+    "阶段原码：" + (item.stage || "未返回"),
+    "类型原码：" + (item.claim_type || "未返回"),
+    "原因原码：" + (item.reason_code || "未返回"),
+  );
+  return <Tooltip<HTMLSpanElement> text={details.join(" · ")}>{binding =>
     <span {...binding} tabIndex={0}>{prefix}{item.resource_id}</span>
   }</Tooltip>;
 }
@@ -66,7 +72,7 @@ function RecordIdentifier({ item, prefix }: { item: AfterSalesItem; prefix: stri
 function ClaimMetadataLabel({ field, code, label }: { field: string; code?: string; label: string }) {
   if (!code) return <span>{field}：{label}</span>;
   return <Tooltip<HTMLSpanElement> text={"平台原码：" + code}>{binding =>
-    <span {...binding} tabIndex={0}>{field}：{label}</span>
+    <span {...binding}>{field}：{label}</span>
   }</Tooltip>;
 }
 
@@ -148,7 +154,7 @@ function ReplyEditor({ item, recipient, thread }: { item: AfterSalesItem; recipi
   if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>回复</Button></div>;
   return <section className="after-sales-record-answer" aria-label="回复编辑" data-motion-entry="content">
     {step === "edit" && result && <p role="status">{result}</p>}
-    <span>{recipient} · {item.site_id} · <RecordIdentifier item={item} prefix="记录 " /></span>
+    <span>{recipient} · {item.site_id} · 记录 {item.resource_id}</span>
     {step === "edit" ? <>
       <textarea autoFocus aria-label="回复正文" rows={4} value={text} onChange={e => setText(e.currentTarget.value)} />
       <span>{length} / 2000 字符 · 离开记录将清空草稿</span>

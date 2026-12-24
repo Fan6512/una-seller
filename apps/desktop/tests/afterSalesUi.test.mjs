@@ -42,6 +42,9 @@ window.fetch = async (input, init) => {
       { ...scope, kind:"claim", resource_id:"906", status:"closed", stage:"claim", claim_type:"unknown", reason_code:"XYZ1234", claim_evidence:"unknown" },
     ] : [] });
     if (!calls.length && search === "?kind=message&limit=50") return Response.json({ items: [saved[0]] });
+    if (scenario === "claim-labels" && !calls.length && search === "?kind=question&limit=50") return Response.json({ items: [
+      { ...scope, kind: "question", resource_id: "907", body: "模拟问答", can_reply: true },
+    ] });
     if (scenario === "leave" && search === "?kind=message&limit=50") {
       calls.push("list");
       return Response.json({ items: [saved[0]] });
@@ -94,7 +97,7 @@ async function run() {
   if (scenario === "claim-labels") {
     const rows = () => [...document.querySelectorAll(".after-sales-record")];
     const labels = row => [...row.querySelectorAll(".after-sales-claim-meta > span")].map(el =>
-      el.classList.contains("una-tooltip-anchor") ? el.querySelector("span[tabindex]").textContent : el.textContent
+      el.classList.contains("una-tooltip-anchor") ? el.querySelector("span[aria-describedby]").textContent : el.textContent
     );
     await expectState(() => rows().length === 6, "", "claims list");
     const [unknown, known, pnr, cs, malformed, unclassified] = rows();
@@ -103,13 +106,37 @@ async function run() {
     if (!["类型：退货","原因：商品未收到（具体原因待核实）"].every(text => labels(pnr).includes(text))) throw Error("PNR and returns category");
     if (!labels(cs).includes("原因：取消购买（具体原因待核实）")) throw Error("CS category");
     if (![malformed, unclassified].every(row => labels(row).includes("原因：待核实"))) throw Error("unverified category guessed");
-    const scope = unknown.querySelector(".after-sales-record-scope");
-    const diagnostics = [...scope.querySelectorAll("[role=tooltip]")];
-    if (!diagnostics.some(el => el.classList.contains("una-visually-hidden") && el.textContent === "子账号：345")) throw Error("seller diagnostics missing");
-    if ([...scope.children].some(el => el.classList.contains("una-tooltip-anchor")
-      ? el.querySelector("span[tabindex]").textContent.includes("345") : el.textContent.includes("345"))) throw Error("seller id exposed by default");
-    if (![...unknown.querySelectorAll("[role=tooltip]")].some(el => el.classList.contains("una-visually-hidden") && el.textContent === "平台原码：PDD9949")) throw Error("unknown reason code not retained");
-    await expectState(() => rows().length === 6, "", "no platform dispatch");
+    const diagnostic = (row, expected) => {
+      // Count actual sequential focus targets, not all tooltip anchors.
+      const anchors = [...row.querySelectorAll(".una-tooltip-anchor > [aria-describedby]")];
+      const tabStops = anchors.filter(el => el.tabIndex >= 0);
+      if (tabStops.length !== 1) throw Error("expected exactly one diagnostic tab stop per record");
+      const target = tabStops[0];
+      if (!target.closest(".after-sales-record-scope")) throw Error("diagnostic focus not in record identity");
+      const tip = document.getElementById(target.getAttribute("aria-describedby"));
+      if (!tip?.classList.contains("una-visually-hidden") || tip.textContent !== expected) throw Error("combined diagnostics missing");
+      if (anchors.some(el => el.textContent.includes("345"))) throw Error("seller id exposed by default");
+      target.focus();
+      if (document.activeElement !== target) throw Error("combined diagnostic cannot receive keyboard focus");
+      target.blur();
+    };
+    for (const [index, [stage, type, reason]] of [
+      ["claim", "mediations", "PDD9949"], ["dispute", "cancel_sale", "PNR9502"],
+      ["claim", "returns", "PNR1234"], ["claim", "cancel_purchase", "CS1234"],
+      ["claim", "unknown", "PDD-invalid"], ["claim", "unknown", "XYZ1234"],
+    ].entries()) diagnostic(rows()[index], "子账号：345 · 阶段原码：" + stage + " · 类型原码：" + type + " · 原因原码：" + reason);
+    if (![...unknown.querySelectorAll("[role=tooltip]")].some(el => el.classList.contains("una-visually-hidden") && el.textContent === "平台原码：PDD9949")) throw Error("field hover lost unknown reason code");
+    button("售后消息").click();
+    await expectState(() => rows().length === 1 && button("查看本单消息"), "", "message list");
+    diagnostic(rows()[0], "子账号：345");
+    button("售前问答").click();
+    await expectState(() => rows().length === 1 && button("回复"), "", "question list");
+    diagnostic(rows()[0], "子账号：345");
+    button("回复").click();
+    await expectState(() => document.querySelector('[aria-label="回复编辑"]'), "", "reply editor opens locally");
+    diagnostic(rows()[0], "子账号：345");
+    if (document.querySelector('[aria-label="回复编辑"] .una-tooltip-anchor')) throw Error("duplicate diagnosis in reply editor");
+    await expectState(() => rows().length === 1, "", "diagnostics cause zero platform dispatch");
     return;
   }
   button("售后消息").click();
