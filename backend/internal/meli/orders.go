@@ -11,6 +11,7 @@ import (
 	"math/big"
 	"net/http"
 	"net/url"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -48,15 +49,21 @@ type OrderScope struct {
 	Logistic string
 }
 
+type OrderVariationAttribute struct {
+	Name      string `json:"name"`
+	ValueName string `json:"value_name"`
+}
+
 type OrderLine struct {
-	ElementID   string `json:"element_id,omitempty"`
-	ItemID      string `json:"item_id"`
-	Title       string `json:"title"`
-	VariationID string `json:"variation_id,omitempty"`
-	Quantity    int    `json:"quantity"`
-	UnitPrice   string `json:"unit_price"`
-	CurrencyID  string `json:"currency_id"`
-	ImageURL    string `json:"image_url,omitempty"`
+	ElementID           string                     `json:"element_id,omitempty"`
+	ItemID              string                     `json:"item_id"`
+	Title               string                     `json:"title"`
+	VariationID         string                     `json:"variation_id,omitempty"`
+	VariationAttributes *[]OrderVariationAttribute `json:"variation_attributes,omitempty"`
+	Quantity            int                        `json:"quantity"`
+	UnitPrice           string                     `json:"unit_price"`
+	CurrencyID          string                     `json:"currency_id"`
+	ImageURL            string                     `json:"image_url,omitempty"`
 }
 
 type OrderRecord struct {
@@ -312,9 +319,10 @@ func parseOrderDetail(data []byte, expectedID, seller, site string) (OrderRecord
 		} `json:"shipping"`
 		OrderItems []struct {
 			Item struct {
-				ID          string      `json:"id"`
-				Title       string      `json:"title"`
-				VariationID json.Number `json:"variation_id"`
+				ID                  string          `json:"id"`
+				Title               string          `json:"title"`
+				VariationID         json.Number     `json:"variation_id"`
+				VariationAttributes json.RawMessage `json:"variation_attributes"`
 			} `json:"item"`
 			ElementID  json.Number `json:"element_id"`
 			Quantity   int         `json:"quantity"`
@@ -389,13 +397,30 @@ func parseOrderDetail(data []byte, expectedID, seller, site string) (OrderRecord
 			}
 			line.VariationID = item.Item.VariationID.String()
 		}
+		// Optional descriptive attributes come only from the official order item.
+		// Ignore missing/malformed evidence; it cannot invalidate a commercial line.
+		var attributes []OrderVariationAttribute
+		if json.Unmarshal(item.Item.VariationAttributes, &attributes) == nil && attributes != nil && len(attributes) <= 100 {
+			valid := make([]OrderVariationAttribute, 0, len(attributes))
+			for _, attribute := range attributes {
+				if strings.TrimSpace(attribute.Name) != "" && strings.TrimSpace(attribute.ValueName) != "" &&
+					len(attribute.Name) <= 300 && len(attribute.ValueName) <= 1000 {
+					valid = append(valid, attribute)
+				}
+			}
+			// A verified empty array explicitly says no variation attributes.
+			// Malformed or missing input doesn't erase established evidence.
+			if len(attributes) == 0 || len(valid) > 0 {
+				line.VariationAttributes = &valid
+			}
+		}
 		if elementID := item.ElementID.String(); elementID != "" {
 			if !orderNumber(elementID) {
 				return OrderRecord{}, ErrOrderInvalidResponse
 			}
 			line.ElementID = elementID
 			if previous, found := seenElements[elementID]; found {
-				if previous != line {
+				if !reflect.DeepEqual(previous, line) {
 					return OrderRecord{}, ErrOrderInvalidResponse
 				}
 				continue
@@ -458,17 +483,31 @@ func orderSalesAmountUSD(items []OrderLine) string {
 }
 
 // Both order ingestion paths can replace the line snapshots. Keep a cached
-// product image for any listing still present without restoring old line data.
+// product image for any listing still present. For missing descriptive
+// variation attributes, retain previously confirmed attributes only from
+// one exact official element/item/variation identity in this same order.
 func orderItemsWithSavedImages(incoming, stored string) string {
 	return `(SELECT COALESCE(jsonb_agg(
-	 CASE WHEN saved.url IS NOT NULL THEN jsonb_set(line.value,'{image_url}',to_jsonb(saved.url),true)
-	      ELSE line.value END ORDER BY line.pos),'[]'::jsonb)
+	 (CASE WHEN saved.url IS NOT NULL THEN jsonb_set(line.value,'{image_url}',to_jsonb(saved.url),true)
+	      ELSE line.value END) ||
+	 CASE WHEN NOT (line.value ? 'variation_attributes') AND spec.attrs IS NOT NULL
+	      THEN jsonb_build_object('variation_attributes',spec.attrs)
+	      ELSE '{}'::jsonb END ORDER BY line.pos),'[]'::jsonb)
 	 FROM jsonb_array_elements(` + incoming + `) WITH ORDINALITY AS line(value,pos)
 	 LEFT JOIN LATERAL (
 	   SELECT old.value->>'image_url' AS url FROM jsonb_array_elements(` + stored + `) AS old(value)
 	   WHERE old.value->>'item_id'=line.value->>'item_id' AND COALESCE(old.value->>'image_url','')<>''
 	   LIMIT 1
-	 ) saved ON true)`
+	 ) saved ON true
+     LEFT JOIN LATERAL (
+       SELECT CASE WHEN count(*)=1 AND bool_and(jsonb_typeof(old.value->'variation_attributes')='array')
+         THEN jsonb_agg(old.value->'variation_attributes')->0 END AS attrs
+       FROM jsonb_array_elements(` + stored + `) AS old(value)
+       WHERE COALESCE(line.value->>'element_id','')<>''
+         AND old.value->>'element_id'=line.value->>'element_id'
+         AND old.value->>'item_id'=line.value->>'item_id'
+         AND COALESCE(old.value->>'variation_id','')=COALESCE(line.value->>'variation_id','')
+     ) spec ON true)`
 }
 
 const orderConnection = `SELECT c.id,c.status,m.value->>'user_id' AS child_id

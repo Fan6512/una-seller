@@ -13,6 +13,7 @@ import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import OrdersPage, { dispatchDeadlineLabel, safeOrderStatus } from "/src/OrdersPage.tsx";
+import { useOrderSyncRetention } from "/src/orderSyncRetention.ts";
 import PublishedListingsPage from "/src/PublishedListingsPage.tsx";
 import { StoreSitePreferences, useStoreSitePreferences } from "/src/StoreSitePreferences.tsx";
 import StoresPage from "/src/StoresPage.tsx";
@@ -62,7 +63,7 @@ let pauseOrderRefresh = false;
 const pausedRefreshes = [];
 const statusReads = [];
 const order = { order_id: "102", status: "paid", order_items: [
-    { item_id: "MLB101", title: "Original title without translation", quantity: 1, unit_price: "12", currency_id: "USD" },
+    { item_id: "MLB101", title: "Original title without translation", variation_id: "123", variation_attributes: [{name:"Color",value_name:"Red"}], quantity: 1, unit_price: "12", currency_id: "USD" },
   ], total_amount: "67.23", currency_id: "USD", sales_amount_usd: "12.00",
   shipment_id: "87123456" };
 let slaFetchCount = 0;
@@ -355,14 +356,16 @@ try {
   const openStoreSettings=()=>{storeSettingsNav++;};
   const storeSettingsButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="前往店铺管理"&&!b.closest("[hidden]"));
   function Shell({ page = "orders", visible = true }) {
+    const retained = useOrderSyncRetention(() => { active++; return () => active--; });
     return React.createElement("div", {className: "app-shell desktop-shell", "data-sidebar-collapsed": true, "data-window-narrow": true},
       React.createElement("aside", {className: "desktop-sidebar"}),
       React.createElement("div", {className: "desktop-content"},
         React.createElement(DesktopToolbar, {pageLabel: visible ? page : "设置",
           task: React.createElement(BackgroundTaskIsland,{store:taskStore,onOpenListings(){listingNav++;}})},
           React.createElement("div", {className: "main-content", onFocusCapture: revealToolbarFocus},
-            React.createElement("div", {hidden: !visible}, page === "orders"
-              ? React.createElement(OrdersPage, {visible, onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync() { active++; return () => active--; }})
+            (page === "orders" || retained.active) && React.createElement("div", {hidden: !visible || page !== "orders"},
+              React.createElement(OrdersPage, {visible:visible && page === "orders", onOpenStoreSettings:openStoreSettings, installingUpdate: false, beginSync:retained.begin})),
+            React.createElement("div", {hidden: !visible}, page === "orders" ? null
               : page === "stores" ? React.createElement(StoresPage)
                 : React.createElement(PublishedListingsPage, {visible, onOpenStoreSettings:openStoreSettings, onOpenOwnProduct:(id,guard)=>{if(guard())openedDraft=id;}, installingUpdate: false, beginSync() { return () => {}; }})),
             React.createElement("div", {id: "toolbar-scroll-fixture", style: {paddingTop: 200}},
@@ -388,6 +391,8 @@ try {
   const filter = (label) => [...document.querySelectorAll(".orders-procurement-toolbar button")]
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
+  await waitFor(() => document.querySelector(".orders-product-title")?.title?.includes("Color:Red"), "original title missing official variation");
+  assert(getComputedStyle(document.querySelector(".orders-product-title")).cursor === "default", "title retained help/question cursor");
   const actions = document.querySelector(".orders-row-actions");
   await waitFor(() => document.querySelector(".orders-row-actions"), "direct row actions missing");
   assert([...document.querySelector(".orders-row-actions").querySelectorAll("button")]
@@ -422,7 +427,13 @@ try {
     assert(stale.signal.aborted && deferred.length === 0, "previous sync continued after scope change");
     assert(!document.querySelector(".orders-notice, .orders-review"), "previous result appeared in current scope");
   }
-  (await start()).resolve(Response.json({ ...progress, has_more: false }));
+  const acrossSection = await start();
+    renderShell("stores", true);
+    assert(!acrossSection.signal.aborted && active === 1, "section change cancelled an explicit synchronization");
+    assert(document.querySelector(".orders-page")?.closest("[hidden]"), "retained order page must be hidden");
+    renderShell("orders", true);
+    assert(!acrossSection.signal.aborted && !deferred.length && active === 1, "return started duplicate synchronization");
+    acrossSection.resolve(Response.json({ ...progress, has_more: false }));
   await waitFor(() => feedbackView?.kind === "success" && feedbackView.title === "订单同步完成", "current success missing");
   assert(!document.querySelector(".orders-notice")?.textContent.includes("订单同步完成"), "duplicate legacy success notice");
   for (const [status, error] of [[429, "order_rate_limited"], [502, "order_platform_unavailable"]]) {
@@ -594,7 +605,7 @@ try {
   assert(dispatchDeadlineLabel(sample(72), now, "fulfillment").countdown === "不适用",
     "fulfillment incorrectly displays SLA");
   assert(slaFetchCount === 0, "client must not run automatic SLA requests");
-  assert(document.querySelector(".orders-product-title")?.textContent === "Original title without translation",
+  assert(document.querySelector(".orders-product-title")?.textContent === "Original title without translation · Color:Red",
     "an untranslated title did not fall back to the original");
   assert([...document.querySelectorAll("th")].filter((h) => h.textContent.trim()).length === 8,
     "table columns must be 8 after moving purchase action");

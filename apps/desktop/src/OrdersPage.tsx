@@ -267,7 +267,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const [offset, setOffset] = useState(0);
   const [nonce, setNonce] = useState(0);
   const [page, setPage] = useState<OrderPage>({ items: [], has_more: false });
-  const translatedTitles = useOrderTitleTranslations(page.items, scope);
+  const translatedTitles = useOrderTitleTranslations(page.items, scope, visible);
   const [loading, setLoading] = useState(false);
   const [imageBusy, setImageBusy] = useState(false);
   const [listError, setListError] = useState("");
@@ -395,7 +395,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   // Server cursor and Review survive page refresh and process restarts.
   useEffect(() => {
     const controller = new AbortController();
-    if (!scope) return () => controller.abort();
+    if (!scope || !visible) return () => controller.abort();
     void getOrderSyncState(scope, controller.signal).then((state) => {
       if (controller.signal.aborted) return;
       setSyncState(state);
@@ -404,10 +404,11 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       if (!controller.signal.aborted) setNotice("无法读取订单同步位置：" + displayError(error));
     });
     return () => controller.abort();
-  }, [scope, nonce]);
+  }, [scope, nonce, visible]);
 
   useEffect(() => {
     const controller = new AbortController();
+    if (!visible) return () => controller.abort();
     const global = !scope || activeQuery !== "";
     if (!storeFilter || !stores.length) {
       setPage({ items: [], has_more: false });
@@ -445,7 +446,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     });
     return () => controller.abort();
   }, [scope?.storeId, scope?.site, scope?.logistic, storeFilter, siteFilter, logisticFilter,
-    stores.length, activeQuery, scopeKey, statusFilter, purchaseLink, offset, nonce, imageView]);
+    stores.length, activeQuery, scopeKey, statusFilter, purchaseLink, offset, nonce, imageView, visible]);
 
   // Only read the server's local order cache while the idle first page is
   // visible. Do not reload the manual sync cursor, trigger an official search,
@@ -711,11 +712,11 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     }
   }, [scope, stores, imageView, page.items, running, logisticsAction, refreshingOrder, installingUpdate, loading, feedback, feedbackScope]);
   useEffect(() => {
-    if (loading || imageBusy || running || logisticsAction || refreshingOrder || installingUpdate ||
+    if (!visible || loading || imageBusy || running || logisticsAction || refreshingOrder || installingUpdate ||
         autoImageView.current === imageView || loadedImageView.current !== imageView) return;
     const timer = window.setTimeout(() => void refreshPageImages(false), 400);
     return () => window.clearTimeout(timer);
-  }, [imageView, loading, imageBusy, running, logisticsAction, refreshingOrder, installingUpdate, refreshPageImages]);
+  }, [imageView, loading, imageBusy, running, logisticsAction, refreshingOrder, installingUpdate, refreshPageImages, visible]);
 
   const selectStatus = (value: string) => {
     setStatusFilter(value);
@@ -806,6 +807,19 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     }
   };
 
+  // Visibility changes must not cancel the explicit order sync, but they should
+  // cancel image work. A disabled or no longer usable scope is a real stop.
+  useEffect(() => {
+    if (!visible) {
+      imageAbort.current?.abort();
+      slaAbort.current?.abort();
+      orderRefreshAbort.current?.abort();
+    }
+  }, [visible]);
+  useEffect(() => {
+    if (store?.operations_enabled === false || (store?.status !== "connected" && store?.status !== "token_expired"))
+      syncAbort.current?.abort();
+  }, [store?.operations_enabled, store?.status]);
   const performSync = async () => {
     if (!scope || running || logisticsAction || actionBusy || installingUpdate ||
         (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false) return;
@@ -1170,16 +1184,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                       <div className="orders-product-preview">
                         <ProductThumbnail src={order.order_items[0]?.image_url} title={order.order_items[0]?.title || ""} />
                         <div className="orders-product-info">
-                          <TranslatedOrderTitle title={order.order_items[0]?.title || "平台未返回商品标题"}
+                          <TranslatedOrderTitle title={order.order_items[0]?.title || "平台未返回商品标题"} specification={orderVariationText(order.order_items[0], false)}
                             translated={translatedTitles.get(order.order_items[0]?.title || "")} />
                           <span className="orders-product-meta">
                             {order.order_items.length > 1 ? order.order_items.length + " 个商品行 · " : ""}
                             {orderCount(order)} · {order.order_items[0]?.item_id || "商品 ID 未返回"}
                           </span>
-                          {orderVariationText(order.order_items[0]) && <span className="orders-product-spec"
-                            title="官方订单尚未返回可读规格时，仅保留变体 ID">
-                            {orderVariationText(order.order_items[0])}
-                          </span>}
+
                         </div>
                       </div>
                     </td>
@@ -1250,7 +1261,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                   <div className="orders-line-item" key={line.item_id + ":" + (line.variation_id ?? "") + ":" + i}>
                     <ProductThumbnail src={line.image_url} title={line.title || line.item_id} size="detail" />
                     <div className="orders-line-content">
-                      <TranslatedOrderTitle title={line.title || line.item_id} translated={translatedTitles.get(line.title)} detail />
+                      <TranslatedOrderTitle title={line.title || line.item_id} translated={translatedTitles.get(line.title)} specification={orderVariationText(line, false)} detail />
                       <small>商品 ID：{line.item_id}</small>
                       {line.variation_id && <small>变体 ID：{line.variation_id}</small>}
                       <span title={line.currency_id === "USD" && line.unit_price ? "精确单价 USD " + line.unit_price : undefined}>{orderUSD(line.currency_id === "USD" ? line.unit_price : undefined)} × {line.quantity}</span>

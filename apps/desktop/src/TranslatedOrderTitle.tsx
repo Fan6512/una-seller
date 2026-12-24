@@ -5,11 +5,12 @@ import { storeRequest } from "./stores";
 
 const translationsBySession = new WeakMap<AbortSignal, Map<string, string>>();
 
-export function useOrderTitleTranslations(orders: OrderRecord[], scope: OrderScope | null) {
+export function useOrderTitleTranslations(orders: OrderRecord[], scope: OrderScope | null, visible = true) {
   const [titles, setTitles] = useState<ReadonlyMap<string, string>>(() =>
     translationsBySession.get(authLifetime()) ?? new Map());
 
   useEffect(() => {
+    if (!visible) return;
     const lifetime = authLifetime();
     const cached = translationsBySession.get(lifetime) ?? new Map<string, string>();
     const refs = orders.slice(0, 20).flatMap(order => {
@@ -34,20 +35,22 @@ export function useOrderTitleTranslations(orders: OrderRecord[], scope: OrderSco
       setTitles(new Map(cached));
     }).catch(() => { /* Official titles stay visible when translation is unavailable. */ });
     return () => controller.abort();
-  }, [orders, scope?.storeId, scope?.site, scope?.logistic]);
+  }, [orders, scope?.storeId, scope?.site, scope?.logistic, visible]);
 
   return titles;
 }
 
-export default function TranslatedOrderTitle({ title, translated, detail }: {
+export default function TranslatedOrderTitle({ title, translated, detail, specification }: {
   title: string;
   translated?: string;
   detail?: boolean;
+  specification?: string;
 }) {
   const translatedTitle = translated?.trim() || title;
+  const suffix = specification ? " · " + specification : "";
   if (detail) return <>
-    <strong title={title}>{translatedTitle}</strong>
-    {translatedTitle !== title && <small>原标题：{title}</small>}
+    <strong title={title + suffix}>{translatedTitle === title ? title + suffix : translatedTitle}</strong>
+    {translatedTitle !== title && <small>原标题：{title + suffix}</small>}
   </>;
-  return <span className="orders-product-title" title={title}>{translatedTitle}</span>;
+  return <span className="orders-product-title" title={title + suffix}>{translatedTitle + suffix}</span>;
 }

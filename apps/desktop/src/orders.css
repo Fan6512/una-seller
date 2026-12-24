@@ -95,7 +95,7 @@
 .orders-product-title {
   display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
   overflow: hidden; font-weight: 590; line-height: 1.5; color: #2f3c50;
-  min-height: 3em; cursor: help;
+  min-height: 3em; cursor: default;
 }
 .orders-product-meta, .orders-product-spec {
   display: block; margin-top: 3px; font-size: 11px; color: var(--order-muted);

@@ -32,6 +32,7 @@ import BackgroundTaskIsland from "./BackgroundTaskIsland";
 import { createBackgroundTaskStore } from "./backgroundTaskStore";
 import { createCopyTaskStore } from "./copyTaskStore";
 import OrdersPage from "./OrdersPage";
+import { useOrderSyncRetention } from "./orderSyncRetention";
 import OperationsPage from "./OperationsPage";
 import AfterSalesPage from "./AfterSalesPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
@@ -234,6 +235,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     return () => root.classList.remove("una-desktop-toolbar-document");
   }, []);
   const [section, setSection] = useState<DesktopSection>("operations");
+  const { active: orderSyncActive, begin: beginOrderSync } = useOrderSyncRetention(beginSync);
   const [orderConversation, setOrderConversation] = useState<AfterSalesConversation | null>(null);
   useEffect(() => { if (section !== "afterSales") setOrderConversation(null); }, [section]);
 
@@ -794,10 +796,12 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             }
           }} />}
         </>}
+        {(section === "orders" || orderSyncActive) && <div hidden={settings || section !== "orders"} data-motion-view="true">
+          <OrdersPage beginSync={beginOrderSync} installingUpdate={updates.phase === "installing"} visible={!settings && section === "orders"} onOpenStoreSettings={openStoreSettings}
+            onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation(conversation); setSection("afterSales"); })} /></div>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
-          : section === "orders" ? <div hidden={settings} data-motion-view="true"><OrdersPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings} onOpenStoreSettings={openStoreSettings}
-            onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation(conversation); setSection("afterSales"); })} /></div>
+          : section === "orders" ? null
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)
           : !settings && <>
