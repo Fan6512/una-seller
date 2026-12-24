@@ -1,0 +1,73 @@
+name: Dependency audit report
+on:
+  schedule:
+    - cron: '15 3 * * 1'
+  workflow_dispatch:
+
+# Reports only; no auto-fix, release, secrets, deployments, or PR gate.
+permissions:
+  contents: read
+concurrency:
+  group: dependency-audit-report
+  cancel-in-progress: false
+
+jobs:
+  go:
+    name: Go vulnerability report
+    if: github.repository == 'Fan6512/una-seller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Scan Go source with pinned govulncheck
+        working-directory: backend
+        run: |
+          go version
+          go telemetry off
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+          govulncheck -version
+          govulncheck ./...
+  npm:
+    name: npm vulnerability report
+    if: github.repository == 'Fan6512/una-seller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - name: Scan locked npm dependencies without running package scripts
+        working-directory: apps/desktop
+        run: |
+          node --version
+          npm --version
+          npm audit --package-lock-only --ignore-scripts --registry=https://registry.npmjs.org
+  cargo:
+    name: Cargo vulnerability report
+    if: github.repository == 'Fan6512/una-seller' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master source; stable toolchain
+        with:
+          toolchain: stable
+      - name: Scan checked-in Cargo.lock with pinned cargo-audit
+        run: |
+          rustc --version
+          cargo --version
+          cargo install --locked --version 0.22.0 cargo-audit
+          cargo audit --version
+          cargo audit --file apps/desktop/src-tauri/Cargo.lock

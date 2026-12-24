@@ -1,3 +1,4 @@
+import { isUnknownWriteOutcome, unknownWriteOutcomeCode, unknownWriteOutcomeMessage } from "./apiErrors";
 import { explicitOpenFailure, type AfterSalesRefreshResult } from "./afterSalesConversation";
 import { copyTaskPath, copyTaskPayload, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
 import { authLifetime, getAccessToken, rejectSession } from "./auth";
@@ -292,6 +293,14 @@ export async function storeRequest<T>(path: string, method: "GET" | "POST" | "PA
     }
   }
   if (!response.ok) {
+    if (response.status===503) {
+      const detail=await response.clone().json().catch(()=>null) as {code?:string}|null;
+      assertActive();
+      if(isUnknownWriteOutcome(detail)){
+        diagnostic?.("failed",response,unknownWriteOutcomeCode);
+        throw new StoreRequestError(unknownWriteOutcomeMessage,503,unknownWriteOutcomeCode);
+      }
+    }
     if (listing) {
       const detail = await response.json().catch((error: unknown) => {
         assertActive();

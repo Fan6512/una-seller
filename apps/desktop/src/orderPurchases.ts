@@ -1,6 +1,7 @@
 import { authLifetime, getAccessToken } from "./auth";
 import { apiBase } from "./collections";
 import { ORDER_WRITE_TIMEOUT_MS, OrderRequestError, orderRead, type OrderScope } from "./orders";
+import { isUnknownWriteOutcome, unknownWriteOutcomeCode } from "./apiErrors";
 import { beginRequestDiagnostic } from "./DevelopmentDiagnostics";
 
 export type OrderPurchase = {
@@ -76,6 +77,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
   timedSignal.throwIfAborted();
   if (!response.ok) {
     diagnostic?.("failed", response, result?.error);
+    if (isUnknownWriteOutcome(result)) throw new OrderRequestError(unknownWriteOutcomeCode, response.status);
     if (result?.error==="store_operations_paused" || result?.error==="store_read_only") throw new OrderRequestError(result.error,response.status);
     if (response.status === 409) throw new OrderRequestError("order_purchase_conflict", 409);
     if (response.status === 401) {

@@ -7,6 +7,7 @@ import (
 	"log"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/dbdiagnostic"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
@@ -41,14 +42,19 @@ func NewCopyImageWorker(db *pgxpool.Pool, assets *AssetService) (*CopyImageWorke
 	}}, nil
 }
 
+var ErrCopyImageSchemaUnavailable = errors.New("copy image worker requires migration 0040")
+
 func (w *CopyImageWorker) CheckSchema(ctx context.Context) error {
 	var ready bool
 	err := w.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
  AND to_regclass('app.media_assets') IS NOT NULL
  AND (SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND table_name='media_refs'
  AND column_name IN ('copy_attempts','copy_next_due_at','copy_lease_token','copy_lease_until','copy_error_code'))=5`).Scan(&ready)
-	if err != nil || !ready {
-		return errors.New("copy image worker requires migration 0040")
+	if err != nil {
+		return dbdiagnostic.Redact(err)
+	}
+	if !ready {
+		return ErrCopyImageSchemaUnavailable
 	}
 	return nil
 }
