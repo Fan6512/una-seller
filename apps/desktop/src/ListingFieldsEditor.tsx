@@ -11,7 +11,7 @@ import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse, pl
 import { Tooltip } from "./uiInteractions";
 import ListingGalleryWall from "./ListingGalleryWall";
 import { useOperationFeedback } from "./operationFeedbackContext";
-import { useSiteTitleMode } from "./titleModePreference";
+import { useTitlePreference } from "./titleModePreference";
 import "./listingEditorTabs.css";
 import { packagePresentation, modelUsesOfficialEntry } from "./workbenchPresentation";
 
@@ -169,7 +169,8 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   const predictionRequest = useRef<AbortController|null>(null);
   const [copyMessage,setCopyMessage]=useState("");
   const [activeLanguage,setActiveLanguage]=useState<"en"|"es"|"pt">("en");
-  const siteTitleMode=useSiteTitleMode();
+  const preference=useTitlePreference();
+  const siteTitleMode=preference.mode;
   const platformAuto=siteTitleMode==="platform_auto";
   const [imageUid,setImageUid]=useState<SkuUid|null>(null);
   const variantImageIndex=imageUid===null?null:skuIds.indexOf(imageUid);
@@ -691,6 +692,9 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
         onClick={() => setActiveTab("variants")}>SKU 变体</button>
     </div>
     <div id="listing-basic-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "basic"}>
+    {preference.phase!=="ready"&&<p className="listing-fields-note" role="status">
+      {preference.phase==="loading"?"正在读取云端标题偏好，暂按当前编辑样式显示。":preference.phase==="saving"?"正在确认云端标题偏好，暂按当前编辑样式显示。":"云端标题偏好未核实，暂按当前编辑样式显示；可在刊登与标题偏好设置中重新读取。"}
+    </p>}
     {platformAuto ? <>
       <fieldset key="platform-auto-title" className="listing-editor-panel">
         <legend>UP 英文主标题</legend>

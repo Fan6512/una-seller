@@ -5,6 +5,7 @@ import { useSyncExternalStore } from "react";
 export type SiteTitleMode = "platform_auto" | "localized";
 export type TitlePreference = {mode: SiteTitleMode; revision: number};
 type Snapshot = TitlePreference & {phase: "loading"|"ready"|"saving"|"unconfirmed"|"unavailable"; notice: string; accountEpoch: number; confirmedEpoch: number};
+export class TitlePreferenceUnauthorized extends Error {}
 type PreferenceIO = {
   read(signal: AbortSignal): Promise<TitlePreference>;
   write(input: TitlePreference,signal: AbortSignal): Promise<TitlePreference>;
@@ -73,8 +74,10 @@ export async function saveTitlePreference(mode:SiteTitleMode) {
     if(binding!==current||current.controller.signal.aborted)return;
     if(!valid(result)||result.mode!==mode||result.revision!==before.revision+1)throw Error("unconfirmed");
     update({...result,phase:"ready",notice:"已保存云端标题偏好。",accountEpoch:before.accountEpoch,confirmedEpoch:++epoch});
-  } catch {
+  } catch(error) {
     if(binding!==current||current.controller.signal.aborted)return;
-    update({...before,phase:"unconfirmed",notice:"保存未确认或云端版本已变化，请重新读取后核对，勿重复提交。"});
+    update({...before,phase:"unconfirmed",notice:error instanceof TitlePreferenceUnauthorized
+      ?"保存请求未通过登录验证，请重新读取云端偏好后再保存。"
+      :"保存未确认或云端版本已变化，请重新读取后核对，勿重复提交。"});
   }
 }
