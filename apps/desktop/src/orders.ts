@@ -9,6 +9,10 @@ export type OrderLine = {
   item_id: string;
   title: string;
   variation_id?: string;
+  element_id?: string;
+  original_image_url?: string;
+  cached_variation_attributes?: { name: string; value_name: string }[];
+  purchase_product?: { title?: string; family_name?: string; category_id?: string; sku?: string; attributes?: {name:string;value_name:string}[]; pictures?:string[]; description?:string; last_updated?:string };
   image_url?: string;
   variation_attributes?: { name: string; value_name: string }[];
   variation_attributes_conflict?: boolean;
@@ -208,12 +212,13 @@ export function shipmentStatusLabel(shipment?: Pick<OrderShipment, "status" | "s
 export function hasProcurement(order: OrderRecord) {
   return Boolean(order.purchase_order_id);
 }
-export function orderVariationText(line?: OrderLine, includeID = true) {
+export function orderVariationText(line?: OrderLine, _includeID = true) {
   if (line?.variation_attributes_conflict === true) return "规格待核实";
   const attributes = line?.variation_attributes?.filter((attr) => attr.name && attr.value_name)
     .map((attr) => attr.name + ":" + attr.value_name);
   if (attributes?.length) return attributes.join(" · ");
-  return includeID && line?.variation_id ? "变体 " + line.variation_id + "（属性未返回）" : "";
+  if(line?.variation_attributes===undefined&&line?.cached_variation_attributes?.length)return line.cached_variation_attributes.map(attr=>attr.name+":"+attr.value_name).join(" · ")+"（刊登缓存）";
+  return line?.variation_id ? "变体 " + line.variation_id + (line.variation_attributes?.length===0?"（无规格）":"（属性未返回）") : "";
 }
 
 export function orderDate(value: string) {

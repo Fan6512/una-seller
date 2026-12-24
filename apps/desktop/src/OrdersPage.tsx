@@ -1,6 +1,7 @@
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
+import { authLifetime } from "./auth";
 import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cachedStores, listStores, watchStoreList, StoreRequestError, type AfterSalesConversation, type StoreConnection } from "./stores";
@@ -18,9 +19,14 @@ import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import { Button, Select } from "./ui";
 import { storeDisplayName } from "./storeDisplayName";
 import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
+import OrderPurchaseProductDialog,{type OrderProductSelection} from "./OrderPurchaseProductDialog";
+import {copyVerifiedOrderImage,trustedOrderImage} from "./orderImageClipboard";
 import "./orders.css";
 
 const PAGE_SIZE = 20;
+// Account-lifetime only: navigating away does not discard explicit scope,
+// and a new login signal never inherits another account's selection.
+const orderScopeBySession=new WeakMap<AbortSignal,{store:string;scope:string}>();
 const FILTERS = [
   { value: "", label: "全部订单" },
   { value: "business_unpurchased", label: "未采购" },
@@ -54,15 +60,6 @@ export function safeOrderStatus(order: OrderRecord) {
     case "shipped": case "unpurchased": case "purchased": return status;
     default: return "other";
   }
-}
-function trustedOrderImage(src?: string) {
-  if (!src) return false;
-  try {
-    const uri = new URL(src);
-    return uri.protocol === "https:" &&
-      !uri.username && !uri.password && !uri.port &&
-      (uri.hostname === "mlstatic.com" || uri.hostname.endsWith(".mlstatic.com"));
-  } catch { return false; }
 }
 // The absolute cutoff is in China time; the countdown uses epoch milliseconds.
 // Never infer that a shipment was dispatched from the Shipment ID or deadline.
@@ -125,16 +122,25 @@ function DispatchCountdown({ order, now, logistic }: {
     {result.hint && <small>{result.hint}</small>}
   </div>;
 }
-function ProductThumbnail({ src, title, size = "list" }: {
-  src?: string; title: string; size?: "list" | "detail";
+function ProductThumbnail({ src, originalSrc, title, size = "list", onOpen, onNotice }: {
+  src?: string; originalSrc?:string; title: string; size?: "list" | "detail"; onOpen?:()=>void; onNotice:(message:string)=>void;
 }) {
   const [failed, setFailed] = useState(false);
-  useEffect(() => setFailed(false), [src]);
-  return <span className={"orders-image orders-image-" + size}>
-    {trustedOrderImage(src) && !failed
-      ? <img src={src} loading="lazy" decoding="async" referrerPolicy="no-referrer"
-          alt={title ? "商品主图：" + title : "商品主图"} onError={() => setFailed(true)} />
-      : <span className="orders-image-placeholder" aria-label="暂无商品主图">暂无图片</span>}
+  const [menu,setMenu]=useState(false);
+  useEffect(() => {setFailed(false);setMenu(false);}, [src,originalSrc]);
+  const original=trustedOrderImage(originalSrc)?originalSrc:undefined;
+  return <span className="orders-image-control" onBlur={event=>{if(!event.currentTarget.contains(event.relatedTarget))setMenu(false);}} onKeyDown={event=>{if(event.key==="Escape")setMenu(false);}}>
+    <button type="button" className={"orders-image orders-image-" + size} aria-label="查看商品详情" onClick={onOpen}
+      disabled={!onOpen} onContextMenu={event=>{event.preventDefault();setMenu(true);}}>
+      {trustedOrderImage(src) && !failed
+        ? <img src={src} loading="lazy" decoding="async" referrerPolicy="no-referrer" alt={title ? "商品主图：" + title : "商品主图"} onError={() => setFailed(true)} />
+        : <span className="orders-image-placeholder" aria-label="暂无商品主图">暂无图片</span>}
+    </button>
+    {menu&&<span className="orders-image-menu" role="group" aria-label="商品主图操作">
+      <button autoFocus type="button" disabled={!original} onClick={()=>{setMenu(false);void copyVerifiedOrderImage(original).then(()=>onNotice("已复制平台最大尺寸主图。"),()=>onNotice("无法复制原图，请复制已核实原图链接后打开；未用缩略图替代。"));}}>复制主图原图</button>
+      <button type="button" disabled={!original} onClick={()=>{setMenu(false);void navigator.clipboard.writeText(original!).then(()=>onNotice("已复制原图链接。"),()=>onNotice("复制链接失败。"));}}>复制原图链接</button>
+      {!original&&<small>原图未核实，不复制缩略图</small>}
+    </span>}
   </span>;
 }
 
@@ -148,8 +154,12 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   const { hidden } = useStoreSitePreferences();
   const [stores, setStores] = useState<StoreConnection[]>(() => cachedStores() ?? []);
   const [storeError, setStoreError] = useState("");
-  const [storeChoice, setStoreChoice] = useState("");
-  const [scopeChoice, setScopeChoice] = useState("");
+  const [lifetime]=useState(authLifetime);
+  const [storeChoice, setStoreChoice] = useState(()=>orderScopeBySession.get(lifetime)?.store??"all");
+  const [scopeChoice, setScopeChoice] = useState(()=>orderScopeBySession.get(lifetime)?.scope??"all");
+  useLayoutEffect(()=>{
+    if(!lifetime.aborted)orderScopeBySession.set(lifetime,{store:storeChoice,scope:scopeChoice});
+  },[lifetime,storeChoice,scopeChoice]);
   const [statusFilter, setStatusFilter] = useState("");
   const [searchText, setSearchText] = useState("");
   const [activeQuery, setActiveQuery] = useState("");
@@ -176,8 +186,8 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
   const availableStores = useMemo(() =>
     stores.filter((store) => store.status !== "disconnected" &&
       store.marketplaces_status === "verified" && store.marketplaces.length > 0), [stores]);
-  const allStores = storeChoice === "all";
-  const store = allStores ? undefined : availableStores.find((item) => item.id === storeChoice) ?? availableStores[0];
+  const allStores = storeChoice === "all" || !availableStores.some(item=>item.id===storeChoice);
+  const store = allStores ? undefined : availableStores.find((item) => item.id === storeChoice);
   const marketplaces = useMemo(() => {
     if (!allStores) return store ? visibleStoreMarkets(hidden, store.id, store.marketplaces) : [];
     const unique = new Map<string, StoreConnection["marketplaces"][number]>();
@@ -205,7 +215,7 @@ export default function OrdersPage({ beginSync, installingUpdate, visible = true
     <DesktopToolbarScope visible={visible} inlineClassName="orders-filters orders-scope-inline">
       <label><span>店铺</span>
         <Select size="compact" aria-label="订单店铺" value={storeFilter} onChange={(event) => { const id = event.target.value; setStoreChoice(id); setScopeChoice(id === "all" ? "all" : ""); }}>
-          {availableStores.length > 1 && <option value="all">所有店铺</option>}
+          {availableStores.length > 0 && <option value="all">所有店铺</option>}
           {availableStores.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
         </Select>
       </label>
@@ -301,6 +311,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const [slaProgress, setSLAProgress] = useState("");
   const [actionBusy, setActionBusy] = useState(false);
   const [notice, setNotice] = useState("");
+  const [productSelection,setProductSelection]=useState<OrderProductSelection|null>(null);
+  useEffect(()=>{if(!visible)setProductSelection(null);},[visible]);
+  const openProduct=(order:OrderRecord,line:OrderProductSelection["line"]|undefined)=>{
+    const target=orderRecordScope(order,order===detail?selectedRowScope??scope:scope);
+    if(!line||!target){setNotice("订单商品身份无法核实。");return;}
+    setProductSelection({orderId:order.order_id,scope:target,line});
+  };
   const [review, setReview] = useState<OrderReview | null>(null);
   const [syncState, setSyncState] = useState<OrderSyncState | null>(null);
   const [purchase, setPurchase] = useState<OrderPurchase | null>(null);
@@ -1057,21 +1074,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   return (
     <div className="orders-page">
-      <div className="page-heading">
-        <div><h1>订单管理</h1></div>
-        <div className="orders-heading-actions">
-          <button className="refresh-button" type="button" onClick={loadRows} disabled={loading || running}>刷新订单</button>
-          <button className="refresh-button" type="button" disabled={!visibleOrders.length || imageBusy || loading || running}
-            onClick={() => void refreshPageImages(true)}>{imageBusy ? "补图中…" : "补全本页主图"}</button>
-          {running ? (
-            <button type="button" className="orders-main-button orders-stop" onClick={() => syncAbort.current?.abort()}>停止同步</button>
-          ) : (
-            <button type="button" className="orders-main-button" onClick={() => void performSync()}
-              disabled={!canSync || actionBusy} title={!canSync ? disabledReason : "同步所选店铺、站点及物流模式的服务端搜索窗口，不限于当前列表页"}>
-              {installingUpdate ? "正在安装更新" : "同步订单"}</button>
-          )}
-        </div>
-      </div>
+
 
       <p className="orders-filter-note" role="status">
         {store ? "当前店铺：" + storeDisplayName(store) + " · " +
@@ -1089,7 +1092,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       {scope && !canSync && !installingUpdate && <p className="orders-filter-note" role="status">{disabledReason}{" "}
         <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </p>}
-      <div className="orders-filters">
+      <div className="orders-filters orders-search-toolbar">
         <label className="orders-filter-search">搜索订单或商品标题
           <span className="orders-search-inner">
             <input type="search" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
@@ -1100,6 +1103,18 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             <button type="button" onClick={searchOrder} title="在所选店铺的全部已同步订单中查找">搜索</button>
           </span>
         </label>
+<div className="orders-heading-actions">
+          <button className="refresh-button" type="button" onClick={loadRows} disabled={loading || running}>刷新订单</button>
+          <button className="refresh-button" type="button" disabled={!visibleOrders.length || imageBusy || loading || running}
+            onClick={() => void refreshPageImages(true)}>{imageBusy ? "补图中…" : "补全本页主图"}</button>
+          {running ? (
+            <button type="button" className="orders-main-button orders-stop" onClick={() => syncAbort.current?.abort()}>停止同步</button>
+          ) : (
+            <button type="button" className="orders-main-button" onClick={() => void performSync()}
+              disabled={!canSync || actionBusy} title={!canSync ? disabledReason : "同步所选店铺、站点及物流模式的服务端搜索窗口，不限于当前列表页"}>
+              {installingUpdate ? "正在安装更新" : "同步订单"}</button>
+          )}
+        </div>
       </div>
 
       {storeError && <p className="orders-alert" role="alert">{storeError}</p>}
@@ -1195,10 +1210,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     </td>
                     <td className="orders-product-cell">
                       <div className="orders-product-preview">
-                        <ProductThumbnail src={order.order_items[0]?.image_url} title={order.order_items[0]?.title || ""} />
+                        <ProductThumbnail src={order.order_items[0]?.image_url} originalSrc={order.order_items[0]?.original_image_url} title={order.order_items[0]?.title || ""} onOpen={order.order_items[0]?()=>openProduct(order,order.order_items[0]):undefined} onNotice={setNotice} />
                         <div className="orders-product-info">
-                          <TranslatedOrderTitle title={order.order_items[0]?.title || "平台未返回商品标题"} specification={orderVariationText(order.order_items[0], false)}
-                            translated={translatedTitles.get(order.order_items[0]?.title || "")} />
+                          <button className="order-product-open" type="button" onClick={()=>openProduct(order,order.order_items[0])} disabled={!order.order_items[0]}><TranslatedOrderTitle title={order.order_items[0]?.title || "平台未返回商品标题"} specification={orderVariationText(order.order_items[0], false)}
+                            translated={translatedTitles.get(order.order_items[0]?.title || "")} /></button>
                           <span className="orders-product-meta">
                             {order.order_items.length > 1 ? order.order_items.length + " 个商品行 · " : ""}
                             {orderCount(order)} · {order.order_items[0]?.item_id || "商品 ID 未返回"}
@@ -1272,10 +1287,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 {detail.order_items.length === 0 && <p className="orders-muted">平台未返回商品明细。</p>}
                 {detail.order_items.map((line, i) =>
                   <div className="orders-line-item" key={line.item_id + ":" + (line.variation_id ?? "") + ":" + i}>
-                    <ProductThumbnail src={line.image_url} title={line.title || line.item_id} size="detail" />
+                    <ProductThumbnail src={line.image_url} originalSrc={line.original_image_url} title={line.title || line.item_id} size="detail" onOpen={()=>openProduct(detail,line)} onNotice={setNotice} />
                     <div className="orders-line-content">
                       <TranslatedOrderTitle title={line.title || line.item_id} translated={translatedTitles.get(line.title)} specification={orderVariationText(line, false)} detail />
-                      <small>商品 ID：{line.item_id}</small>
+                      <small>商品 ID：{line.item_id}</small><Button size="compact" variant="ghost" onClick={()=>openProduct(detail,line)}>查看商品详情</Button>
                       {line.variation_id && <small>变体 ID：{line.variation_id}</small>}
                       <span title={line.currency_id === "USD" && line.unit_price ? "精确单价 USD " + line.unit_price : undefined}>{orderUSD(line.currency_id === "USD" ? line.unit_price : undefined)} × {line.quantity}</span>
                     </div>
@@ -1434,6 +1449,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           </div>
         </dialog>
       </>}
+      {productSelection&&visible&&<OrderPurchaseProductDialog selection={productSelection} onClose={()=>setProductSelection(null)} onNotice={setNotice}/>}
     </div>
   );
 }

@@ -806,7 +806,7 @@ func TestOrderPageReusesScopedPublishedThumbnail(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	const orderItem = "MLB100012345"
-	const orderLines = `[{"item_id":"MLB100012345","title":"Test item","quantity":1,"unit_price":"12.5","currency_id":"BRL"}]`
+	const orderLines = `[{"item_id":"MLB100012345","title":"Test item","variation_id":"9007199254740993","quantity":1,"unit_price":"12.5","currency_id":"BRL"}]`
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders
 	 (store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,
 	  date_created,last_updated,order_items)
@@ -817,7 +817,7 @@ func TestOrderPageReusesScopedPublishedThumbnail(t *testing.T) {
 	const url = "https://http2.mlstatic.com/D_123-I.jpg"
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings
 	 (store_id,site_id,logistic_type,listing_id,details)
-	 VALUES ($1::uuid,'MLB','remote',$2,'{"seller_id":987654,"secure_thumbnail":"https://http2.mlstatic.com/D_123-I.jpg"}'::jsonb)`,
+	 VALUES ($1::uuid,'MLB','remote',$2,'{"seller_id":987654,"id":"MLB100012345","site_id":"MLB","partial":false,"title":"Cache title","category_id":"MLB1000","secure_thumbnail":"https://http2.mlstatic.com/D_123-I.jpg","pictures":[{"secure_url":"https://http2.mlstatic.com/D_123-O.jpg","size":"1200x1200","max_size":"1200x1200"}],"variations":[{"id":9007199254740993,"seller_custom_field":"SKU-1","attribute_combinations":[{"name":"Color","value_name":"Blue"}]}]}'::jsonb)`,
 		store, orderItem); err != nil {
 		t.Fatal(err)
 	}
@@ -826,6 +826,22 @@ func TestOrderPageReusesScopedPublishedThumbnail(t *testing.T) {
 	if err != nil || len(page.Items) != 1 || len(page.Items[0].Items) != 1 ||
 		page.Items[0].Items[0].ImageURL != url {
 		t.Fatalf("scoped thumbnail is missing: page=%+v err=%v", page, err)
+	}
+	line := page.Items[0].Items[0]
+	if line.OriginalImageURL != "https://http2.mlstatic.com/D_123-O.jpg" || len(line.CachedVariationAttributes) != 1 || line.CachedVariationAttributes[0].ValueName != "Blue" || line.PurchaseProduct != nil {
+		t.Fatalf("list cached evidence incorrect %+v", line)
+	}
+	detail, err := svc.GetOrder(ctx, owner, store, scope, "10001")
+	if err != nil || len(detail.Items) != 1 || detail.Items[0].PurchaseProduct == nil || detail.Items[0].PurchaseProduct.SKU != "SKU-1" {
+		t.Fatalf("detail cached evidence incorrect %+v err=%v", detail, err)
+	}
+	// An incomplete detail must not provide original, variant or procurement evidence.
+	if _, err := db.Exec(ctx, `UPDATE app.meli_published_listings SET details=jsonb_set(details,'{partial}','true') WHERE store_id=$1::uuid AND listing_id=$2`, store, orderItem); err != nil {
+		t.Fatal(err)
+	}
+	detail, err = svc.GetOrder(ctx, owner, store, scope, "10001")
+	if err != nil || len(detail.Items) != 1 || detail.Items[0].OriginalImageURL != "" || len(detail.Items[0].CachedVariationAttributes) != 0 || detail.Items[0].PurchaseProduct != nil {
+		t.Fatalf("partial detail leaked evidence %+v err=%v", detail, err)
 	}
 	// A different child seller cannot attach its thumbnail to our order.
 	if _, err := db.Exec(ctx, `UPDATE app.meli_published_listings SET details=

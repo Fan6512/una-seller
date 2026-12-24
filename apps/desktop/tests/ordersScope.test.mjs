@@ -468,11 +468,24 @@ try {
   await waitFor(() => document.querySelector(".desktop-toolbar-scope select[aria-label='订单店铺']"), "real portal missing");
   assert(document.querySelectorAll("select[aria-label='订单店铺']").length === 1 &&
     !document.querySelector(".orders-filters select"), "duplicate order filters");
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"]')?.value==="all"&&document.querySelector('select[aria-label="站点和物流模式"]')?.value==="all", "new login must default all/all");
+  assert(!document.querySelector(".orders-page .page-heading"),"duplicate order heading stayed visible");
+  assert(document.querySelector(".orders-search-toolbar .orders-heading-actions"),"actions not colocated with search");
+  select("订单店铺","one");
+  select("站点和物流模式","MLB|remote");
   const filter = (label) => [...document.querySelectorAll(".orders-procurement-toolbar button")]
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
   await waitFor(() => document.querySelector(".orders-product-title")?.title?.includes("Color:Red"), "original title missing official variation");
   assert(getComputedStyle(document.querySelector(".orders-product-title")).cursor === "default", "title retained help/question cursor");
+  flushSync(()=>document.querySelector(".order-product-open").click());
+  await waitFor(()=>document.querySelector(".order-purchase-dialog-host dialog[open]")&&document.querySelector(".order-purchase-facts"),"purchase evidence popup failed");
+  assert(document.querySelector(".order-purchase-dialog-host").textContent.includes("MLB101")&&document.querySelector(".order-purchase-dialog-host").textContent.includes("Color:Red"),"purchase product did not show exact order line");
+  const popup=document.querySelector(".order-purchase-dialog-host dialog");
+  flushSync(()=>popup.dispatchEvent(new Event("cancel",{cancelable:true})));
+  await waitFor(()=>!document.querySelector(".order-purchase-dialog-host"),"purchase popup ESC close failed");
+  assert(orderVariationText({variation_id:"123",cached_variation_attributes:[{name:"Color",value_name:"Blue"}]}).includes("Color:Blue（刊登缓存）"),"verified cached variant missing");
+  assert(!orderVariationText({variation_id:"123",variation_attributes:[],cached_variation_attributes:[{name:"Color",value_name:"Blue"}]}).includes("Blue"),"explicit empty direct evidence overridden");
   const originalLine = {...order.order_items[0]};
   const refreshRows = () => [...document.querySelectorAll(".orders-heading-actions button")].find(btn => btn.textContent === "刷新订单");
   order.order_items[0] = {...originalLine, title:"Long official title ".repeat(40)};
@@ -1414,6 +1427,8 @@ try {
   cloudHiddenSites = [...new Set(markets.map(m => m.site_id))].map(site_id => ({ store_id: initialStore, site_id }));
   siteSession++;
   renderShell("orders", true);
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"]')?.options.length>1,"order stores unavailable");
+  select("订单店铺",initialStore);
   await waitFor(() => document.querySelector(".orders-page")?.textContent.includes("仍可查看全部站点的历史订单。"), "all-hidden order scope lacked recovery");
   const hiddenSiteSelect = document.querySelector('select[aria-label="站点和物流模式"]');
   assert(hiddenSiteSelect?.options.length === 1 && hiddenSiteSelect.value === "all" && storeSettingsButton(),
