@@ -83,7 +83,7 @@ func (s *AccountServices) ConfigureOperatingReminders(ctx context.Context) error
  AND has_table_privilege(current_user,'app.operating_reminder_settings','SELECT') AND has_table_privilege(current_user,'app.operating_reminder_settings','INSERT') AND has_table_privilege(current_user,'app.operating_reminder_settings','UPDATE')
  AND has_table_privilege(current_user,'app.operating_reminder_sends','SELECT') AND has_table_privilege(current_user,'app.operating_reminder_sends','INSERT') AND has_table_privilege(current_user,'app.operating_reminder_sends','UPDATE')
  AND has_table_privilege(current_user,'app.operating_reminder_items','SELECT') AND has_table_privilege(current_user,'app.operating_reminder_items','INSERT')
- AND (SELECT count(*)=7 FROM information_schema.columns WHERE table_schema='app' AND table_name='operating_reminder_settings' AND column_name IN ('wechat_enabled','feishu_enabled','feishu_ciphertext','feishu_key_id','wecom_enabled','wecom_ciphertext','wecom_key_id'))
+ AND (SELECT count(*)=10 FROM information_schema.columns WHERE table_schema='app' AND table_name='operating_reminder_settings' AND column_name IN ('wechat_enabled','feishu_enabled','feishu_ciphertext','feishu_key_id','wecom_enabled','wecom_ciphertext','wecom_key_id','wechat_daily_scan_at','feishu_daily_scan_at','wecom_daily_scan_at'))
  AND (SELECT count(*)=2 FROM information_schema.columns WHERE table_schema='app' AND table_name IN ('operating_reminder_items','operating_reminder_sends') AND column_name='channel')`).Scan(&ready)
 	if err != nil || !ready {
 		return errReminderUnavailable
@@ -149,8 +149,14 @@ func (s *AccountServices) saveReminder(ctx context.Context, owner string, v remi
 	_, err = tx.Exec(ctx, `INSERT INTO app.operating_reminder_settings(owner_user_id,settings,encrypted_send_key,key_id,wechat_enabled)
  VALUES($1::uuid,$2::jsonb,$3,$4,$3::bytea IS NOT NULL) ON CONFLICT(owner_user_id) DO UPDATE SET settings=EXCLUDED.settings,
  encrypted_send_key=CASE WHEN $5 THEN EXCLUDED.encrypted_send_key ELSE app.operating_reminder_settings.encrypted_send_key END,
- key_id=CASE WHEN $5 THEN EXCLUDED.key_id ELSE app.operating_reminder_settings.key_id END, updated_at=now()`,
-		owner, raw, ciphertext, s.keyID, v.SendKey != nil)
+ key_id=CASE WHEN $5 THEN EXCLUDED.key_id ELSE app.operating_reminder_settings.key_id END,
+ wechat_enabled=CASE WHEN $5 AND EXCLUDED.encrypted_send_key IS NULL THEN false WHEN $5 AND app.operating_reminder_settings.encrypted_send_key IS NULL THEN true ELSE app.operating_reminder_settings.wechat_enabled END, updated_at=now()`,
+		owner, raw, ciphertext, func() string {
+			if len(ciphertext) == 0 {
+				return ""
+			}
+			return s.keyID
+		}(), v.SendKey != nil)
 	if err != nil {
 		return err
 	}
@@ -197,7 +203,7 @@ func reminderFacts(ctx context.Context, tx pgx.Tx, owner string, v reminderSetti
 	}
 	facts := []reminderFact{}
 	if len(ids) > 0 {
-		rows, e := tx.Query(ctx, meli.OperatingReminderFactsSQL, owner, ids, v.Question.Hours, v.Message.Hours, v.Claim.Hours, v.ClaimDeadlineHours, v.Dispatch.Hours)
+		rows, e := tx.Query(ctx, meli.OperatingReminderFactsSQL, owner, ids, v.Question.Hours, v.Message.Hours, v.Claim.Hours, v.ClaimDeadlineHours, v.Dispatch.Hours, kind == "urgent")
 		if e != nil {
 			return nil, zero, e
 		}
@@ -279,16 +285,20 @@ func (s *AccountServices) reserveChannel(ctx context.Context, owner, channel str
 	if err != nil || !validChannelCredential(channel, string(key)) {
 		return out, errReminderUnavailable
 	}
+	// Only reservations that provably never obtained a permit may expire.
+	if _, err = tx.Exec(ctx, `UPDATE app.operating_reminder_sends SET cancelled_at=clock_timestamp() WHERE owner_user_id=$1::uuid AND channel=$2 AND reservation_v2 AND state='unknown' AND permitted_at IS NULL AND cancelled_at IS NULL AND created_at<clock_timestamp()-interval '30 seconds'`, owner, channel); err != nil {
+		return out, err
+	}
 	local := now.In(reminderZone)
 	day := local.Format("2006-01-02")
 	var count int
 	var daily bool
-	if err = tx.QueryRow(ctx, `SELECT count(*),COALESCE(bool_or(kind='daily'),false) FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND day=$2::date AND channel=$3`, owner, day, channel).Scan(&count, &daily); err != nil {
+	if err = tx.QueryRow(ctx, `SELECT count(*),COALESCE(bool_or(kind='daily'),false) FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND day=$2::date AND channel=$3 AND cancelled_at IS NULL`, owner, day, channel).Scan(&count, &daily); err != nil {
 		return out, err
 	}
 	if test {
 		var blocked bool
-		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND day=$2::date AND channel=$3 AND kind='test' AND (state='unknown' OR created_at>now()-interval '10 seconds'))`, owner, day, channel).Scan(&blocked); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND day=$2::date AND channel=$3 AND kind='test' AND cancelled_at IS NULL AND (state='unknown' OR created_at>now()-interval '10 seconds'))`, owner, day, channel).Scan(&blocked); err != nil {
 			return out, err
 		}
 		if blocked {
@@ -301,7 +311,11 @@ func (s *AccountServices) reserveChannel(ctx context.Context, owner, channel str
 	kind := "test"
 	title := "UNA Seller 经营提醒测试"
 	if !test {
-		if !daily && local.Hour()*60+local.Minute() >= v.DailyMinute {
+		var lastScan *time.Time
+		if err = tx.QueryRow(ctx, "SELECT "+channel+"_daily_scan_at FROM app.operating_reminder_settings WHERE owner_user_id=$1::uuid", owner).Scan(&lastScan); err != nil {
+			return out, err
+		}
+		if !daily && local.Hour()*60+local.Minute() >= v.DailyMinute && (lastScan == nil || now.Sub(*lastScan) >= 30*time.Minute) {
 			kind = "daily"
 		} else if v.Urgent {
 			kind = "urgent"
@@ -313,35 +327,27 @@ func (s *AccountServices) reserveChannel(ctx context.Context, owner, channel str
 			return out, e
 		}
 		out.factDigest = digest
-		counts := map[string]int{}
-		stores := map[string]bool{}
+		hashes := []string{}
 		for _, i := range items {
-			tag, e := tx.Exec(ctx, `INSERT INTO app.operating_reminder_items(owner_user_id,day,item_hash,channel) VALUES($1::uuid,$2::date,$3,$4) ON CONFLICT DO NOTHING`, owner, day, i.hash, channel)
-			if e != nil {
+			hashes = append(hashes, i.hash)
+		}
+		var pending bool
+		if len(hashes) > 0 {
+			if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM unnest($4::text[]) h WHERE NOT EXISTS(SELECT 1 FROM app.operating_reminder_items WHERE owner_user_id=$1::uuid AND day=$2::date AND channel=$3 AND item_hash=h))`, owner, day, channel, hashes).Scan(&pending); e != nil {
 				return out, e
 			}
-			if tag.RowsAffected() == 1 {
-				counts[i.kind]++
-				stores[i.store] = true
+		}
+		if !pending {
+			if kind == "daily" {
+				if _, e = tx.Exec(ctx, "UPDATE app.operating_reminder_settings SET "+channel+"_daily_scan_at=clock_timestamp() WHERE owner_user_id=$1::uuid", owner); e != nil {
+					return out, e
+				}
 			}
+			return out, tx.Commit(ctx)
 		}
-		total := counts["question"] + counts["message"] + counts["claim"] + counts["dispatch"]
-		if total == 0 {
-			return out, nil
-		}
-		title = fmt.Sprintf("经营待核对%d项/%d店 问%d 消%d 索%d 发%d", total, len(stores), counts["question"], counts["message"], counts["claim"], counts["dispatch"])
-		if kind == "urgent" {
-			title = "紧急 " + title
-		}
-		// Use a conservative local 32-rune title ceiling.
-		if len([]rune(title)) > 32 {
-			title = fmt.Sprintf("经营待核对%d项/%d店", total, len(stores))
-			if kind == "urgent" {
-				title = "紧急 " + title
-			}
-		}
+
 	}
-	if err = tx.QueryRow(ctx, `INSERT INTO app.operating_reminder_sends(owner_user_id,day,kind,channel) VALUES($1::uuid,$2::date,$3,$4) RETURNING id::text`, owner, day, kind, channel).Scan(&out.id); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO app.operating_reminder_sends(owner_user_id,day,kind,channel,reservation_v2) VALUES($1::uuid,$2::date,$3,$4,true) RETURNING id::text`, owner, day, kind, channel).Scan(&out.id); err != nil {
 		return reminderDispatch{}, err
 	}
 	if err = tx.Commit(ctx); err != nil {
@@ -358,7 +364,7 @@ func (s *AccountServices) reserveChannel(ctx context.Context, owner, channel str
 // Permit commit is the linearization point. Changes before it cancel the
 // reservation without contacting the provider. Changes after it cannot undo
 // a dispatched request. No DB transaction is held during HTTP.
-func (s *AccountServices) permitReminder(ctx context.Context, owner string, d reminderDispatch) (bool, error) {
+func (s *AccountServices) permitReminder(ctx context.Context, owner string, d *reminderDispatch) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	if !s.remindersEnabled {
@@ -380,16 +386,51 @@ func (s *AccountServices) permitReminder(ctx context.Context, owner string, d re
 	if err = tx.QueryRow(ctx, `SELECT clock_timestamp()`).Scan(&now); err != nil {
 		return false, err
 	}
+	var pending bool
+	if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.operating_reminder_sends WHERE owner_user_id=$1::uuid AND id=$2::uuid AND channel=$3 AND permitted_at IS NULL AND cancelled_at IS NULL AND state='unknown')`, owner, d.id, d.channel).Scan(&pending); err != nil {
+		return false, err
+	}
+	if !pending {
+		return false, nil
+	}
 	valid := now.In(reminderZone).Format("2006-01-02") == d.day && reminderConfigDigest(raw, sealed, fmt.Sprintf("%s|%t", keyID, channelOn)) == d.configDigest
 	if valid && d.kind != "test" {
 		var v reminderSettings
 		valid = json.Unmarshal(raw, &v) == nil && v.valid() && v.Enabled && channelOn
 		if valid {
-			_, digest, e := reminderFacts(ctx, tx, owner, v, d.kind, now)
+			items, digest, e := reminderFacts(ctx, tx, owner, v, d.kind, now)
 			if e != nil {
 				return false, e
 			}
 			valid = digest == d.factDigest
+			if valid {
+				counts := map[string]int{}
+				stores := map[string]bool{}
+				for _, i := range items {
+					tag, e := tx.Exec(ctx, `INSERT INTO app.operating_reminder_items(owner_user_id,day,item_hash,channel) VALUES($1::uuid,$2::date,$3,$4) ON CONFLICT DO NOTHING`, owner, d.day, i.hash, d.channel)
+					if e != nil {
+						return false, e
+					}
+					if tag.RowsAffected() == 1 {
+						counts[i.kind]++
+						stores[i.store] = true
+					}
+				}
+				total := counts["question"] + counts["message"] + counts["claim"] + counts["dispatch"]
+				valid = total > 0
+				if valid {
+					d.title = fmt.Sprintf("经营待核对%d项/%d店 问%d 消%d 索%d 发%d", total, len(stores), counts["question"], counts["message"], counts["claim"], counts["dispatch"])
+					if d.kind == "urgent" {
+						d.title = "截止紧急 " + d.title
+					}
+					if len([]rune(d.title)) > 32 {
+						d.title = fmt.Sprintf("经营待核对%d项/%d店", total, len(stores))
+						if d.kind == "urgent" {
+							d.title = "截止紧急 " + d.title
+						}
+					}
+				}
+			}
 		}
 	}
 	if !valid {
@@ -456,7 +497,7 @@ func (s *AccountServices) dispatchReminder(ctx context.Context, owner string, te
 	return s.dispatchReservedReminder(ctx, owner, d, sender)
 }
 func (s *AccountServices) dispatchReservedReminder(ctx context.Context, owner string, d reminderDispatch, sender reminderSender) (string, error) {
-	permitted, err := s.permitReminder(ctx, owner, d)
+	permitted, err := s.permitReminder(ctx, owner, &d)
 	if err != nil {
 		return "unknown", err
 	}
@@ -473,12 +514,38 @@ func (s *AccountServices) dispatchReservedReminder(ctx context.Context, owner st
 	}
 	return state, nil
 }
+
+// Look ahead one row to wrap immediately for small accounts; larger
+// populations progress through bounded UUID pages instead of starving the tail.
+func (s *AccountServices) reminderOwnerPage(ctx context.Context, after string, limit int) ([]string, string, error) {
+	rows, err := s.db.Query(ctx, `SELECT owner_user_id::text FROM app.operating_reminder_settings WHERE (NULLIF($1,'')::uuid IS NULL OR owner_user_id>NULLIF($1,'')::uuid) AND settings->>'enabled'='true' AND (encrypted_send_key IS NOT NULL OR feishu_ciphertext IS NOT NULL OR wecom_ciphertext IS NOT NULL) ORDER BY owner_user_id LIMIT $2`, after, limit+1)
+	if err != nil {
+		return nil, after, err
+	}
+	defer rows.Close()
+	owners := []string{}
+	for rows.Next() {
+		var owner string
+		if e := rows.Scan(&owner); e != nil {
+			return nil, after, e
+		}
+		owners = append(owners, owner)
+	}
+	if e := rows.Err(); e != nil {
+		return nil, after, e
+	}
+	if len(owners) > limit {
+		return owners[:limit], owners[limit-1], nil
+	}
+	return owners, "", nil
+}
 func (s *AccountServices) RunOperatingReminders(ctx context.Context) {
 	if !s.remindersEnabled {
 		return
 	}
 	ticker := time.NewTicker(5 * time.Minute)
 	defer ticker.Stop()
+	cursor := ""
 	for {
 		select {
 		case <-ctx.Done():
@@ -486,19 +553,13 @@ func (s *AccountServices) RunOperatingReminders(ctx context.Context) {
 		case <-ticker.C:
 		}
 		scanCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
-		rows, err := s.db.Query(scanCtx, `SELECT owner_user_id::text FROM app.operating_reminder_settings WHERE settings->>'enabled'='true' AND (encrypted_send_key IS NOT NULL OR feishu_ciphertext IS NOT NULL OR wecom_ciphertext IS NOT NULL) ORDER BY owner_user_id LIMIT 1000`)
-		var owners []string
-		if err == nil {
-			for rows.Next() {
-				var owner string
-				if rows.Scan(&owner) != nil {
-					break
-				}
-				owners = append(owners, owner)
-			}
-			rows.Close()
-		}
+		owners, next, err := s.reminderOwnerPage(scanCtx, cursor, 1000)
 		cancel()
+		if err != nil {
+			continue
+		}
+		cursor = next
+
 		for _, owner := range owners {
 			if ctx.Err() != nil {
 				return

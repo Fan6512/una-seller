@@ -127,6 +127,14 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	}
 	_, e = store.DB.Exec(ctx, `UPDATE app.meli_store_connections SET operations_enabled=true WHERE id=$1`, id)
 	must(e)
+	// First empty daily scan is durably throttled, not counted as a send.
+	state, e = service.dispatchReminder(ctx, owner, false, sender)
+	must(e)
+	if state != "" || calls != 0 {
+		t.Fatal("empty daily throttle not applied")
+	}
+	_, e = store.DB.Exec(ctx, `UPDATE app.operating_reminder_settings SET wechat_daily_scan_at=now()-interval '31 minutes' WHERE owner_user_id=$1`, owner)
+	must(e)
 	state, e = service.dispatchReminder(ctx, owner, false, sender)
 	must(e)
 	if state != "unknown" || calls != 1 {
@@ -163,6 +171,8 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 		_, e := store.DB.Exec(ctx, `DELETE FROM app.operating_reminder_sends WHERE owner_user_id=$1`, owner)
 		must(e)
 		_, e = store.DB.Exec(ctx, `DELETE FROM app.operating_reminder_items WHERE owner_user_id=$1`, owner)
+		must(e)
+		_, e = store.DB.Exec(ctx, `UPDATE app.operating_reminder_settings SET wechat_daily_scan_at=NULL WHERE owner_user_id=$1`, owner)
 		must(e)
 	}
 	before := calls
@@ -202,6 +212,56 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 				t.Fatalf("permission mutation sent: %s / %d", st, calls)
 			}
 		})
+	}
+	// Last mutation was a day cancellation; no item consumed. Same-day retry,
+	// then a separate cancelled test reservation must both be allowed.
+	var consumed int
+	must(store.DB.QueryRow(ctx, `SELECT count(*) FROM app.operating_reminder_items WHERE owner_user_id=$1`, owner).Scan(&consumed))
+	if consumed != 0 {
+		t.Fatal("cancelled daily consumed item")
+	}
+	must(service.saveReminder(ctx, owner, reminderInput{v, &secret}))
+	d, e := service.reserveChannel(ctx, owner, "wechat", false)
+	must(e)
+	if d.id == "" {
+		t.Fatal("cancelled daily blocked new reservation")
+	}
+	st, e := service.dispatchReservedReminder(ctx, owner, d, func(_ context.Context, _ string, title string) string {
+		if !strings.Contains(title, "1项") {
+			t.Fatal("wrong actual dedup title")
+		}
+		return "accepted"
+	})
+	must(e)
+	if st != "accepted" {
+		t.Fatal("retry daily not accepted")
+	}
+	d, e = service.reserveChannel(ctx, owner, "wechat", true)
+	must(e)
+	must(service.saveReminderChannel(ctx, owner, "wechat", reminderChannelInput{Enabled: false}))
+	st, e = service.dispatchReservedReminder(ctx, owner, d, func(context.Context, string, string) string { t.Fatal("cancelled test sent"); return "unknown" })
+	must(e)
+	if st != "not_dispatched" {
+		t.Fatal("test cancel missing")
+	}
+	must(service.saveReminderChannel(ctx, owner, "wechat", reminderChannelInput{Enabled: true}))
+	d, e = service.reserveChannel(ctx, owner, "wechat", true)
+	must(e)
+	if d.id == "" {
+		t.Fatal("cancelled test blocked retry")
+	}
+	// Explicitly age an unpermitted test reservation. Its old permit must fail.
+	_, e = store.DB.Exec(ctx, `UPDATE app.operating_reminder_sends SET created_at=now()-interval '31 seconds' WHERE id=$1`, d.id)
+	must(e)
+	newD, e := service.reserveChannel(ctx, owner, "wechat", true)
+	must(e)
+	if newD.id == "" {
+		t.Fatal("stale pre-permit reservation not reclaimed")
+	}
+	st, e = service.dispatchReservedReminder(ctx, owner, d, func(context.Context, string, string) string { t.Fatal("expired permit sent"); return "unknown" })
+	must(e)
+	if st != "not_dispatched" {
+		t.Fatal("expired permit did not cancel")
 	}
 	reset()
 	must(service.saveReminder(ctx, owner, reminderInput{v, &secret}))
@@ -279,8 +339,8 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	fw := "https://open.feishu.cn/open-apis/bot/v2/hook/12345678-1234-1234-1234-123456789012"
 	ww := "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=12345678-1234-1234-1234-123456789012"
 	sig := "synthetic-sign"
-	must(service.saveReminderChannel(ctx, owner, "feishu", reminderChannelInput{true, &fw, &sig}))
-	must(service.saveReminderChannel(ctx, owner, "wecom", reminderChannelInput{true, &ww, nil}))
+	must(service.saveReminderChannel(ctx, owner, "feishu", reminderChannelInput{Enabled: true, Webhook: &fw, Secret: &sig}))
+	must(service.saveReminderChannel(ctx, owner, "wecom", reminderChannelInput{Enabled: true, Webhook: &ww}))
 	var enc []byte
 	must(store.DB.QueryRow(ctx, `SELECT feishu_ciphertext FROM app.operating_reminder_settings WHERE owner_user_id=$1`, owner).Scan(&enc))
 	if _, e = service.decrypt(other, reminderChannelAAD("feishu"), enc); e == nil {
@@ -330,7 +390,7 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	// A binding disabled after reserve invalidates its permission independently.
 	_, e = store.DB.Exec(ctx, `DELETE FROM app.operating_reminder_sends WHERE owner_user_id=$1 AND channel='feishu' AND kind='test'`, owner)
 	must(e)
-	d, e := service.reserveChannel(ctx, owner, "feishu", true)
+	d, e = service.reserveChannel(ctx, owner, "feishu", true)
 	must(e)
 	if d.id == "" {
 		t.Fatal("test reservation missing")
@@ -340,6 +400,22 @@ func TestOperatingReminderOwnerQuotaAndEvidencePostgres(t *testing.T) {
 	must(e)
 	if dispatched != "not_dispatched" {
 		t.Fatal("disable did not fence")
+	}
+	// Explicit channel off survives legacy public-rule/save-key API.
+	must(service.saveReminderChannel(ctx, owner, "wechat", reminderChannelInput{Enabled: false}))
+	must(service.saveReminder(ctx, owner, reminderInput{v, &secret}))
+	ch, e := service.reminderChannelView(ctx, owner, "wechat")
+	must(e)
+	if ch.Enabled {
+		t.Fatal("legacy replacement re-enabled explicit channel off")
+	}
+	emptyKey := ""
+	must(service.saveReminderChannel(ctx, owner, "wecom", reminderChannelInput{Enabled: true, Webhook: &emptyKey}))
+	var keyID string
+	var enabled bool
+	must(store.DB.QueryRow(ctx, `SELECT wecom_key_id,wecom_enabled FROM app.operating_reminder_settings WHERE owner_user_id=$1`, owner).Scan(&keyID, &enabled))
+	if keyID != "" || enabled {
+		t.Fatal("robot removal left key ID or enabled")
 	}
 	empty := ""
 	must(service.saveReminder(ctx, owner, reminderInput{v, &empty}))

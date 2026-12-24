@@ -17,14 +17,14 @@ const OperatingReminderFactsSQL = `WITH stores AS (
  SELECT n.store_id::text store_id,n.site_id site,n.seller_id seller,'' logistic,'question' kind,n.resource_id resource,
  n.created_at started,NULL::timestamptz due
  FROM app.meli_customer_notifications n
- WHERE n.owner_user_id=$1::uuid AND n.topic='marketplace_questions' AND n.status='UNANSWERED'
+ WHERE NOT $8::boolean AND n.owner_user_id=$1::uuid AND n.topic='marketplace_questions' AND n.status='UNANSWERED'
  AND n.checked_at >= now()-interval '48 hours'
  AND n.created_at <= now()-make_interval(hours=>$3::int)
  AND EXISTS(SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id AND m.messages_enabled)
  UNION ALL
  SELECT n.store_id::text,n.site_id,n.seller_id,'','message',n.related_id,n.last_incoming,NULL::timestamptz
  FROM (` + operationsMessageConversationsSQL + `) n
- WHERE ` + operationsMessagePendingSQL + ` AND n.last_incoming<=now()-make_interval(hours=>$4::int)
+ WHERE NOT $8::boolean AND ` + operationsMessagePendingSQL + ` AND n.last_incoming<=now()-make_interval(hours=>$4::int)
  AND EXISTS(SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id AND m.messages_enabled)
  AND EXISTS(SELECT 1 FROM app.meli_customer_notifications x WHERE x.owner_user_id=n.owner_user_id
  AND x.store_id=n.store_id AND x.parent_seller_id=n.parent_seller_id AND x.site_id=n.site_id AND x.seller_id=n.seller_id
@@ -36,7 +36,7 @@ const OperatingReminderFactsSQL = `WITH stores AS (
  SELECT n.store_id::text,n.site_id,n.seller_id,'','claim',n.claim_id,n.last_updated,` + claimDueSQL + `
  FROM app.meli_claim_notifications n WHERE n.owner_user_id=$1::uuid AND ` + claimPendingSQL + `
  AND n.checked_at>=now()-interval '48 hours'
- AND (n.last_updated<=now()-make_interval(hours=>$5::int) OR ` + claimDueSQL + `<=now()+make_interval(hours=>$6::int))
+ AND ((NOT $8::boolean AND n.last_updated<=now()-make_interval(hours=>$5::int)) OR ` + claimDueSQL + `<=now()+make_interval(hours=>$6::int))
  AND EXISTS(SELECT 1 FROM markets m WHERE m.id=n.store_id AND m.parent_id=n.parent_seller_id AND m.site=n.site_id AND m.child=n.seller_id)
  UNION ALL
  SELECT o.store_id::text,o.site_id,o.seller_id,o.logistic_type,'dispatch',o.order_id,o.date_created,sla.expected_date

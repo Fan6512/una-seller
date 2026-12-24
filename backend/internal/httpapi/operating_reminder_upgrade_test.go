@@ -99,13 +99,13 @@ func TestOperatingReminderPopulated0055UpgradePostgres(t *testing.T) {
 	day := time.Now().In(reminderZone).Format("2006-01-02")
 	_, e = db.Exec(ctx, `INSERT INTO app.operating_reminder_sends(owner_user_id,day,kind,state,permitted_at,cancelled_at)
  SELECT $1,$2::date,x.kind,x.state,CASE WHEN x.cancelled THEN NULL ELSE now() END,CASE WHEN x.cancelled THEN now() END
- FROM (VALUES ('daily','accepted',false),('test','unknown',false),('urgent','rejected',false),('urgent','unknown',true),('test','accepted',false)) x(kind,state,cancelled)`, owner, day)
+ FROM (VALUES ('daily','accepted',false),('test','unknown',false),('urgent','rejected',false),('urgent','unknown',true),('test','accepted',false),('urgent','unknown',false)) x(kind,state,cancelled)`, owner, day)
 	must(e)
 	itemHash := strings.Repeat("a", 64)
 	_, e = db.Exec(ctx, `INSERT INTO app.operating_reminder_items(owner_user_id,day,item_hash) VALUES($1,$2::date,$3)`, owner, day, itemHash)
 	must(e)
 	snapshot := func(after bool) [][2]string {
-		fields := []struct{ table, excluded, order string }{{"settings", "wechat_enabled' - 'feishu_enabled' - 'feishu_ciphertext' - 'feishu_key_id' - 'wecom_enabled' - 'wecom_ciphertext' - 'wecom_key_id", "owner_user_id"}, {"sends", "channel", "id"}, {"items", "channel", "item_hash"}}
+		fields := []struct{ table, excluded, order string }{{"settings", "wechat_enabled' - 'feishu_enabled' - 'feishu_ciphertext' - 'feishu_key_id' - 'wecom_enabled' - 'wecom_ciphertext' - 'wecom_key_id' - 'wechat_daily_scan_at' - 'feishu_daily_scan_at' - 'wecom_daily_scan_at", "owner_user_id"}, {"sends", "channel' - 'reservation_v2", "id"}, {"items", "channel", "item_hash"}}
 		out := [][2]string{}
 		for _, f := range fields {
 			expr := "to_jsonb(t)"
@@ -133,7 +133,7 @@ func TestOperatingReminderPopulated0055UpgradePostgres(t *testing.T) {
 			t.Fatal("legacy channel defaults changed")
 		}
 		var count int
-		must(db.QueryRow(ctx, `SELECT count(*) FROM app.operating_reminder_sends WHERE owner_user_id=$1 AND channel='wechat' AND day=$2::date`, owner, day).Scan(&count))
+		must(db.QueryRow(ctx, `SELECT count(*) FROM app.operating_reminder_sends WHERE owner_user_id=$1 AND channel='wechat' AND day=$2::date AND cancelled_at IS NULL`, owner, day).Scan(&count))
 		if count != 5 {
 			t.Fatal("legacy quota changed")
 		}
@@ -201,4 +201,26 @@ func TestOperatingReminderPopulated0055UpgradePostgres(t *testing.T) {
 		_, e = db.Exec(ctx, `INSERT INTO app.operating_reminder_items(owner_user_id,day,item_hash,channel) VALUES($1,$2::date,$3,$4)`, owner, day, itemHash, c.channel)
 		duplicate(e)
 	}
+	for _, id := range []string{"61995500-0000-4000-8000-000000000003", "61995500-0000-4000-8000-000000000004"} {
+		_, e = db.Exec(ctx, `INSERT INTO app.users(id) VALUES($1)`, id)
+		must(e)
+		_, e = db.Exec(ctx, `INSERT INTO app.operating_reminder_settings(owner_user_id,settings,encrypted_send_key,key_id) VALUES($1,$2::jsonb,$3,'v1')`, id, settings, sealed)
+		must(e)
+	}
+	page, next, e := service.reminderOwnerPage(ctx, "", 2)
+	must(e)
+	if len(page) != 2 || next != page[1] {
+		t.Fatal("rotation first page")
+	}
+	tail, wrap, e := service.reminderOwnerPage(ctx, next, 2)
+	must(e)
+	if len(tail) != 1 || wrap != "" || tail[0] == page[0] || tail[0] == page[1] {
+		t.Fatal("rotation tail")
+	}
+	again, _, e := service.reminderOwnerPage(ctx, wrap, 2)
+	must(e)
+	if len(again) != 2 || again[0] != page[0] {
+		t.Fatal("rotation did not wrap")
+	}
+
 }

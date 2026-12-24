@@ -38,6 +38,7 @@ type reminderChannelInput struct {
 	Enabled bool    `json:"enabled"`
 	Webhook *string `json:"webhook,omitempty"`
 	Secret  *string `json:"secret,omitempty"`
+	SendKey *string `json:"send_key,omitempty"`
 }
 
 func reminderChannelAAD(channel string) string {
@@ -182,10 +183,24 @@ func (s *AccountServices) saveReminderChannel(ctx context.Context, owner, channe
 	if !ok {
 		return errReminderInvalid
 	}
-	if channel == "wechat" && (v.Webhook != nil || v.Secret != nil) || v.Webhook == nil && v.Secret != nil {
+	if channel == "wechat" && (v.Webhook != nil || v.Secret != nil) || channel != "wechat" && v.SendKey != nil || v.Webhook == nil && v.Secret != nil {
 		return errReminderInvalid
 	}
 	var sealed []byte
+	changed := v.Webhook != nil || v.SendKey != nil
+	if v.SendKey != nil && *v.SendKey != "" {
+		if !reminderSendKey.MatchString(*v.SendKey) {
+			return errReminderInvalid
+		}
+		var e error
+		sealed, e = s.encrypt(owner, reminderChannelAAD(channel), []byte(*v.SendKey))
+		if e != nil {
+			return e
+		}
+	}
+	if changed && ((v.SendKey != nil && *v.SendKey == "") || (v.Webhook != nil && *v.Webhook == "")) {
+		v.Enabled = false
+	}
 	if v.Webhook != nil && *v.Webhook != "" {
 		secret := ""
 		if v.Secret != nil {
@@ -213,7 +228,12 @@ func (s *AccountServices) saveReminderChannel(ctx context.Context, owner, channe
 	if _, e = tx.Exec(ctx, `INSERT INTO app.operating_reminder_settings(owner_user_id,settings,wechat_enabled) VALUES($1::uuid,$2::jsonb,false) ON CONFLICT DO NOTHING`, owner, defaults); e != nil {
 		return e
 	}
-	_, e = tx.Exec(ctx, "UPDATE app.operating_reminder_settings SET "+col+"=$2,"+c+"=CASE WHEN $3 THEN $4 ELSE "+c+" END,"+k+"=CASE WHEN $3 THEN $5 ELSE "+k+" END,updated_at=now() WHERE owner_user_id=$1::uuid", owner, v.Enabled, v.Webhook != nil, sealed, s.keyID)
+	_, e = tx.Exec(ctx, "UPDATE app.operating_reminder_settings SET "+col+"=$2,"+c+"=CASE WHEN $3 THEN $4 ELSE "+c+" END,"+k+"=CASE WHEN $3 THEN $5 ELSE "+k+" END,updated_at=now() WHERE owner_user_id=$1::uuid", owner, v.Enabled, changed, sealed, func() string {
+		if len(sealed) == 0 {
+			return ""
+		}
+		return s.keyID
+	}())
 	if e != nil {
 		return e
 	}
