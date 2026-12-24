@@ -174,3 +174,13 @@ func TestHTTPServerLifecycleListenerFailureStillClosesPool(t *testing.T) {
 		t.Fatalf("listener failure did not close pool: %v %t", err, poolClosed)
 	}
 }
+
+func TestWorkerPanicStopsAndDrainsWithoutLeakingValue(t *testing.T) {
+	ctx, stop := context.WithCancel(context.Background())
+	defer stop()
+	closed := false
+	err := runHTTPServer(ctx, stop, &http.Server{}, func() error { <-ctx.Done(); return http.ErrServerClosed }, []func(context.Context){func(context.Context) { panic("sensitive-panic") }}, func() { closed = true }, time.Second)
+	if err == nil || !strings.Contains(err.Error(), "background worker panic") || strings.Contains(err.Error(), "sensitive") || !closed {
+		t.Fatal("worker panic did not drain and halt safely")
+	}
+}

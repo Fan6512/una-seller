@@ -67,6 +67,8 @@ func (s *Service) DisableCopyTasks() {
 	}
 }
 
+var ErrCopyTaskSchemaUnavailable = errors.New("copy task schema unavailable: 0043 task_kind default, validated kind constraints, or batch guard trigger missing")
+
 func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 	var ready bool
 	err := s.db.QueryRow(ctx, `SELECT to_regclass('app.meli_copy_tasks') IS NOT NULL
@@ -90,7 +92,7 @@ func (s *Service) CheckCopyTaskSchema(ctx context.Context) error {
 		return fmt.Errorf("copy task schema preflight query failed: %w", err)
 	}
 	if !ready {
-		return errors.New("copy task schema unavailable: 0043 task_kind default, validated kind constraints, or batch guard trigger missing")
+		return ErrCopyTaskSchemaUnavailable
 	}
 	return nil
 }

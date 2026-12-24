@@ -1,6 +1,7 @@
 import { authLifetime, getAccessToken } from "./auth";
 import { apiBase } from "./collections";
 import { storeRequest } from "./stores";
+import { isUnknownWriteOutcome, unknownWriteOutcomeCode, unknownWriteOutcomeMessage } from "./apiErrors";
 import { beginRequestDiagnostic } from "./DevelopmentDiagnostics";
 
 export type OrderScope = { storeId: string; site: string; logistic: string };
@@ -92,6 +93,7 @@ export class OrderRequestError extends Error {
 }
 
 const messages: Record<string, string> = {
+  [unknownWriteOutcomeCode]: unknownWriteOutcomeMessage,
   order_purchase_conflict: "采购关联已被修改，请重新读取后再保存。",
   order_purchase_filter_invalid: "采购关联筛选无效，请选择全部、待关联或已关联。",
   order_image_unavailable: "官方未返回可信的商品主图；请先在已刊登商品中同步该商品。",
@@ -390,6 +392,7 @@ async function orderPost(scope: OrderScope, tail: string, body: object | undefin
       await getAccessToken(true);
       throw new Error("会话已刷新，请确认服务器的订单状态后再操作。");
     }
+    if (isUnknownWriteOutcome(value)) throw new OrderRequestError(unknownWriteOutcomeCode, response.status);
     throw new OrderRequestError(value?.error || "order_unavailable", response.status,
       value?.review, value && typeof value.saved === "number" ? {
         saved: value.saved, processed: value.processed,
