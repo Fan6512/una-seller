@@ -437,7 +437,11 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     loadListingPage(pagePath, controller.signal, needCount).then((next) => {
       if (controller.signal.aborted) return;
       if(needCount){const count=validProductTotal(next.total);setTotal(count);setTotalCurrent(count!==null);
-        if(count!==null&&offset>lastProductPageOffset(count,pageSize)&&!hasUnsaved()){setOffset(lastProductPageOffset(count,pageSize));return;}}
+        if(count!==null&&offset>lastProductPageOffset(count,pageSize)&&!hasUnsaved()){
+          const fallback=lastProductPageOffset(count,pageSize);
+          // Same scope, known total; the fallback needs rows, not another count.
+          lastCountPath.current=path+"&offset="+fallback;
+          setOffset(fallback);return;}}
       setLoaded({ path: pagePath, page: next });
       setSelectedId((old) => next.items.some((item) => item.id === old) ? old : "");
     }).catch((e: unknown) => {
@@ -449,6 +453,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
           setSelectedId("");
           setLoaded({ path: pagePath });
         }
+        setTotalCurrent(false);
         setReadError(message(e));
       }
     }).finally(() => {

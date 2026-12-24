@@ -350,6 +350,13 @@ func (s *Service) RecheckAfterSalesReply(ctx context.Context, owner, kind string
 	return s.recoverReply(ctx, owner, kind, target)
 }
 
+// Only claimed receipt recovery opts into a distinct, proven predispatch error.
+type replyRecoveryReadKey struct{}
+
+var errReplyRecoveryReadNotDispatched = errors.New("reply recovery local permit unavailable before dispatch")
+
+const replyRecoveryReadNotDispatchedReason = "local_permit_not_dispatched"
+
 func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind string, target AfterSalesTarget) error {
 	ctx, cancel := context.WithTimeout(ctx, 14*time.Second)
 	defer cancel()
@@ -386,14 +393,19 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 	if manual || checks <= 6 {
 		if err := s.checkStoreReadPermit(withStoreOperationScope(ctx, owner, r.Store, r.Kind == "message")); err != nil {
 			if errors.Is(err, ErrStoreOperationsPaused) || errors.Is(err, ErrStoreMessagesPaused) {
-				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, err)
+			}
+			if !errors.Is(err, ErrStoreNotFound) {
+				// A local permit lookup failure proves no GET was dispatched;
+				// preserve the unknown receipt and the existing retry budget.
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrReplyUnknown)
 			}
 			r.checkReason = "read_permit_unverified"
 			return s.finishReply(ctx, owner, r, conversation, r.Resource, attempt, checks, state)
 		}
 		row, err := s.snapshot(ctx, owner, r.Store)
 		if err == nil && row.operationsPaused {
-			return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
+			return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrStoreOperationsPaused)
 		}
 		if err != nil || tokenStatusError(row.status) != nil || row.lock != nil || row.expires == nil || !row.expires.After(time.Now()) {
 			r.checkReason = "credential_unverified"
@@ -403,26 +415,30 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 		job := notifications.Job{OwnerID: owner, StoreID: r.Store, NotificationUserID: r.Seller, ParentSellerID: auth.SellerID, Topic: "marketplace_questions", ResourceID: r.Resource}
 		r.checkReason = "scope_unverified"
 		if err == nil && recheckNotificationSiteSeller(ctx, s.db, job, r.Seller, r.Seller, r.Site) == nil {
+			readCtx := context.WithValue(ctx, replyRecoveryReadKey{}, true)
 			if r.Kind == "message" {
 				job.Topic = messageTopic
-				r.checkReason = s.verifiedPackReply(ctx, job, auth, packScope{r.Site, r.Seller, conversation}, r.sourceHash, content)
+				r.checkReason = s.verifiedPackReply(readCtx, job, auth, packScope{r.Site, r.Seller, conversation}, r.sourceHash, content)
 				if r.checkReason == "" {
 					state = "accepted"
 				}
 			} else {
-				r.checkReason = s.verifiedQuestionReplyReadback(ctx, auth, job, r, r.sourceHash, content)
+				r.checkReason = s.verifiedQuestionReplyReadback(readCtx, auth, job, r, r.sourceHash, content)
 				if r.checkReason == "" {
 					state = "accepted"
 				}
 			}
 			// Both verification paths issue at most one GET; this reason means
 			// the new permit was denied before any request was admitted.
+			if r.checkReason == replyRecoveryReadNotDispatchedReason {
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, ErrReplyUnknown)
+			}
 			if r.checkReason == "store_paused" || r.checkReason == "store_messages_paused" {
 				cause := ErrStoreOperationsPaused
 				if r.checkReason == "store_messages_paused" {
 					cause = ErrStoreMessagesPaused
 				}
-				return s.deferPausedReplyCheck(ctx, owner, r, conversation, attempt, checks, cause)
+				return s.deferUnsentReplyCheck(ctx, owner, r, conversation, attempt, checks, cause)
 			}
 		}
 	}
@@ -430,10 +446,10 @@ func (s *Service) recoverReply(ctx context.Context, manualOwner, manualKind stri
 }
 
 // The original POST remains unknown. Refund only the newly claimed readback
-// attempt after a proven pre-GET pause; the fenced CAS cannot undo another check
+// attempt after a proven pre-GET pause or local permit failure; the fenced CAS cannot undo another check
 // or a terminal receipt. Lease expiry also fences reused check counts.
 // Preserve the older check_reason and manual cooldown.
-func (s *Service) deferPausedReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int, cause error) error {
+func (s *Service) deferUnsentReplyCheck(ctx context.Context, owner string, r AfterSalesReply, conversation string, attempt int64, checks int, cause error) error {
 	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
 	tag, err := s.db.Exec(finish, `UPDATE app.after_sales_replies SET state='unknown',checks=checks-1,
@@ -452,6 +468,9 @@ func (s *Service) verifiedQuestionReplyReadback(ctx context.Context, auth Author
 	ctx = withStoreOperationScope(ctx, job.OwnerID, job.StoreID, false)
 	var raw json.RawMessage
 	status, err := s.orderGET(ctx, auth.AccessToken, "/marketplace/questions/"+r.Resource, &raw)
+	if errors.Is(err, errReplyRecoveryReadNotDispatched) {
+		return replyRecoveryReadNotDispatchedReason
+	}
 	if errors.Is(err, ErrStoreOperationsPaused) {
 		return "store_paused"
 	}
@@ -494,6 +513,8 @@ func (s *Service) verifiedPackReply(ctx context.Context, job notifications.Job, 
 	}
 	notices, err := reader.replyPage(ctx, packMessagePageSize)
 	switch {
+	case errors.Is(err, errReplyRecoveryReadNotDispatched):
+		return replyRecoveryReadNotDispatchedReason
 	case errors.Is(err, ErrStoreOperationsPaused):
 		return "store_paused"
 	case errors.Is(err, ErrStoreMessagesPaused):

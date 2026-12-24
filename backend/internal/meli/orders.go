@@ -176,7 +176,7 @@ func (s *Service) orderGETWithClient(ctx context.Context, client *http.Client, t
 	}
 	if finish != nil {
 		defer func() {
-			if finishErr := finish(); finishErr != nil {
+			if finishErr := finish(); finishErr != nil && !errors.Is(err, errReplyRecoveryReadNotDispatched) {
 				status, err = 0, finishErr
 			}
 		}()
@@ -406,7 +406,7 @@ func parseOrderDetail(data []byte, expectedID, seller, site string) (OrderRecord
 			for _, attribute := range attributes {
 				if strings.TrimSpace(attribute.Name) != "" && strings.TrimSpace(attribute.ValueName) != "" &&
 					len(attribute.Name) <= 300 && len(attribute.ValueName) <= 1000 {
-					valid = append(valid, attribute)
+					valid = append(valid, OrderVariationAttribute{Name: strings.TrimSpace(attribute.Name), ValueName: strings.TrimSpace(attribute.ValueName)})
 				}
 			}
 			// A verified empty array explicitly says no variation attributes.
@@ -540,7 +540,7 @@ func orderItemsWithSavedImages(incoming, stored string) string {
      LEFT JOIN LATERAL (
        SELECT CASE WHEN count(*)=1 AND bool_and(jsonb_typeof(old.value->'variation_attributes')='array')
          THEN jsonb_agg(old.value->'variation_attributes')->0 END AS attrs,
-              count(*)=1 AND bool_and(old.value @> '{"variation_attributes_conflict":true}'::jsonb) AS conflict
+              count(*)>1 OR (count(*)=1 AND bool_and(old.value @> '{"variation_attributes_conflict":true}'::jsonb)) AS conflict
        FROM jsonb_array_elements(` + stored + `) AS old(value)
        WHERE COALESCE(line.value->>'element_id','')<>''
          AND old.value->>'element_id'=line.value->>'element_id'
