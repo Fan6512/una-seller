@@ -1,7 +1,7 @@
 import { useLayoutEffect } from "react";
 import { authLifetime,getAccessToken,rejectSession } from "./auth";
 import { apiBase } from "./collections";
-import { bindTitlePreference,type TitlePreference } from "./titleModePreference";
+import { bindTitlePreference,TitlePreferenceUnauthorized,type TitlePreference } from "./titleModePreference";
 
 export async function requestTitlePreference(method:"GET"|"PUT",lifetime:AbortSignal,signal:AbortSignal,body?:TitlePreference):Promise<TitlePreference> {
   const active=AbortSignal.any([lifetime,signal,AbortSignal.timeout(8000)]);
@@ -16,9 +16,13 @@ export async function requestTitlePreference(method:"GET"|"PUT",lifetime:AbortSi
   let result=await send(await getAccessToken());
   active.throwIfAborted();
   if(result.status===401){
+    if(method!=="GET"){
+      try {await getAccessToken(true);} catch { /* Original PUT was rejected. */ }
+      active.throwIfAborted();
+      throw new TitlePreferenceUnauthorized();
+    }
     const renewed=await getAccessToken(true);
     active.throwIfAborted();
-    if(method!=="GET")throw Error("登录已更新，保存不重复派发");
     result=await send(renewed);
     active.throwIfAborted();
     if(result.status===401){rejectSession();throw Error("请重新登录");}
