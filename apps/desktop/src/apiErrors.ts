@@ -1,3 +1,12 @@
+export const unknownWriteOutcomeCode = "OPERATION_OUTCOME_UNKNOWN";
+export const unknownWriteOutcomeMessage = "操作结果待核实，请先重新读取或到平台核对，勿重复提交";
+
+// Only the exact server machine code proves that it classified the outcome as unknown.
+export function isUnknownWriteOutcome(body: unknown): boolean {
+  return !!body && typeof body === "object" &&
+    (body as Record<string, unknown>).code === unknownWriteOutcomeCode;
+}
+
 // Render only server-authored API error strings, with bounded length.
 // Network failures and malformed/non-JSON responses retain caller fallbacks.
 export async function readAPIError(response: Response, fallback: string): Promise<{message:string;code?:string;sourceProductID?:string}> {
@@ -9,6 +18,7 @@ export async function readAPIError(response: Response, fallback: string): Promis
     ?payload.code:undefined;
   const sourceProductID=typeof payload.source_product_id==="string" && /^[a-f0-9-]{36}$/i.test(payload.source_product_id)
     ?payload.source_product_id:undefined;
+  if (isUnknownWriteOutcome(payload)) {return {message:unknownWriteOutcomeMessage,code};}
   if (code==="CBT_STORE_REQUIRED") {
     return {message:"请先在「设置 → 店铺管理」连接 Mercado Libre CBT 店铺，再使用官方类目推荐。",code};
   }
