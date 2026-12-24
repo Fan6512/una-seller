@@ -121,3 +121,15 @@ test("save deadlines and timeout messages are consistent and localized", () => {
   assert.match(saveFailureMessage({name:"AbortError"}),/请求中断/);
   assert.equal(saveFailureMessage({name:"TypeError",message:"offline"}),null);
 });
+
+import { validProductTotal,lastProductPageOffset } from "../src/productPaginationRules.ts";
+test("product totals distinguish older API, zero, invalid and exact counts",()=>{
+  for (const input of [undefined,null,-1,1.2,"5",NaN,Infinity])assert.equal(validProductTotal(input),null);
+  assert.equal(validProductTotal(0),0);
+  assert.equal(validProductTotal(101),101);
+  assert.equal(lastProductPageOffset(0,20),0);
+  assert.equal(lastProductPageOffset(20,20),0);
+  assert.equal(lastProductPageOffset(21,20),20);
+  assert.equal(lastProductPageOffset(101,20),100);
+  assert.equal(lastProductPageOffset(9999999,24),99984);
+});

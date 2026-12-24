@@ -186,6 +186,13 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 		!strings.HasPrefix(headers.Get("Server-Timing"), "auth;dur=") {
 		t.Fatalf("ordinary listing GET failed: HTTP %d body=%v", status, firstPage)
 	}
+	if _, ok := firstPage["total"]; ok {
+		t.Fatal("ordinary polling must not compute total")
+	}
+	status, _, countedPage := call(http.MethodGet, listingPath+"?site=CBT&offset=99&include_total=1")
+	if status != http.StatusOK || countedPage["total"] != float64(2) || len(countedPage["items"].([]any)) != 0 {
+		t.Fatalf("counted out-of-range cache page: HTTP %d body=%v", status, countedPage)
+	}
 	status, _, secondPage := call(http.MethodGet, listingPath+"?site=CBT&offset=1")
 	if status != http.StatusOK || len(secondPage["items"].([]any)) != 1 {
 		t.Fatalf("listing page offset was not preserved: HTTP %d body=%v", status, secondPage)

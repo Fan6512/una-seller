@@ -726,7 +726,7 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 		offset = value
 	}
 
-	page, err := a.service.ListPublished(r.Context(), owner, store, scope, offset)
+	page, err := a.service.ListPublished(r.Context(), owner, store, scope, offset, query.Get("include_total") == "1")
 	if err == nil {
 		a.attachPublishedCategoryBreadcrumbs(&page)
 		setStoreReadTiming(w, authStart, readStart)

@@ -142,6 +142,26 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 			t.Fatalf("effective group id missing from collection summary: %+v", summary)
 		}
 	}
+	page, total, err := store.ListSourceProductPage(ctx, owner, "", 2, 0, false, "amazon", true)
+	if err != nil || total == nil || *total != 5 || len(page) != 2 {
+		t.Fatalf("source page total: count=%v rows=%d err=%v", total, len(page), err)
+	}
+	page, total, err = store.ListSourceProductPage(ctx, owner, "Synthetic same-product source 1", 2, 99, false, "amazon", true)
+	if err != nil || total == nil || *total != 1 || len(page) != 0 {
+		t.Fatalf("filtered out-of-range source page: total=%v rows=%d err=%v", total, len(page), err)
+	}
+	_, total, err = store.ListSourceProductPage(ctx, otherOwner, "", 100, 0, false, "amazon", true)
+	if err != nil || total == nil || *total != 1 {
+		t.Fatalf("foreign owner scope total: %v %v", total, err)
+	}
+	groupPage, groupTotal, err := store.ListProductGroupPage(ctx, owner, 1, 99, true)
+	if err != nil || groupTotal == nil || *groupTotal != 1 || len(groupPage) != 0 {
+		t.Fatalf("group total on empty page: %v %v", groupTotal, err)
+	}
+	_, groupTotal, err = store.ListProductGroupPage(ctx, otherOwner, 1, 0, true)
+	if err != nil || groupTotal == nil || *groupTotal != 0 {
+		t.Fatalf("foreign group total: %v %v", groupTotal, err)
+	}
 	duplicateGroupInput := input
 	duplicateGroupInput.Name = "duplicate effective group"
 	if _, err = store.CreateProductGroup(ctx, owner, duplicateGroupInput); !errors.Is(err, collections.ErrSourceAlreadyGrouped) {
@@ -297,6 +317,14 @@ func TestPostgresProductGroupLifecycleConcurrencyAndTransfer(t *testing.T) {
 	if !transferredFound || activeOthers != 3 || group.FactsVersion != beforeFactsVersion+1 ||
 		group.Revision != 7 || len(group.InputDigest) != 64 || group.InputDigest == beforeTransferDigest {
 		t.Fatalf("promotion did not remove the source from AI inputs and advance versions: %+v", group)
+	}
+	_, ownTotal, pageErr := store.ListOwnProductPage(ctx, owner, "", collections.OwnProductListFilter{}, 2, 99, true)
+	if pageErr != nil || ownTotal == nil || *ownTotal != 1 {
+		t.Fatalf("own product total on empty page: %v %v", ownTotal, pageErr)
+	}
+	_, inboxTotal, pageErr := store.ListSourceProductPage(ctx, owner, "", 2, 0, true, "amazon", true)
+	if pageErr != nil || inboxTotal == nil || *inboxTotal != 4 {
+		t.Fatalf("inbox total excludes transferred: %v %v", inboxTotal, pageErr)
 	}
 	if again, createdAgain, promoteErr := store.Promote(ctx, owner, sources[1].ID, draft.Revision); promoteErr != nil || createdAgain || again.ID != promoted.ID {
 		t.Fatalf("duplicate promote was not idempotent: created=%t product=%+v err=%v", createdAgain, again, promoteErr)

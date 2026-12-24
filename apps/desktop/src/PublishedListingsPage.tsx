@@ -1,6 +1,8 @@
+import { ProductPagination,lastProductPageOffset,validProductTotal } from "./ProductPagination";
 import { resolvePublishedScope, visibleStoreMarkets } from "./storeSiteVisibility";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { useEffect, useRef, useState } from "react";
+import { authLifetime } from "./auth";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
 import CopyBatchActions from "./CopyBatchActions";
 import { copyBatchEnabled, cachedListingPage, cachedStores, ensureStoreConnection, invalidateListingPages, listingAccessDenied, listingErrorMessage, listStores, loadListingPage, storeRequest, watchStoreList, readableStoreError, StoreRequestError, type ListingInitializationStatus, type ListingPage, type ListingSyncTask, type Review, type StoreConnection, type StoreMarketplace } from "./stores";
@@ -147,6 +149,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   </div>;
 }
 
+const collapsedInitializationRuns = new WeakMap<AbortSignal, Map<string,string>>();
 function ListingInitialization({ store, markets, beginSync, installingUpdate, allowDiscard, hasUnsaved }: {
   store: StoreConnection;
   markets: StoreMarketplace[];
@@ -156,6 +159,15 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   hasUnsaved: () => boolean;
 }) {
   const [status, setStatus] = useState<ListingInitializationStatus | null>(null);
+  const lifetime=authLifetime();
+  const [collapsedRun,setCollapsedRun]=useState<string|null>(()=>collapsedInitializationRuns.get(lifetime)?.get(store.id)??null);
+  function setRunCollapsed(run: string|null) {
+    if(lifetime.aborted)return;
+    let entries=collapsedInitializationRuns.get(lifetime);
+    if(!entries){entries=new Map();collapsedInitializationRuns.set(lifetime,entries);}
+    if(run)entries.set(store.id,run);else entries.delete(store.id);
+    setCollapsedRun(run);
+  }
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -256,6 +268,9 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
   const progress = listingSyncPercent(aggregate?.ratio === 1 && status?.state !== "completed" ? 0.99 : aggregate?.ratio);
   const progressLabel = aggregate ? listingSyncCountLabel(aggregate) : "";
 
+  const canCollapse = status?.state === "completed" && !status.scopes_changed && !status.active_scopes &&
+    !status.needs_review_scopes && !status.failed_scopes && !error && !busy && verified;
+  const collapsed = canCollapse && collapsedRun === status?.id;
   return <section className="published-sync-bar" aria-label="全店全站点初始化同步">
     <div className="published-sync-main">
       <div className="published-sync-heading">
@@ -263,7 +278,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
         {status && <span className="published-sync-state">{stateLabel}</span>}
       </div>
       <p>{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</p>
-      {status && <>
+      {status && !collapsed && <>
         {progress !== null && <div className="published-progress" role="progressbar" aria-label="全店初始化进度"
           aria-valuemin={0} aria-valuemax={100} aria-valuenow={progress}>
           <span style={{ width: progress + "%" }} />
@@ -281,6 +296,8 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
       </>}
     </div>
     <div className="published-sync-actions">
+      {canCollapse && <Button size="compact" variant="secondary" onClick={() => setRunCollapsed(collapsed ? null : status!.id)}
+        aria-expanded={!collapsed}>{collapsed ? "查看初始化详情" : "收起初始化详情"}</Button>}
       <button className="primary-action" type="button" onClick={() => void start()}
         disabled={store.operations_enabled===false || !verified || installingUpdate || busy || loading || !!active || !!needsReview}>
         {busy ? "提交中…" : active ? "初始化中" : needsReview ? "等待核实" :
@@ -291,7 +308,7 @@ function ListingInitialization({ store, markets, beginSync, installingUpdate, al
     {status?.scopes_changed && <p className="published-alert" role="alert">店铺站点映射已变化，当前进度属于旧范围。旧任务结束后，请按新映射重新初始化。</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
-    {status?.items?.length ? <ul className="published-initialization-sites">
+    {!collapsed && status?.items?.length ? <ul className="published-initialization-sites">
       {status.items.map(item => {
         const counts = listingSyncScopeCounts(item);
         const current = item.scan_complete ? counts.processed : counts.discovered;
@@ -323,6 +340,9 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
 }) {
   const [offset, setOffset] = useState(0);
   const [revision, setRevision] = useState(0);
+  const [total,setTotal]=useState<number|null>(null);
+  const countRequested=useRef(true);
+  const lastCountPath=useRef('');
   const [selectedId, setSelectedId] = useState("");
   const [mode, setMode] = useState<PublishedViewMode>("family");
   const [notice, setNotice] = useState("");
@@ -360,6 +380,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
         setTaskLoading(false);
         if (lastProcessed.current !== status.processed || status.state === "completed") {
           lastProcessed.current = status.processed;
+          if(status.state==='completed')countRequested.current=true;
           invalidateListingPages(store);
           setRevision((value) => value + 1);
         }
@@ -400,14 +421,18 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     const controller = new AbortController();
     setReading(true);
     setReadError("");
-    loadListingPage(pagePath, controller.signal).then((next) => {
+    const needCount=countRequested.current||lastCountPath.current!==pagePath;
+    loadListingPage(pagePath, controller.signal, needCount).then((next) => {
       if (controller.signal.aborted) return;
+      if(needCount){const count=validProductTotal(next.total);countRequested.current=false;lastCountPath.current=pagePath;setTotal(count);
+        if(count!==null&&offset>lastProductPageOffset(count,pageSize)&&!hasUnsaved()){setOffset(lastProductPageOffset(count,pageSize));return;}}
       setLoaded({ path: pagePath, page: next });
       setSelectedId((old) => next.items.some((item) => item.id === old) ? old : "");
     }).catch((e: unknown) => {
       if (!controller.signal.aborted) {
         if (listingAccessDenied(e)) {
           invalidateListingPages(store);
+          setTotal(null);
           setSelectedId("");
           setLoaded({ path: pagePath });
         }
@@ -518,7 +543,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     </div>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
-      onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
+      onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); countRequested.current=true;setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
     {reading && <p role="status">{page ? "正在更新已保存商品…" : "正在读取已保存商品…"}</p>}
     {!reading && page?.items.length === 0 && <p>此范围暂无已保存商品。</p>}
     {!!page?.items.length && <PublishedListingView
@@ -526,10 +551,8 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
       copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}
       allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}
-    {(offset > 0 || page?.has_more) && <p className="page-actions">
-      <button type="button" disabled={reading || offset === 0} onClick={() => { if (allowDiscard()) { setSelectedId(""); setOffset(offset - pageSize); } }}>上一页</button>
-      <span>第 {offset / pageSize + 1} 页</span>
-      <button type="button" disabled={reading || !page?.has_more} onClick={() => { if (allowDiscard()) { setSelectedId(""); setOffset(offset + pageSize); } }}>下一页</button>
-    </p>}
+    {(offset>0||page?.items.length||total!==null)?<ProductPagination offset={offset} pageSize={pageSize} total={readError?null:total}
+      hasMore={!!page?.has_more} disabled={reading} refreshing={!!taskActive}
+      onChange={value=>{if(allowDiscard()){countRequested.current=true;setSelectedId("");setOffset(value);}}}/>:null}
   </>;
 }

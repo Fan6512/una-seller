@@ -252,3 +252,5 @@
 }
 
 .copy-product-source-id { display:block; margin-top:5px; color:var(--ui-muted); font-size:11px; font-variant-numeric:tabular-nums; }
+
+.published-sync-actions { flex-wrap:wrap; gap:8px; }

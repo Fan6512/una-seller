@@ -424,22 +424,29 @@ func (s *Store) List(ctx context.Context, owner, query string, limit, offset int
 // Inbox-only filtering is desktop opt-in; extension collection APIs retain the
 // original source list and never lose provenance on product-box approval.
 func (s *Store) ListWithInboxFilter(ctx context.Context, owner, query string, limit, offset int, inboxOnly bool) ([]Summary, error) {
+	return listSourceProducts(ctx, s.DB, owner, query, limit, offset, inboxOnly, "")
+}
+
+const sourceProductListPredicate = `FROM app.source_products p WHERE p.owner_user_id=$1 AND ($2='' OR p.title ILIKE '%'||$2||'%')
+ AND (NOT $3::boolean OR NOT EXISTS(
+   SELECT 1 FROM app.own_products own WHERE own.source_product_id=p.id AND own.owner_user_id=$1
+ ))
+ AND ($4='' OR p.source_platform=$4)`
+
+func listSourceProducts(ctx context.Context, db productGroupQuerier, owner, query string, limit, offset int, inboxOnly bool, platform string) ([]Summary, error) {
 	if !ValidUserID(owner) {
 		return nil, errors.New("invalid configured owner")
 	}
 	if limit < 1 || limit > 100 || offset < 0 || offset > 100000 {
 		return nil, fmt.Errorf("invalid paging")
 	}
-	rows, err := s.DB.Query(ctx, `SELECT p.id::text,p.title,p.source_platform,p.source_site,p.price::text,p.currency,(SELECT i.image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order LIMIT 1),p.collection_status,p.last_collected_at,
+	rows, err := db.Query(ctx, `SELECT p.id::text,p.title,p.source_platform,p.source_site,p.price::text,p.currency,(SELECT i.image_url FROM app.source_product_images i WHERE i.source_product_id=p.id AND i.variant_id IS NULL ORDER BY CASE WHEN i.image_type='main' THEN 0 ELSE 1 END,i.image_order LIMIT 1),p.collection_status,p.last_collected_at,
     (SELECT o.id::text FROM app.own_products o WHERE o.source_product_id=p.id AND o.owner_user_id=p.owner_user_id),
     (SELECT m.group_id::text FROM app.product_group_members m
       WHERE m.owner_user_id=p.owner_user_id AND m.source_product_id=p.id
         AND m.lifecycle='active' LIMIT 1)
-    FROM app.source_products p WHERE p.owner_user_id=$1 AND ($2='' OR p.title ILIKE '%'||$2||'%')
- AND (NOT $5::boolean OR NOT EXISTS(
-   SELECT 1 FROM app.own_products own WHERE own.source_product_id=p.id AND own.owner_user_id=$1
- ))
- ORDER BY p.last_collected_at DESC,p.id LIMIT $3 OFFSET $4`, owner, query, limit, offset, inboxOnly)
+     `+sourceProductListPredicate+`
+ ORDER BY p.last_collected_at DESC,p.id LIMIT $5 OFFSET $6`, owner, query, inboxOnly, platform, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -455,6 +462,31 @@ func (s *Store) ListWithInboxFilter(ctx context.Context, owner, query string, li
 		result = append(result, x)
 	}
 	return result, rows.Err()
+}
+
+func (s *Store) ListSourceProductPage(ctx context.Context, owner, query string, limit, offset int, inboxOnly bool, platform string, includeTotal bool) ([]Summary, *int64, error) {
+	if !includeTotal {
+		items, err := listSourceProducts(ctx, s.DB, owner, query, limit, offset, inboxOnly, platform)
+		return items, nil, err
+	}
+	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
+	if err != nil {
+		return nil, nil, err
+	}
+	defer tx.Rollback(ctx)
+	items, err := listSourceProducts(ctx, tx, owner, query, limit, offset, inboxOnly, platform)
+	if err != nil {
+		return nil, nil, err
+	}
+	var total int64
+	err = tx.QueryRow(ctx, `SELECT count(*) `+sourceProductListPredicate, owner, query, inboxOnly, platform).Scan(&total)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return nil, nil, err
+	}
+	return items, &total, nil
 }
 
 // Open uses one small pool; the persistent Go backend does not use Supabase Data API.
