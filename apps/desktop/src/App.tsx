@@ -1,3 +1,4 @@
+import { useCloudTitlePreference } from "./titleModeCloud";
 import { StoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
 import { ProductImage } from "./ProductImage";
@@ -954,6 +955,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
 }
 
 function AuthenticatedWorkspace(props: Omit<ComponentProps<typeof CollectionWorkspace>, "feedbackSound" | "setFeedbackSound">) {
+  useCloudTitlePreference(props.accountId);
   const [sound, setSound] = useState(false);
   const [feedback] = useState(() => createFeedback(renderOperationFeedback));
   useLayoutEffect(() => () => feedback.clear(), [feedback]);

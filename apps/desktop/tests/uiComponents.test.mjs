@@ -1450,11 +1450,11 @@ test("DS-05B actual scope outlet forwards controlled native filters, hides inact
   assert.equal(descendants(frame, n => n.type === ui.Button).length, 0, "global toolbar must not expose store management");
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-actions").length, 0, "unused toolbar slot must be removed");
   assert.equal(descendants(frame, n => n.props.className === "desktop-toolbar-task").length, 1);
-  const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up" };
+  const store = { nickname: "测试店", seller_id: "123", publication_mode: "standard_up", status:"connected", marketplaces_status:"verified", operation_mode_status:"verified" };
   assert.equal(exports.toolbarStoreLabel(store), "测试店");
-  assert.equal(exports.toolbarStoreLabel({ ...store, display_name: "主店", publication_mode_checked_at: "2026-12-07" }), "UP · 主店");
-  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "UP · 测试店");
-  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "Legacy待核 · 测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, display_name: "主店", publication_mode_checked_at: "2026-12-07" }), "主店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode_checked_at: "2026-12-07" }), "测试店");
+  assert.equal(exports.toolbarStoreLabel({ ...store, publication_mode: "legacy_candidate", publication_mode_checked_at: "2026-12-07" }), "测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "fully_managed", listing_mode: "up" }), "全托 · UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "self_shipping", listing_mode: "up" }), "自发货 · UP · 测试店");
   assert.equal(exports.toolbarStoreLabel({ ...store, operation_mode: "undetermined", listing_mode: "undetermined", publication_mode_checked_at: "2026-12-07" }), "测试店");
