@@ -67,5 +67,7 @@ test("dependency audit is independent, main-only, report-only and read-only", ()
   assert.match(audit, /npm audit --package-lock-only --ignore-scripts/);
   assert.match(audit, /cargo install --locked --version \d+\.\d+\.\d+ cargo-audit/);
   assert.match(audit, /cargo audit --file apps\/desktop\/src-tauri\/Cargo\.lock/);
-  assert.match(read(".github/dependabot.yml"), /package-ecosystem: github-actions[\s\S]*?interval: weekly/);
+  const dependabot = read(".github/dependabot.yml");
+  assert.match(dependabot, /package-ecosystem: github-actions[\s\S]*?interval: weekly/);
+  assert.match(dependabot, /open-pull-requests-limit: 1\n    groups:\n      workflow-actions:\n        patterns: \['\*'\]/);
 });
