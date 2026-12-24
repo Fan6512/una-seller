@@ -194,8 +194,10 @@ export async function getCollectionPage(q: string, offset: number, signal: Abort
 }
 
 
-export function listProductGroups(limit: number, offset: number, signal: AbortSignal) {
-  const params = new URLSearchParams({ limit: String(limit), offset: String(offset), include_total: '1' });
+export function listProductGroups(pageSize: number, offset: number, signal: AbortSignal) {
+  // Legacy servers ignore page_size and return the lookahead row. Current
+  // servers with an exact count hydrate only the displayed page.
+  const params = new URLSearchParams({ limit: String(pageSize+1), page_size:String(pageSize), offset: String(offset), include_total: '1' });
   return requestJSON<{ items: ProductGroup[]; limit: number; offset: number; total?: number }>(
     "/api/v1/product-groups?" + params.toString(), signal);
 }

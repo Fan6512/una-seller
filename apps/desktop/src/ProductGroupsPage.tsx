@@ -146,12 +146,12 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     setListLoading(true);
     setGroupTotal(null);
     setListError("");
-    void listProductGroups(PAGE_SIZE+1, groupOffset, controller.signal).then(result => {
+    void listProductGroups(PAGE_SIZE, groupOffset, controller.signal).then(result => {
       if (controller.signal.aborted) return;
       const count=validProductTotal(result.total);
       if(groupOffset>0&&!result.items.length){setGroupOffset(count===null?Math.max(0,groupOffset-PAGE_SIZE):lastProductPageOffset(count,PAGE_SIZE));return;}
       const items=result.items.slice(0,PAGE_SIZE);
-      setGroups(items);setGroupTotal(count);setGroupHasMore(result.items.length>PAGE_SIZE);
+      setGroups(items);setGroupTotal(count);setGroupHasMore(count===null?result.items.length>PAGE_SIZE:groupOffset+items.length<count);
       setSelectedID(previous => previous && items.some(item => item.id === previous)
         ? previous : items[0]?.id ?? null);
     }).catch(error => {

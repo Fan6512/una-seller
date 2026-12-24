@@ -39,6 +39,9 @@ const titles = name => ({english:"English " + name, spanish:"Spanish " + name, p
 const english = {description:"A glass cup.",missing_facts:["Capacity unknown"]};
 const translation = {spanish:"Vaso de vidrio.",portuguese:"Copo de vidro.",source_digest:"english-a"};
 const calls = [];
+const groupPages=[];
+let pageFixture="exact";
+const groupByIndex = index=>index===0?structuredClone(group):{...structuredClone(group),id:"page-"+index,name:"Fixture group "+index};
 let failMember = true, conflict = true, authFailure = false, holdGeneration;
 const confirms = [];
 let confirmResult = true;
@@ -46,8 +49,16 @@ const auth = window.__groupAuth;
 const getGroup = () => Response.json({group:structuredClone(group)});
 window.confirm = message => { confirms.push(message); return confirmResult; };
 window.fetch = async (input, init) => {
-  const path = new URL(input).pathname;
-  if (init.method === "GET" && path === "/api/v1/product-groups") return Response.json({items:[structuredClone(group)]});
+  const {pathname:path,searchParams}=new URL(input);
+  if (init.method === "GET" && path === "/api/v1/product-groups") {
+    if(!pageFixture)return Response.json({items:[structuredClone(group)]});
+    const offset=Number(searchParams.get("offset")),size=Number(searchParams.get("page_size")),limit=Number(searchParams.get("limit"));
+    if(size!==24||limit!==25||searchParams.get("include_total")!=="1")throw Error("invalid negotiated group page");
+    groupPages.push({offset,mode:pageFixture});
+    const count=pageFixture==="exact"?size:limit;
+    return Response.json({items:Array.from({length:Math.max(0,Math.min(count,102-offset))},(_,i)=>groupByIndex(i+offset)),...(pageFixture==="exact"?{total:102}:{})});
+  }
+  if(pageFixture&&init.method==="GET"&&path.startsWith("/api/v1/product-groups/page-"))return Response.json({group:groupByIndex(Number(path.split("page-")[1]))});
   if (init.method === "GET" && path === "/api/v1/product-groups/group-a") { calls.push("read"); return getGroup(); }
   if (init.method !== "POST" || path !== "/api/v1/product-groups/group-a/ai-copy") throw Error("Unexpected request " + path);
   const body = JSON.parse(init.body);
@@ -108,6 +119,21 @@ const saveKey = (input,meta=false)=>input.dispatchEvent(new KeyboardEvent("keydo
 const mount = () => root.render(React.createElement(ProductGroupsPage,props));
 const textValue = value => [...(panel()?.querySelectorAll("input,textarea") ?? [])].some(el=>el.value===value);
 async function run() {
+  mount();
+  const pagination=()=>document.querySelector(".product-pagination");
+  await wait(()=>pagination()?.textContent.includes("共 5 页")&&btn("下一页"),"exact 24-row page must enable next from total");
+  btn("下一页").click();
+  await wait(()=>groupPages.at(-1)?.offset===24&&pagination()?.textContent.includes("第 2 页 / 共 5 页")&&btn("末页"),"exact next group page");
+  btn("末页").click();
+  await wait(()=>groupPages.at(-1)?.offset===96&&pagination()?.textContent.includes("第 5 页 / 共 5 页")&&btn("首页"),"groups beyond 100 are reachable");
+  pageFixture="legacy";
+  btn("首页").click();
+  await wait(()=>groupPages.at(-1)?.offset===0&&pagination()?.textContent.includes("总页数待核实")&&btn("下一页"),"legacy lookahead remains available");
+  btn("下一页").click();
+  await wait(()=>groupPages.at(-1)?.offset===24&&pagination()?.textContent.includes("第 2 页")&&btn("首页"),"legacy next available without fabricated total");
+  root.render(null);
+  await wait(()=>!pagination(),"close pagination fixture");
+  pageFixture="";
   mount();
   await wait(()=>btn("生成三语标题"),"initial panel");
   if ([...panel().querySelectorAll("select")[1].options].some(x=>x.value==="c")) throw Error("Transferred source selectable");

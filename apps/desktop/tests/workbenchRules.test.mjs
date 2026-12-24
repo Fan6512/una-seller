@@ -137,11 +137,12 @@ test("product totals distinguish older API, zero, invalid and exact counts",()=>
 test("listing count refreshes once for every genuine terminal transition, not each active poll",()=>{
   const task=(state,processed=2,saved=1,id="one")=>({id,state,processed,saved});
   const active=task("running");
-  assert.deepEqual(listingTaskRefreshDecision(null,active),{changed:true,count:false,refresh:false});
+  assert.deepEqual(listingTaskRefreshDecision(null,active),{changed:false,count:false,refresh:false});
   assert.deepEqual(listingTaskRefreshDecision(active,active),{changed:false,count:false,refresh:false});
   assert.deepEqual(listingTaskRefreshDecision(active,task("running",3,2)),{changed:true,count:false,refresh:true});
   for(const state of ["completed","failed","needs_review"]){
     const ended=task(state);
+    assert.deepEqual(listingTaskRefreshDecision(null,ended),{changed:false,count:false,refresh:false});
     assert.deepEqual(listingTaskRefreshDecision(active,ended),{changed:true,count:true,refresh:true});
     assert.deepEqual(listingTaskRefreshDecision(ended,ended),{changed:false,count:false,refresh:false});
     assert.equal(listingTaskRefreshDecision(ended,task(state,2,1,"new-run")).count,true);

@@ -54,7 +54,7 @@ const deferred = [];
 let catalogPaginationFixture=false;
 const catalogPages=[];
 let catalogInitPosts=0;
-let catalogChildState="running";
+let catalogChildState="completed";
 let catalogCountFailure=false;
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
@@ -169,7 +169,7 @@ window.fetch = (path, options) => {
   }
   if (pathname.endsWith("/published-listings")) {
     const offset=Number(searchParams.get("offset")??0);
-    if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1",state:catalogChildState});
+    if(catalogPaginationFixture)catalogPages.push({offset,count:searchParams.get("include_total")==="1",state:catalogChildState,scope:searchParams.get("logistic_type")});
     if(catalogPaginationFixture&&catalogCountFailure&&searchParams.get("include_total")==="1")
       return Promise.resolve(Response.json({error:"fixture count unavailable"},{status:503}));
     return Promise.resolve(Response.json({
@@ -1139,6 +1139,13 @@ try {
   assert(!document.querySelector(".published-initialization-sites")&&catalogButton("查看初始化详情")&&catalogInitPosts===0,"collapse changed durable task or left details open");
   flushSync(()=>catalogButton("查看初始化详情").click());
   assert(document.querySelector(".published-initialization-sites"),"completed details not expandable");
+  assert(catalogPages.filter(p=>p.count).length===1,"initial completed scope counted twice");
+  select("刊登站点和物流模式","MLB:fulfillment");
+  await waitFor(()=>catalogPages.some(p=>p.scope==="fulfillment"&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("共 2 页")&&!document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"settled scope switch did not count once");
+  assert(catalogPages.filter(p=>p.count).length===2,"settled scope switch counted twice");
+  catalogChildState="running";
+  select("刊登站点和物流模式","MLB:remote");
+  await waitFor(()=>catalogPages.some(p=>p.state==="running"&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"new active scope not stale");
   flushSync(()=>catalogButton("末页").click());
   await waitFor(()=>catalogPages.some(p=>p.offset===20&&p.count)&&document.querySelector(".product-pagination")?.textContent.includes("第 2 页 / 共 2 页"),"last-page jump did not request actual offset/count");
   assert(document.querySelector(".product-pagination")?.textContent.includes("上次核实"),"active sync made the count appear current");

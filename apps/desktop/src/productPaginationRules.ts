@@ -10,10 +10,12 @@ type ListingCountTask = {
   processed:number;saved:number;
 };
 export function listingTaskRefreshDecision(previous:ListingCountTask|null,next:ListingCountTask) {
-  const transitioned=previous?.id!==next.id||previous.state!==next.state;
-  const changed=transitioned||previous?.processed!==next.processed||previous.saved!==next.saved;
+  // The initial list request already counts the selected scope. Observing
+  // an existing task for the first time is not a state transition; an
+  // active task is still marked stale independently by taskActive.
+  if(previous===null)return {changed:false,count:false,refresh:false};
+  const transitioned=previous.id!==next.id||previous.state!==next.state;
+  const changed=transitioned||previous.processed!==next.processed||previous.saved!==next.saved;
   const count=transitioned&&(next.state==="completed"||next.state==="failed"||next.state==="needs_review");
-  // The initial list request already reads the scope. An initial active
-  // status must not cancel its count; later committed progress updates rows.
-  return {changed,count,refresh:changed&&(previous!==null||count)};
+  return {changed,count,refresh:changed};
 }
