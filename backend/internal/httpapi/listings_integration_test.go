@@ -201,6 +201,12 @@ func TestPublishedListingRoutesUseOnlyDurableTasks(t *testing.T) {
 	if status != http.StatusBadRequest || invalidSearch["code"] != "listing_search_invalid" {
 		t.Fatalf("invalid search accepted: HTTP %d body=%v", status, invalidSearch)
 	}
+	for _, suffix := range []string{"?site=CBT&q=CBT1&q=CBT2", "?site=CBT&q=%ZZ"} {
+		status, _, invalid := call(http.MethodGet, listingPath+suffix)
+		if status != http.StatusBadRequest || invalid["code"] != "listing_search_invalid" {
+			t.Fatalf("ambiguous/malformed search: %d %v", status, invalid)
+		}
+	}
 	status, _, secondPage := call(http.MethodGet, listingPath+"?site=CBT&offset=1")
 	if status != http.StatusOK || len(secondPage["items"].([]any)) != 1 {
 		t.Fatalf("listing page offset was not preserved: HTTP %d body=%v", status, secondPage)

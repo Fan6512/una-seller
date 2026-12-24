@@ -154,8 +154,8 @@ func (s *Service) listPublishedFiltered(ctx context.Context, owner, store string
 			} else {
 				predicate += `
 			  strpos(lower(l.listing_id),lower($13))>0
-			  OR strpos(lower(l.details->>'title'),lower($13))>0
-			  OR strpos(lower(l.details->>'family_name'),lower($13))>0
+			  OR (jsonb_typeof(l.details->'title')='string' AND strpos(lower(l.details->>'title'),lower($13))>0)
+			  OR (jsonb_typeof(l.details->'family_name')='string' AND strpos(lower(l.details->>'family_name'),lower($13))>0)
 			  OR `
 			}
 			predicate += `EXISTS (

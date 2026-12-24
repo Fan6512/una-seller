@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -708,7 +709,11 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 		return
 	}
 
-	query := r.URL.Query()
+	query, parseErr := url.ParseQuery(r.URL.RawQuery)
+	if parseErr != nil || len(query["q"]) > 1 {
+		writeListingError(w, http.StatusBadRequest, "listing_search_invalid", "invalid listing search")
+		return
+	}
 	scope := meli.ListingScope{Site: query.Get("site"), Logistic: query.Get("logistic_type")}
 	if scope.Site == "" {
 		scope.Site = "CBT"

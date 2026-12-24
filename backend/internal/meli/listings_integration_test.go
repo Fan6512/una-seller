@@ -59,7 +59,10 @@ func TestPublishedSearchScopeAndLiteralPaginationPostgres(t *testing.T) {
 	SELECT $1::uuid,'MLB','remote','MLB'||n,jsonb_build_object('id','MLB'||n,'seller_id','987654','title','Searchable Mug','seller_custom_field','Batch_'||n)
 	FROM generate_series(100,120)n
 	UNION ALL SELECT $1::uuid,'MLB','remote','MLB121','{"id":"MLB121","seller_id":"987654","title":"Literal %_ title","attributes":[{"id":"SELLER_SKU","value_name":"UniqueSku"}],"variations":[{"seller_custom_field":"VariationOnly"},{"seller_custom_field":"MLB120"},{"seller_custom_field":"MLB888"},{"seller_custom_field":"ABC123"},{"attributes":[{"id":"SELLER_SKU","value_name":"NestedSku"}]}]}'::jsonb
-	UNION ALL SELECT $1::uuid,'MLB','remote','MLB122','{"id":"MLB122","seller_id":"987654","title":null,"attributes":{},"variations":[null,{"attributes":null}]}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB122','{"id":"MLB122","seller_id":"987654","title":993001,"family_name":["bad-family-array"],"seller_custom_field":993002,"attributes":[{"id":"SELLER_SKU","value_name":{"bad-sku-object":"no"}}],"variations":[null,{"seller_custom_field":["bad-sku-array"],"attributes":null}]}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB124','{"id":"MLB124","seller_id":"987654","title":{"bad-title-object":true},"family_name":993003,"variations":[{"attributes":[{"id":"SELLER_SKU","value_name":993004}]}]}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB125','{"id":"MLB125","seller_id":"987654","title":["bad-title-array"],"family_name":{"bad-family-object":true}}'::jsonb
+	UNION ALL SELECT $1::uuid,'MLB','remote','MLB126','{"id":"MLB126","seller_id":"987654","title":"Legitimate String Title","family_name":"Legitimate Family Name","seller_custom_field":"LegitSku"}'::jsonb
 	UNION ALL SELECT $1::uuid,'MLB','remote','MLB123','{"id":"MLB123","seller_id":"WRONG","title":"Searchable Mug"}'::jsonb
 	UNION ALL SELECT $1::uuid,'MLB','fulfillment','MLB100','{"id":"MLB100","seller_id":"987655","title":"Searchable Mug"}'::jsonb
 	UNION ALL SELECT $1::uuid,'MLM','remote','MLM100','{"id":"MLM100","seller_id":"987656","title":"Searchable Mug"}'::jsonb`, store); err != nil {
@@ -83,7 +86,11 @@ func TestPublishedSearchScopeAndLiteralPaginationPostgres(t *testing.T) {
 		{"searchable mug", 0, 20, 21, true}, {"SEARCHABLE MUG", 20, 1, 21, false},
 		{"mlb120", 0, 1, 1, false}, {"uniqueSKU", 0, 1, 1, false}, {"variationonly", 0, 1, 1, false},
 		{"nestedsku", 0, 1, 1, false}, {"MLB888", 0, 1, 1, false}, {"ABC123", 0, 1, 1, false}, {"sku:MLB120", 0, 1, 1, false}, {"%_", 0, 1, 1, false}, {"Batch_", 20, 1, 21, false},
-		{"no such item", 0, 0, 0, false}, {"", 0, 20, 23, true}, {"SEARCHABLE MUG", 40, 0, 21, false},
+		{"993001", 0, 0, 0, false}, {"bad-family-array", 0, 0, 0, false}, {"bad-title-object", 0, 0, 0, false},
+		{"993003", 0, 0, 0, false}, {"bad-title-array", 0, 0, 0, false}, {"bad-family-object", 0, 0, 0, false},
+		{"sku:993002", 0, 0, 0, false}, {"sku:bad-sku-object", 0, 0, 0, false}, {"sku:bad-sku-array", 0, 0, 0, false}, {"sku:993004", 0, 0, 0, false},
+		{"legitimate string", 0, 1, 1, false}, {"legitimate family", 0, 1, 1, false}, {"sku:legitsku", 0, 1, 1, false},
+		{"no such item", 0, 0, 0, false}, {"", 0, 20, 26, true}, {"SEARCHABLE MUG", 40, 0, 21, false},
 	} {
 		page, err := s.SearchPublished(ctx, owner, store, scope, tc.offset, tc.query, true)
 		if err != nil || page.Total == nil || *page.Total != int64(tc.total) || len(page.Items) != tc.n || page.HasMore != tc.more || page.SearchQuery != tc.query {

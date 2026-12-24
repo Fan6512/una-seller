@@ -65,6 +65,8 @@ let catalogCountFailure=false;
 let catalogOverrideTotal=null;
 let catalogFallbackFailure=false;
 const listingSearchRequests=[];
+const pendingListingSearches=[];
+let catalogChildProcessed=1;
 const lifecycleDescriptionRequests = [];
 const purchaseRequests = [];
 const purchaseFilters = [];
@@ -171,7 +173,7 @@ window.fetch = (path, options) => {
       if(options.method==="POST")catalogInitPosts++;
       if(catalogChildState==="idle")return Promise.resolve(Response.json({},{status:404}));
       return Promise.resolve(Response.json({id:"running-child",state:catalogChildState,total:2,discovered:2,scan_complete:true,
-        processed:1,saved:1,partial:catalogChildState==="completed"?1:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
+        processed:catalogChildProcessed,saved:catalogChildProcessed,partial:catalogChildState==="completed"?1:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
     }
     if(catalogPaginationFixture&&!searchParams.get("site")) {
       if(options.method==="POST")catalogInitPosts++;
@@ -188,6 +190,8 @@ window.fetch = (path, options) => {
     const q=searchParams.get("q");
     if(q){
       listingSearchRequests.push({q,offset,site:searchParams.get("site"),logistic:searchParams.get("logistic_type"),count:searchParams.get("include_total")==="1"});
+      if(q==="legacy-search")return Promise.resolve(Response.json({items:[{id:"MLBFAKE",title:"Must not show",status:"active"}],has_more:false,total:1}));
+      if(q==="slow-search"||q==="slow-scope")return new Promise(resolve=>pendingListingSearches.push({q,resolve,signal:options.signal}));
       const results=q==="no-match"?[]:q==="MLB999"?[{id:"MLB999",title:"Cached remote item",status:"active"}]:q==="sku:MLB999"?[{id:"MLB998",title:"Same code SKU",status:"active"}]:Array.from({length:21},(_,i)=>({id:"MLB"+(1000+i),title:"Fixture SKU "+i,status:"active"}));
       return Promise.resolve(Response.json({items:results.slice(offset,offset+20),search_query:q,search_kind:q==="MLB999"?"id":q.startsWith("sku:")?"sku":"all",has_more:offset+20<results.length,synced_at:null,...(searchParams.get("include_total")==="1"?{total:results.length}:{})}));
     }
@@ -1359,6 +1363,37 @@ try {
   assert(listingSearchInput()&&listingSearchRequests.at(-1)?.offset===0,"new search did not reset page");
   flushSync(()=>catalogButton("清空搜索").click());
   await waitFor(()=>document.querySelector(".published-gallery-card")?.textContent.includes("Fixture listing")&&!listingSearchInput().value&&!document.querySelector(".published-cover-button")?.disabled,"clear did not restore scope page");
+  await searchFor("legacy-search");
+  await waitFor(()=>catalogButton("重新读取商品列表")&&!catalogButton("重新读取商品列表").disabled,"old API echo not rejected");
+  assert(!document.body.textContent.includes("Must not show"),"legacy ignored query was shown as match");
+  await searchFor("slow-search");
+  await waitFor(()=>pendingListingSearches.length===1,"slow search not dispatched");
+  const oldQuery=pendingListingSearches.shift();
+  await searchFor("MLB999");
+  await waitFor(()=>document.querySelector(".published-gallery-card")?.textContent.includes("Cached remote item")&&oldQuery.signal.aborted,"query change did not cancel stale request");
+  oldQuery.resolve(Response.json({items:[{id:"MLBSTALE",title:"Old keyword result"}],search_query:"slow-search",total:1,has_more:false}));
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert(!document.body.textContent.includes("Old keyword result"),"late keyword overwrote current search");
+  await searchFor("slow-scope");
+  await waitFor(()=>pendingListingSearches.length===1,"slow scope search not dispatched");
+  const oldScope=pendingListingSearches.shift();
+  select("刊登站点和物流模式","MLB:fulfillment");
+  await waitFor(()=>oldScope.signal.aborted&&!listingSearchInput().value&&document.querySelector(".published-cover-button:not(:disabled)"),"scope switch did not clear/cancel search");
+  oldScope.resolve(Response.json({items:[{id:"MLBSTALE",title:"Old scope result"}],search_query:"slow-scope",total:1,has_more:false}));
+  await new Promise(resolve=>setTimeout(resolve,50));
+  assert(!document.body.textContent.includes("Old scope result"),"late scope response overwritten");
+  catalogPaginationFixture=true;catalogChildState="running";catalogParentState="running";
+  select("刊登站点和物流模式","MLB:remote");
+  await waitFor(()=>scopeBar().querySelector("[role=progressbar]"),"active sync fixture missing");
+  await searchFor("SKU");
+  await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("21 项")&&!catalogButton("下一页").disabled,"active search not ready");
+  const beforeProgress=listingSearchRequests.length;
+  catalogChildProcessed++;
+  await new Promise(resolve=>setTimeout(resolve,2200));
+  assert(listingSearchRequests.length===beforeProgress,"active sync progress repeated expensive search");
+  catalogPaginationFixture=false;catalogChildState="failed";catalogParentState="failed";
+  flushSync(()=>catalogButton("清空搜索").click());
+  await waitFor(()=>document.querySelector(".published-cover-button:not(:disabled)")&&!listingSearchInput().value,"clear pending search");
   assert(catalogInitPosts===0,"search dispatched unexpected sync");
   // Resume regular legacy fixture for the remaining interaction regressions.
 
