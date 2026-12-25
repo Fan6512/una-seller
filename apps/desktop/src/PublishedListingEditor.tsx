@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ensureStoreConnection, storeRequest } from "./stores";
+import { ensureStoreConnection, storeRequest, StoreRequestError } from "./stores";
 import type { Listing } from "./PublishedListingView";
 import { publishedMetadataLabel, publishedChoiceLabel } from "./publishedMetadataLabels";
 
@@ -22,7 +22,25 @@ type PriceAutomationObservation = {
   automation?: PriceAutomationResponse["automation"];
   deadline?: number;
   monotonicDeadline?: number;
+  reason?: string;
 };
+function automationFailure(error: unknown): string {
+  if (!(error instanceof StoreRequestError)) return "读取未得到确认，请稍后重新核验。";
+  switch (error.code) {
+    case "store_operations_paused": return "店铺已停用。";
+    case "listing_store_missing":
+    case "listing_site_unverified":
+    case "listing_price_automation_listing_missing":
+    case "listing_auth_changed": return "当前店铺、站点或商品身份未核实。";
+    case "listing_reauthorization":
+    case "listing_token_expired":
+    case "listing_platform_auth": return "授权或平台读取权限待核实。";
+    case "listing_refresh_unknown": return "授权刷新结果待核实。";
+    case "listing_rate_limited": return "官方限频，请稍后重新核验。";
+    case "listing_timeout": return "平台读取超时。";
+    default: return "平台未返回可确认的调价状态。";
+  }
+}
 function priceAutomationStateNow(read?: PriceAutomationObservation): PriceAutomationState {
   if (!read) return "loading";
   if (read.state === "inactive" || read.state === "not_applicable") {
@@ -144,7 +162,7 @@ function AttributeInput({ rule, value, change, displayChoice }: { rule: Rule; va
 }
 function classify(rule: Rule): string {
   if (ruleRequired(rule)) return "必填";
-  if (rule.tags?.conditional_required) return "条件必填 · 待平台判断";
+  if (rule.tags?.conditional_required) return "条件必填";
   return "选填";
 }
 function AttributeGroup({ title, fields, draft, onChange, display, displayChoice }: {
@@ -152,7 +170,8 @@ function AttributeGroup({ title, fields, draft, onChange, display, displayChoice
 }) {
   const [expanded, setExpanded] = useState(false);
   const visible = expanded ? fields : fields.filter((a) =>
-    ruleRequired(a) || a.tags?.conditional_required || Boolean(currentValue(draft, a))).slice(0, 18);
+    ruleRequired(a) || (!isFixed(a) && !a.tags?.hidden && (a.tags?.conditional_required || Boolean(currentValue(draft, a)))));
+
   return <div className="published-attr-group">
     <div className="published-attr-heading"><strong title={title}>{display(title)}</strong><small>{fields.length} 项属性</small></div>
     <div className="published-edit-grid">
@@ -165,9 +184,9 @@ function AttributeGroup({ title, fields, draft, onChange, display, displayChoice
     </div>
     {expanded
       ? <button type="button" className="published-inline-action"
-          onClick={() => setExpanded(false)}>收起选填属性</button>
+          onClick={() => setExpanded(false)}>收起其他属性</button>
       : fields.length > visible.length && <button type="button" className="published-inline-action"
-          onClick={() => setExpanded(true)}>显示其余 {fields.length - visible.length} 项选填属性</button>}
+          onClick={() => setExpanded(true)}>显示其余 {fields.length - visible.length} 项其他属性</button>}
   </div>;
 }
 export default function PublishedListingEditor({ listing, site, logistic, store, members, onDirtyChange }: Props) {
@@ -266,7 +285,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
     document.addEventListener("visibilitychange", expireIfNeeded);
     const timeout = setTimeout(() => {
       controller.abort();
-      setAutomationRead({ query: automationQuery, state: "unknown" });
+      setAutomationRead({ query: automationQuery, state: "unknown", reason: "平台读取超时。" });
     }, 12_000);
     const path = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings/" +
       encodeURIComponent(listing.id) + "/price-automation?" +
@@ -293,8 +312,8 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
       } else {
         setAutomationRead({ query: automationQuery, state: "unknown" });
       }
-    }).catch(() => {
-      if (!controller.signal.aborted) setAutomationRead({ query: automationQuery, state: "unknown" });
+    }).catch((error: unknown) => {
+      if (!controller.signal.aborted) setAutomationRead({ query: automationQuery, state: "unknown", reason: automationFailure(error) });
     }).finally(() => clearTimeout(timeout));
     return () => {
       controller.abort();
@@ -447,8 +466,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
         <button type="button" className="published-inline-action" onClick={() => setVersion((v) => v + 1)}>重新加载</button>
       </>}
       {rules && <>
-        <p className="published-hint">红色 * 为官方硬性必填。条件必填需要平台结合商品信息进一步判定。
-          数值及单位属性目前仅保存在草稿中，后续提交平台前必须转换为对应的 number / unit 结构。</p>
+        <p className="published-hint">* 必填 · 条件必填由平台根据实际商品判定。数值与单位仅保存本地草稿。</p>
         {missing.length > 0 && <p role="status" className="published-form-warning">
           目前缺少 {missing.length} 项可编辑必填：{missing.slice(0, 5).join("、")}{missing.length > 5 ? "等" : ""}。
         </p>}
@@ -507,7 +525,7 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
         {priceAutomation?.max_price != null ? " 最高价：" + priceAutomation.max_price + "。" : ""}
       </p>}
       {priceAutomationState === "unknown" && <p role="alert" className="published-form-warning published-price-automation-status">
-        无法核验平台自动调价状态，已锁定售价。
+        无法核验平台自动调价状态，已锁定售价。{currentAutomation?.reason || "请重新核验，确认未启用后才可编辑。"}
       </p>}
       {priceAutomationState === "inactive" && <p role="status" className="published-hint published-price-automation-status">
         已核验：未配置平台自动调价。此处仍仅保存本地草稿，不会修改线上价格。
@@ -518,8 +536,8 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
       <button type="button" className="published-inline-action" disabled={priceAutomationState === "loading"}
         onClick={() => setAutomationReload((old) => old + 1)}>重新核验价格状态</button>
       <div className="published-field-grid published-readonly-metrics">
-        <Field label="预期净回款" value="尚未接入平台回款数据"/>
-        <Field label="促销优惠" value="尚未接入平台促销数据"/>
+        <Field label="预期净回款" value="未接入平台净回款数据"/>
+        <Field label="促销优惠" value="未接入平台促销数据"/>
       </div>
       {members.length > 1 && <details className="published-detail-expand">
         <summary>查看本页同家族各款式（{members.length} 条）</summary>
