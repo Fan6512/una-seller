@@ -1310,11 +1310,12 @@ try {
   };
   assertToolbarHeight();
   assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
+  assert(document.hasFocus(), "orders fixture document is not focused");
   // Native document capture precedes React's focusin capture; document
   // bubbling follows it. Observe both without intercepting the real handler.
   let focusEntered = false;
   const captureFocus = event => {
-    if (event.target === focusTarget) {focusEntered = true; noteFocus("focusin-capture");}
+    if (event.target === focusTarget && event.isTrusted) {focusEntered = true; noteFocus("focusin-capture");}
   };
   const bubbleFocus = event => {
     if (event.target === focusTarget) noteFocus("focusin-bubble");
@@ -1329,6 +1330,7 @@ try {
     document.removeEventListener("focusin", bubbleFocus);
   }
   assert(focusEntered, "focus fixture did not deliver a new native focusin");
+  assert(document.hasFocus(), "orders fixture lost document focus during transition");
   assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
     "focused business control hidden under toolbar: active=" + document.activeElement?.id + ", target=" + focusTarget.getBoundingClientRect().top + ", header=" + header.getBoundingClientRect().bottom);
   window.scrollTo(0, 0);
@@ -2012,6 +2014,14 @@ test("scope changes discard delayed order results and a purchase conflict requir
           const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
         });
         await call("Runtime.enable");await call("Page.enable");
+        if(path==="orders-scope-fixture"){
+          // Headless CDP can report activeElement without a focused document,
+          // suppressing native focusin. Activate this isolated target and have
+          // Chrome emulate a focused/active page before the fixture executes.
+          // Keep the real DOM focus event and geometry assertions below.
+          await call("Page.bringToFront");
+          await call("Emulation.setFocusEmulationEnabled",{enabled:true});
+        }
         await call("Page.navigate",{url:`http://127.0.0.1:${port}/${path}`});
         let lastState;
         const result=await until(async()=>{
