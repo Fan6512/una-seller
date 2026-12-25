@@ -11,6 +11,12 @@ import (
 var ErrInvalidAfterSalesFilter = errors.New("invalid after-sales filter")
 
 type AfterSalesItem struct {
+	AfterSalesProduct
+	resourceType   string
+	parentSellerID string
+
+	CanReadClaimEvidence bool `json:"can_read_claim_evidence,omitempty"`
+
 	ReplyState        string     `json:"reply_state,omitempty"`
 	CanReply          bool       `json:"can_reply,omitempty"`
 	CanReadClaim      bool       `json:"can_read_claim,omitempty"`
@@ -182,41 +188,42 @@ func (s *Service) listAfterSales(ctx context.Context, owner, storeID, siteID, ki
 	}
 	rows, err := s.db.Query(ctx, `
 WITH events AS (
-    SELECT 'question'::text AS kind, owner_user_id, store_id::text AS store_id, site_id, seller_id,
+    SELECT 'question'::text AS kind, owner_user_id, store_id::text AS store_id, site_id, seller_id,parent_seller_id,
            resource_id, COALESCE(related_id,'') AS related_id, COALESCE(status,'') AS status,
            ''::text AS stage, ''::text AS claim_type, ''::text AS reason_code, COALESCE(body,'') AS body, COALESCE(translated_body,'') AS translated_body,
            COALESCE(answer,'') AS answer, COALESCE(direction,'') AS direction,
            created_at, checked_at, 'created'::text AS time_kind, NULL::timestamptz AS due_at, ''::text AS due_kind,
            false AS seller_mandatory, ''::text AS action_responsible,
-           ''::text AS claim_evidence, false AS evidence_current
+           ''::text AS claim_evidence, false AS evidence_current, ''::text AS resource_type
     FROM app.meli_customer_notifications
     WHERE topic='marketplace_questions'
     UNION ALL
-    SELECT 'message'::text, owner_user_id, store_id::text, site_id, seller_id,
+    SELECT 'message'::text, owner_user_id, store_id::text, site_id, seller_id,parent_seller_id,
            resource_id, COALESCE(related_id,''), COALESCE(status,''), ''::text, ''::text, ''::text,
            COALESCE(body,''), COALESCE(translated_body,''), COALESCE(answer,''),
            COALESCE(direction,''), created_at, checked_at, 'created'::text, NULL::timestamptz, ''::text,
-           false, ''::text, ''::text, false
+           false, ''::text, ''::text, false, ''::text
     FROM app.meli_customer_notifications
     WHERE topic='marketplace_messages'
     UNION ALL
-    SELECT 'claim'::text, owner_user_id, store_id::text, site_id, seller_id,
+    SELECT 'claim'::text, owner_user_id, store_id::text, site_id, seller_id,parent_seller_id,
            claim_id, COALESCE(related_id,''), COALESCE(status,''), COALESCE(stage,''), COALESCE(claim_type,''), COALESCE(reason_code,''),
            ''::text, ''::text, ''::text, ''::text,
            COALESCE(last_updated,checked_at), checked_at, 'updated'::text, `+claimDueSQL+`, CASE WHEN `+claimDueSQL+` IS NULL THEN '' WHEN n.due_at IS NOT NULL THEN 'resource' ELSE 'detail' END,
            COALESCE(seller_mandatory,false), COALESCE(action_responsible,''),
            COALESCE(claim_evidence,'unknown'),
-           claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at
+           claim_evidence_checked_at IS NOT NULL AND claim_evidence_checked_at=checked_at,resource_type
     FROM app.meli_claim_notifications n
 )
-SELECT kind,store_id,site_id,seller_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
-       created_at,checked_at,time_kind,due_at,due_kind,seller_mandatory,action_responsible,claim_evidence,evidence_current,
+SELECT kind,store_id,site_id,seller_id,parent_seller_id,resource_id,related_id,status,stage,claim_type,reason_code,body,translated_body,answer,direction,
+       created_at,checked_at,time_kind,due_at,due_kind,seller_mandatory,action_responsible,claim_evidence,evidence_current,resource_type,
  COALESCE((SELECT a.state FROM app.after_sales_replies a
  WHERE a.owner_user_id=e.owner_user_id AND a.store_id=e.store_id::uuid AND a.site_id=e.site_id AND a.seller_id=e.seller_id AND a.kind=e.kind
  AND a.conversation_id=CASE WHEN e.kind='message' THEN e.related_id ELSE e.resource_id END
  AND (a.revision=e.resource_id OR a.state IN ('unknown','reserved','verifying'))
  ORDER BY (a.state IN ('unknown','reserved','verifying')) DESC,a.created_at DESC LIMIT 1),''),
- COALESCE((SELECT c.operations_enabled AND NOT c.read_only_protection AND (e.kind<>'message' OR c.messages_enabled) FROM app.meli_store_connections c WHERE c.owner_user_id=e.owner_user_id AND c.id=e.store_id::uuid),false)
+ COALESCE((SELECT c.operations_enabled AND NOT c.read_only_protection AND (e.kind<>'message' OR c.messages_enabled) FROM app.meli_store_connections c WHERE c.owner_user_id=e.owner_user_id AND c.id=e.store_id::uuid),false),
+ COALESCE((SELECT c.operations_enabled AND c.status='connected' AND c.marketplaces_status='verified' AND c.seller_id=e.parent_seller_id AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=e.site_id AND m->>'user_id'=e.seller_id) AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'user_id'=e.seller_id AND m->>'site_id' IS DISTINCT FROM e.site_id) FROM app.meli_store_connections c WHERE c.owner_user_id=e.owner_user_id AND c.id=e.store_id::uuid),false)
 FROM events e
 WHERE owner_user_id=$1::uuid
   AND ($2='' OR store_id=$2)
@@ -234,13 +241,14 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 	items := make([]AfterSalesItem, 0, limit+1)
 	for rows.Next() {
 		var item AfterSalesItem
-		var allowed bool
-		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.SellerID, &item.ResourceID, &item.RelatedID,
+		var allowed, evidenceAllowed bool
+		if err := rows.Scan(&item.Kind, &item.StoreID, &item.SiteID, &item.SellerID, &item.parentSellerID, &item.ResourceID, &item.RelatedID,
 			&item.Status, &item.Stage, &item.ClaimType, &item.ReasonCode, &item.Body, &item.TranslatedBody, &item.Answer, &item.Direction,
 			&item.CreatedAt, &item.CheckedAt, &item.TimeKind, &item.DueAt, &item.DueKind, &item.SellerMandatory, &item.ActionResponsible,
-			&item.ClaimEvidence, &item.EvidenceCurrent, &item.ReplyState, &allowed); err != nil {
+			&item.ClaimEvidence, &item.EvidenceCurrent, &item.resourceType, &item.ReplyState, &allowed, &evidenceAllowed); err != nil {
 			return AfterSalesPage{}, err
 		}
+		item.CanReadClaimEvidence = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled && evidenceAllowed
 		item.CanReadClaim = item.Kind == "claim" && s.cfg.AfterSalesClaimMessagesEnabled
 		item.CanClaimActions = item.Kind == "claim" && s.cfg.AfterSalesClaimActionsEnabled
 		item.CanReply = item.Kind == "question" && s.cfg.AfterSalesAnswersEnabled && item.Status == "UNANSWERED" && item.Answer == "" && item.Body != ""
@@ -264,6 +272,20 @@ LIMIT $12`, owner, storeID, siteID, kind, status, afterAt, afterStore, afterSite
 	if len(items) > limit {
 		page.Items = items[:limit]
 		page.NextCursor = encodeAfterSalesCursorForPack(page.Items[len(page.Items)-1], packID)
+	}
+	rows.Close()
+	targets := make([]afterSalesProductTarget, 0, len(page.Items))
+	for i, item := range page.Items {
+		if relation := afterSalesProductRelation(item.Kind, item.resourceType); relation != "" {
+			targets = append(targets, afterSalesProductTarget{i, item.StoreID, item.SiteID, item.parentSellerID, item.SellerID, relation, item.RelatedID})
+		}
+	}
+	products, err := s.afterSalesProducts(ctx, owner, targets)
+	if err != nil {
+		return AfterSalesPage{}, err
+	}
+	for i := range page.Items {
+		page.Items[i].AfterSalesProduct = products[i]
 	}
 	return page, nil
 }

@@ -52,3 +52,46 @@
 .after-sales-claim-dialog-main section { display: grid; gap: 9px; }
 .after-sales-claim-dialog-footer { grid-column: 1 / -1; border-top: 1px solid var(--ui-outline); padding: 12px 0 0; margin-top: 18px; display: flex; align-items: center; justify-content: space-between; gap: 12px; color: var(--ui-muted); font-size: 12px; }
 @media (max-width: 740px) { .after-sales-claim-dialog { grid-template-columns: 1fr; gap: 16px; } .after-sales-claim-dialog-main { padding: 0; } }
+
+/* After-sales inbox: compact product rows, readable dialogue, no decorative cards. */
+.after-sales-page { gap: 10px; width: min(100%, 1280px); }
+.after-sales-page .page-heading p { display: none; }
+.after-sales-page .after-sales-filters label { min-width: 160px; font-size: 13px; }
+.after-sales-page .after-sales-tabs { padding: 3px; border: 0; border-radius: 9px; background: var(--ui-elevated); gap: 3px; }
+.after-sales-page .after-sales-tabs button { flex: 1; font-size: 15px; padding: 7px 12px; }
+.after-sales-page .after-sales-data-note { padding: 7px 10px; font-size: 13px; }
+.after-sales-inbox-list { border: 1px solid var(--ui-outline); border-radius: 10px; gap: 0; overflow: hidden; }
+.after-sales-summary { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(120px, auto); gap: 12px; align-items: center; min-height: 101px; padding: 12px 16px; border-bottom: 1px solid var(--ui-outline); cursor: pointer; background: var(--ui-surface); }
+.after-sales-summary:last-child { border-bottom: 0; }
+.after-sales-summary:hover, .after-sales-summary:focus-within { background: var(--ui-elevated); }
+.after-sales-thumb { display: grid; place-items: center; width: 64px; height: 64px; overflow: hidden; border: 1px solid var(--ui-outline); border-radius: 9px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 12px; flex-shrink: 0; }
+.after-sales-thumb img { width: 100%; height: 100%; object-fit: contain; }
+.after-sales-summary-content { display: grid; gap: 5px; min-width: 0; }
+.after-sales-summary-content strong { font-size: 16px; }
+.after-sales-summary-content span { color: var(--ui-muted); font-size: 13px; }
+.after-sales-summary-content p { margin: 0; font-size: 14px; }
+.after-sales-summary-content strong, .after-sales-summary-content span, .after-sales-summary-content p { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.after-sales-summary-status { display: grid; justify-items: end; gap: 5px; }
+.after-sales-summary-status time { font-size: 12px; color: var(--ui-muted); }
+.after-sales-summary-status .after-sales-status-tag { font-size: 13px; }
+.after-sales-product-strip { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
+.after-sales-product-strip strong { font-size: 16px; overflow-wrap: anywhere; }
+.after-sales-product-strip p { font-size: 13px; color: var(--ui-muted); overflow-wrap: anywhere; }
+.una-dialog:has(.after-sales-conversation-dialog), .una-dialog:has(.after-sales-question-detail) { width: min(880px, calc(100vw - 48px)); max-width: none; }
+.after-sales-conversation-dialog, .after-sales-question-detail { display: grid; gap: 12px; }
+.after-sales-conversation-dialog .after-sales-record-list { max-height: min(54vh, 620px); overflow-y: auto; }
+.after-sales-claim-dialog { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.after-sales-claim-dialog-main { padding: 0; }
+.after-sales-claim-details dl { grid-template-columns: repeat(2, minmax(0, 1fr)); font-size: 13px; }
+.after-sales-claim-dialog h3 { font-size: 16px; }
+.after-sales-record-body, .after-sales-record-answer p, .after-sales-record-answer textarea { font-size: 16px; }
+.after-sales-record-translation { font-size: 15px; }
+.after-sales-inbox-tools { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; color: var(--ui-muted); font-size: 13px; }
+.after-sales-inbox-tools input { font: inherit; min-height: 34px; padding: 4px 8px; border-radius: 8px; border: 1px solid var(--ui-control-border); background: var(--ui-surface); color: var(--ui-text); }
+.after-sales-inbox-tools p { flex-basis: 100%; margin: 0; }
+.after-sales-load-more { align-items: center; gap: 12px; color: var(--ui-muted); font-size: 13px; }
+@media(max-width: 700px) { .after-sales-summary { grid-template-columns: 48px minmax(0,1fr) 108px; gap: 8px; padding: 9px; } .after-sales-thumb { width: 48px; height:48px; } .after-sales-summary-status time { max-width: 110px; text-align: right; } }
+.after-sales-translation-control { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:var(--ui-muted); }
+.after-sales-translation-control p { flex-basis:100%; margin:0; }
+.after-sales-translation-language { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--ui-muted); }
+.after-sales-reputation-affected { color:#a6222c; background:#fdebeb; border-radius:6px; padding:4px 7px; font-size:13px; font-weight:600; }
