@@ -808,7 +808,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
           : section === "orders" ? null
-          : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
+          : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} availableVersion={updates.update?.version ?? null} />)
           : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)
           : !settings && <>
         <div className="workbench-header">

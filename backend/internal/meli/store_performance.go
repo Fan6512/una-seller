@@ -249,6 +249,10 @@ func (s *Service) ReadStorePerformance(ctx context.Context, owner, store string)
 		}
 		return nil
 	}
+	return s.readStorePerformanceForAuthorization(ctx, auth, recheck)
+}
+
+func (s *Service) readStorePerformanceForAuthorization(ctx context.Context, auth AuthorizedStore, recheck func() error) (StorePerformance, error) {
 	out := StorePerformance{Items: make([]StorePerformanceSite, 0, len(auth.Markets))}
 	if len(auth.Markets) == 0 {
 		return out, nil
