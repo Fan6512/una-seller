@@ -11,6 +11,7 @@ import (
 
 // Display metadata only; no mode here grants any business or publication permission.
 const storeModeUnknown = "undetermined"
+
 // Version 2 accepts only an explicitly verified additive mapping for display.
 // Retry formerly failed/paused observations once under the corrected contract.
 const storeModeEvidenceVersion = 2
