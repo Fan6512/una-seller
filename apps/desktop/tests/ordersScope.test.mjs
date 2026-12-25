@@ -1,6 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -500,14 +499,50 @@ try {
   const originalURL="https://http2.mlstatic.com/fixture-original.jpg";
   let dimensions=[120,90],copiedSizes=[],copiedText=[];
   const imageSource=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+  const nativeToBlob=HTMLCanvasElement.prototype.toBlob;
+  const copyTrace=[];
+  // Stage evidence only. The original 100×10ms wait, browser image loader,
+  // encoder, ClipboardItem promise and bitmap decode remain unchanged.
+  const trace=(stage,detail="")=>{
+    copyTrace.push({stage,detail,atMs:Math.round(performance.now())});
+    if(copyTrace.length>60)copyTrace.shift();
+  };
+  const copyDiagnostic=()=>({
+    events:copyTrace.slice(),copiedSizes:copiedSizes.slice(),copiedLinks:copiedText.length,
+    menu:!!document.querySelector(".orders-image-menu"),
+    manual:!!document.querySelector('input[aria-label="手动复制原图链接"]'),
+    notice:document.querySelector(".orders-notice")?.textContent?.slice(0,300)??"",
+  });
+  let finalCopyDiagnostic;
+  window.fixtureOriginalCopyDiagnostic=()=>finalCopyDiagnostic??copyDiagnostic();
+  HTMLCanvasElement.prototype.toBlob=function(callback,...args){
+    trace("canvas.toBlob:start",this.width+"x"+this.height);
+    return nativeToBlob.call(this,function(blob){
+      trace("canvas.toBlob:callback",blob?String(blob.size)+" bytes":"null");
+      try{return callback.call(this,blob);}
+      finally{trace("canvas.toBlob:callback-complete");}
+    },...args);
+  };
   window.Image=function(){
     const image=new nativeImage();
     Object.defineProperty(image,"src",{set(value){
-      if(!value){imageSource.set.call(image,"");return;}
+      if(!value){trace("image.src:cleared");imageSource.set.call(image,"");return;}
+      trace("image.src:set");
       assert(value===originalURL,"original-copy requested a thumbnail or unverified URL");
+      const load=image.onload,error=image.onerror;
+      if(load)image.onload=function(event){
+        trace("image.onload:start",this.naturalWidth+"x"+this.naturalHeight);
+        try{return load.call(this,event);}
+        finally{trace("image.onload:complete");}
+      };
+      if(error)image.onerror=function(event){
+        trace("image.onerror");
+        return error.call(this,event);
+      };
       const frame=document.createElement("canvas");frame.width=dimensions[0];frame.height=dimensions[1];
       frame.getContext("2d").fillRect(0,0,frame.width,frame.height);
       imageSource.set.call(image,frame.toDataURL("image/png"));
+      trace("image.src:assigned",dimensions.join("x"));
     },get(){return imageSource.get.call(image);}});
     return image;
   };
@@ -516,11 +551,26 @@ try {
   const menuAction=text=>[...document.querySelectorAll(".orders-image-menu button")].find(btn=>btn.textContent===text);
   try{
     installClipboard({write:async items=>{
-      const blob=await items[0].getType("image/png"),bitmap=await createImageBitmap(blob);
-      copiedSizes.push(bitmap.width+"x"+bitmap.height);bitmap.close();
+      trace("clipboard.write:start");
+      try{
+        trace("clipboard.getType:start");
+        const blob=await items[0].getType("image/png");
+        trace("clipboard.getType:complete",String(blob.size)+" bytes");
+        trace("createImageBitmap:start");
+        const bitmap=await createImageBitmap(blob);
+        trace("createImageBitmap:complete",bitmap.width+"x"+bitmap.height);
+        copiedSizes.push(bitmap.width+"x"+bitmap.height);bitmap.close();
+        trace("clipboard.write:mock-body-complete");
+      }catch(error){
+        trace("clipboard.write:rejected",error?.name??"Error");
+        throw error;
+      }
     },writeText:async value=>copiedText.push(value)});
-    openImageMenu();flushSync(()=>menuAction("复制主图原图").click());
+    openImageMenu();trace("original-copy:click",menuAction("复制主图原图").disabled?"disabled":"enabled");
+    flushSync(()=>menuAction("复制主图原图").click());
+    trace("original-copy:dispatched");
     await waitFor(()=>copiedSizes.length===1&&!document.querySelector(".orders-image-menu"),"verified original not copied");
+    trace("original-copy:verified");
     assert(copiedSizes[0]==="120x90","copied image lost decoding resolution");
     openImageMenu();flushSync(()=>menuAction("复制原图链接").click());
     await waitFor(()=>copiedText.length===1&&!document.querySelector(".orders-image-menu"),"verified original link not copied");
@@ -539,7 +589,9 @@ try {
     flushSync(()=>document.querySelector(".orders-image-menu").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     await waitFor(()=>!document.querySelector(".orders-image-menu"),"image menu ESC did not close");
   }finally{
+    finalCopyDiagnostic=copyDiagnostic();
     window.Image=nativeImage;
+    HTMLCanvasElement.prototype.toBlob=nativeToBlob;
     if(clipboardDescriptor)Object.defineProperty(navigator,"clipboard",clipboardDescriptor);else delete navigator.clipboard;
   }
   flushSync(()=>document.querySelector(".order-product-open").click());
@@ -1867,77 +1919,100 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const { port } = server.httpServer.address();
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
-    // Preserve the original order and listing fixture clock and viewport.
-    // Run actual monitor + Ding in a separate browser with real compositor frames.
+    const runFixture=async (path,browserProfile,viewport,fixtureBudget,processBudget)=>{
+      const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+        "--disable-background-timer-throttling","--disable-renderer-backgrounding",
+        ...viewport,"--remote-debugging-port=0",`--user-data-dir=${browserProfile}`,"about:blank"],{stdio:["ignore","ignore","pipe"]});
+      let diagnostics="", launchError, socket;
+      // The previous order-browser execFile imposed a 30s process cap,
+      // independent of its 15s fixture budget. Preserve that cap on CDP.
+      const processTimer=processBudget===undefined?undefined:setTimeout(()=>{
+        diagnostics=(diagnostics+"\n"+path+" exceeded browser process budget").slice(-6000);
+        if(browser.exitCode===null)browser.kill();
+      },processBudget);
+      browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-6000);});
+      browser.on("error",error=>{launchError=error;});
+      const until=async(fn,limit,message)=>{
+        const end=Date.now()+limit;
+        while(Date.now()<end){
+          if(launchError)throw launchError;
+          if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
+          const value=await fn();if(value&&Date.now()<=end)return value;
+          await sleep(50);
+        }
+        throw new Error(message+"\n"+diagnostics);
+      };
+      try{
+        const debugPort=await until(async()=>{
+          try{return (await readFile(join(browserProfile,"DevToolsActivePort"),"utf8")).split("\n")[0];}
+          catch{return null;}
+        },10_000,"Chrome CDP endpoint missing");
+        const target=await until(async()=>{
+          try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
+          catch{return null;}
+        },5000,"Chrome page target missing");
+        socket=new WebSocket(target.webSocketDebuggerUrl);
+        await new Promise((resolve,reject)=>{
+          socket.addEventListener("open",resolve,{once:true});
+          socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed")),{once:true});
+          socket.addEventListener("close",()=>reject(new Error("Chrome CDP socket closed before open")),{once:true});
+        });
+        let seq=0;const pending=new Map();
+        socket.addEventListener("close",()=>{
+          for(const {reject} of pending.values())reject(new Error("Chrome CDP socket closed: "+diagnostics));
+          pending.clear();
+        },{once:true});
+        socket.addEventListener("message",event=>{
+          const msg=JSON.parse(String(event.data));
+          if(msg.id&&pending.has(msg.id)){
+            const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+            if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+          }else if(msg.method==="Runtime.exceptionThrown"){
+            diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-6000);
+          }
+        });
+        const call=(method,params={})=>new Promise((resolve,reject)=>{
+          const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
+        });
+        await call("Runtime.enable");await call("Page.enable");
+        await call("Page.navigate",{url:`http://127.0.0.1:${port}/${path}`});
+        let lastState;
+        const result=await until(async()=>{
+          // Poll only actual terminal page state. A partial DOM, elapsed
+          // budget or browser exit is never evidence of a pass.
+          const response=await call("Runtime.evaluate",{expression:`(() => {
+            const status=document.body?.dataset.result;
+            return {status,error:document.body?.dataset.error??"",
+              text:status==="pass"||status==="fail"?document.body.innerText.slice(-1600):"",
+              copy:window.fixtureOriginalCopyDiagnostic?.()??null};
+          })()`,returnByValue:true});
+          lastState=response.result?.value;
+          return lastState?.status==="pass"||lastState?.status==="fail"?lastState:null;
+        },fixtureBudget,path+" did not complete").catch(error=>{
+          throw new Error(error.message+"\nLast fixture state:\n"+JSON.stringify(lastState));
+        });
+        assert.equal(result.status,"pass",path+": "+result.error+"\n"+result.text+
+          "\nOriginal-copy diagnostics:\n"+JSON.stringify(result.copy)+"\nChrome diagnostics:\n"+diagnostics);
+      }finally{
+        clearTimeout(processTimer);
+        socket?.close();
+        if(browser.exitCode===null){
+          const exited=new Promise(resolve=>browser.once("exit",resolve));
+          browser.kill();
+          await Promise.race([exited,sleep(3000)]);
+          if(browser.exitCode===null)browser.kill("SIGKILL");
+        }
+      }
+    };
+    // The original order fixture uses the default headless viewport and
+    // 15s completion budget, now on a real browser clock. Both fixtures
+    // retain independent browser profiles and all original assertions.
     const orderProfile=await mkdtemp(join(tmpdir(),"una-order-legacy-"));
     try{
-      const {stdout,stderr}=await promisify(execFile)(chrome,[
-        "--headless","--no-sandbox","--disable-background-networking",`--user-data-dir=${orderProfile}`,
-        "--enable-logging=stderr","--dump-dom","--virtual-time-budget=15000",`http://127.0.0.1:${port}/orders-scope-fixture`,
-      ],{timeout:30_000});
-      assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-1600)+"\nChrome diagnostics:\n"+stderr.slice(-3000));
+      await runFixture("orders-scope-fixture",orderProfile,["--enable-logging=stderr"],15_000,30_000);
     }finally{await rm(orderProfile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
-    // Ding's real spring uses requestAnimationFrame. The dump-dom virtual
-    // clock advances timers without compositor frames, so use CDP on normal time.
-    const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
-      "--disable-background-timer-throttling","--disable-renderer-backgrounding",
-      "--window-size=1440,900","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:["ignore","ignore","pipe"]});
-    let diagnostics="", launchError, socket;
-    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-6000);});
-    browser.on("error",error=>{launchError=error;});
-    const until=async(fn,limit,message)=>{
-      const end=Date.now()+limit;
-      while(Date.now()<end){
-        if(launchError)throw launchError;
-        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
-        const value=await fn();if(value)return value;
-        await sleep(50);
-      }
-      throw new Error(message+"\n"+diagnostics);
-    };
-    try{
-      const debugPort=await until(async()=>{
-        try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}
-        catch{return null;}
-      },10_000,"Chrome CDP endpoint missing");
-      const target=await until(async()=>{
-        try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
-        catch{return null;}
-      },5000,"Chrome page target missing");
-      socket=new WebSocket(target.webSocketDebuggerUrl);
-      await new Promise((resolve,reject)=>{
-        socket.addEventListener("open",resolve,{once:true});
-        socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed")),{once:true});
-      });
-      let seq=0;const pending=new Map();
-      socket.addEventListener("message",event=>{
-        const msg=JSON.parse(String(event.data));
-        if(msg.id&&pending.has(msg.id)){
-          const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
-          if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
-        }else if(msg.method==="Runtime.exceptionThrown"){
-          diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-6000);
-        }
-      });
-      const call=(method,params={})=>new Promise((resolve,reject)=>{
-        const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
-      });
-      await call("Runtime.enable");await call("Page.enable");
-      await call("Page.navigate",{url:`http://127.0.0.1:${port}/monitor-scope-fixture`});
-      const result=await until(async()=>{
-        const response=await call("Runtime.evaluate",{expression:"document.body?.dataset.result ? ({status:document.body.dataset.result,text:document.body.innerText.slice(-1600)}) : null",returnByValue:true});
-        return response.result?.value;
-      },65_000,"Chrome fixture did not complete");
-      assert.equal(result.status,"pass",result.text+"\nChrome diagnostics:\n"+diagnostics);
-    }finally{
-      socket?.close();
-      if(browser.exitCode===null){
-        const exited=new Promise(resolve=>browser.once("exit",resolve));
-        browser.kill();
-        await Promise.race([exited,sleep(3000)]);
-        if(browser.exitCode===null)browser.kill("SIGKILL");
-      }
-    }
+    // Monitor + Ding retain their original real compositor viewport/budget.
+    await runFixture("monitor-scope-fixture",profile,["--window-size=1440,900"],65_000);
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
