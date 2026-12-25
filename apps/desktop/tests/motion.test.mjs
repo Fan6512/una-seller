@@ -37,7 +37,7 @@ test("motion tokens and reduced motion are shared and loaded after workbench sty
   assert.match(css, /--motion-ease:\s*cubic-bezier/);
   assertReducedMotion(css);
   assert.ok(read("main.tsx").indexOf('import "./motion.css"') > read("main.tsx").indexOf('import "./workbench.css"'));
-  for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css"]) {
+  for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css", "operations.css", "operationsInformation.css"]) {
     assert.doesNotMatch(read(file), /\b(?:animation|transition)\s*:/, file);
   }
 });
@@ -77,7 +77,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // DS-03A: keep one visual contract; verify static colors and selectors without
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
-  "publishedListings.css", "operations.css", "accountSettings.css",
+  "publishedListings.css", "operations.css", "operationsInformation.css", "accountSettings.css",
   "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css", "afterSales.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));

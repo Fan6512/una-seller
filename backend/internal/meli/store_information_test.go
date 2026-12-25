@@ -64,7 +64,7 @@ func TestInformationChangesUseOnlyConfirmedBaseline(t *testing.T) {
 	now := time.Now().UTC()
 	makePerformance := func(level string, quota int64) *StorePerformance {
 		return &StorePerformance{
-			Items: []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: &StoreReputation{Level: level}, Capacity: &StoreListingCapacity{Quota: quota}}},
+			Items:               []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: &StoreReputation{Level: level}, Capacity: &StoreListingCapacity{Quota: quota}}},
 			ReputationCheckedAt: &now, CapacityCheckedAt: &now,
 		}
 	}
@@ -112,7 +112,7 @@ func TestInformationReputationMissingThenChangedKeepsBaseline(t *testing.T) {
 	finalAt := initial.Add(2 * time.Minute)
 	market := Marketplace{UserID: "8000", SiteID: "MLB", LogisticType: "remote"}
 	previous := &StorePerformance{
-		Items: []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: &StoreReputation{Level: "4_light_green"}, Capacity: &StoreListingCapacity{Quota: 0}}},
+		Items:               []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: &StoreReputation{Level: "4_light_green"}, Capacity: &StoreListingCapacity{Quota: 0}}},
 		ReputationCheckedAt: &initial, CapacityCheckedAt: &initial,
 	}
 	for _, repJSON := range []string{`{}`, `{"level_id":null}`, `{"level_id":"future_grade"}`} {
@@ -126,7 +126,7 @@ func TestInformationReputationMissingThenChangedKeepsBaseline(t *testing.T) {
 			t.Fatal("fixture did not reach incomplete #317 level shape")
 		}
 		observed := &StorePerformance{
-			Items: []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: reputation, Capacity: &StoreListingCapacity{Quota: 0}}},
+			Items:               []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: reputation, Capacity: &StoreListingCapacity{Quota: 0}}},
 			ReputationCheckedAt: &missingAt, CapacityCheckedAt: &missingAt,
 		}
 		reputationOK, capacityOK := completeInformationPerformance(observed)
@@ -144,7 +144,7 @@ func TestInformationReputationMissingThenChangedKeepsBaseline(t *testing.T) {
 		}
 	}
 	final := &StorePerformance{
-		Items: []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: &StoreReputation{Level: "5_green"}, Capacity: &StoreListingCapacity{Quota: 100}}},
+		Items:               []StorePerformanceSite{{Site: "MLB", Logistic: "remote", Reputation: &StoreReputation{Level: "5_green"}, Capacity: &StoreListingCapacity{Quota: 100}}},
 		ReputationCheckedAt: &finalAt, CapacityCheckedAt: &finalAt,
 	}
 	reputationOK, capacityOK := completeInformationPerformance(final)
