@@ -35,6 +35,7 @@ type claimMessage struct {
 
 type ClaimThread struct {
 	ReplyState        string `json:"reply_state,omitempty"`
+	DraftReceiptState string `json:"draft_receipt_state,omitempty"`
 	CanReply          bool   `json:"can_reply,omitempty"`
 	parent            string
 	checked           time.Time
@@ -51,8 +52,19 @@ func (t AfterSalesTarget) valid(owner, topic string) bool {
 	return validUUID(owner) && validUUID(t.Store) && validAfterSalesSiteID(t.Site) && t.Site != "" && t.Site != "CBT" && orderNumber(t.Seller) && t.Seller != "0" && notifications.ValidResourceID(topic, t.Resource)
 }
 
-func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesTarget) (ClaimThread, error) {
+func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesTarget, expected ...ReplyDraftEvidence) (ClaimThread, error) {
 	ctx = withStoreActionScope(ctx, owner, t.Store, storePlatformSideEffect, false)
+	var expectedContent []byte
+	if len(expected) > 1 {
+		return ClaimThread{}, ErrInvalidAfterSalesFilter
+	}
+	if len(expected) == 1 {
+		var ok bool
+		expectedContent, ok = expected[0].decoded("claim")
+		if !ok {
+			return ClaimThread{}, ErrInvalidAfterSalesFilter
+		}
+	}
 	if !t.valid(owner, "marketplace_claims") {
 		return ClaimThread{}, ErrInvalidAfterSalesFilter
 	}
@@ -168,6 +180,23 @@ func (s *Service) ClaimMessages(ctx context.Context, owner string, t AfterSalesT
 		return ClaimThread{}, err
 	}
 	result.Revision = fmt.Sprintf("%x", sha256.Sum256(snapshot))
+	// This optional local receipt evidence is not part of the thread
+	// fingerprint and does not authorize a retry by itself.
+	if len(expected) == 1 {
+		var matches int
+		var state string
+		var sameTurn bool
+		err := s.db.QueryRow(ctx, `SELECT count(*),COALESCE(min(state),''),COALESCE(bool_and(revision=$8),false)
+ FROM app.after_sales_replies WHERE owner_user_id=$1 AND store_id=$2 AND site_id=$3 AND seller_id=$4
+ AND kind='claim' AND conversation_id=$5 AND source_hash=$6 AND content_hash=$7`,
+			owner, t.Store, t.Site, t.Seller, t.Resource, replyHash(expected[0].Revision), expectedContent, result.turn).Scan(&matches, &state, &sameTurn)
+		if err != nil {
+			return ClaimThread{}, err
+		}
+		if matches == 1 && (state == "accepted" || (state == "rejected" && sameTurn && result.ReplyState == "rejected" && result.CanReply)) {
+			result.DraftReceiptState = state
+		}
+	}
 	return result, nil
 }
 

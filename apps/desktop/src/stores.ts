@@ -369,11 +369,13 @@ export function watchStoreList(listener: (items: StoreConnection[]) => void) {
   return () => { storeListeners.delete(listener); };
 }
 
-export function recheckAfterSalesReply(item: AfterSalesItem) {
+export type ReplyDraftEvidence = { revision: string; content_hash: string };
+
+export function recheckAfterSalesReply(item: AfterSalesItem, draft?: ReplyDraftEvidence) {
   return storeRequest<{ status: "accepted" }>("/api/v1/stores/after-sales/recheck", "POST",
     AbortSignal.timeout(20000), false,
     JSON.stringify({ kind: item.kind, store_id: item.store_id, site_id: item.site_id,
-      seller_id: item.seller_id, ...(item.kind === "message" ? { pack_id: item.related_id } : { resource_id: item.resource_id }) }),
+      seller_id: item.seller_id, ...(item.kind === "message" ? { pack_id: item.related_id } : { resource_id: item.resource_id }), ...(draft ? { draft } : {}) }),
     () => "尚未确认发送结果，请核对平台或稍后重新核验；不会重发");
 }
 
@@ -403,6 +405,7 @@ export function submitAfterSalesReply(item: AfterSalesItem, text: string, thread
 export type ClaimThread = {
   reply_state?: AfterSalesItem["reply_state"] | "rejected";
   ambiguous_messages?: boolean;
+  draft_receipt_state?: "accepted" | "rejected";
   can_reply?: boolean;
   revision: string; seller_role: string; receiver_role?: string;
   messages: { sender_role: string; receiver_role: string; date_created: string; message: string; translated_message: string }[];
@@ -499,9 +502,9 @@ export function recheckClaimAction(item: ClaimActionTarget) {
     claimActionError);
 }
 
-export function readClaimThread({ store_id, site_id, seller_id, resource_id }: AfterSalesItem, signal: AbortSignal) {
+export function readClaimThread({ store_id, site_id, seller_id, resource_id }: AfterSalesItem, signal: AbortSignal, draft?: ReplyDraftEvidence) {
   return storeRequest<ClaimThread>("/api/v1/stores/after-sales/claim-messages", "POST", signal, false,
-    JSON.stringify({ store_id, site_id, seller_id, resource_id }),
+    JSON.stringify({ store_id, site_id, seller_id, resource_id, ...(draft ? { draft } : {}) }),
     code => code === "after_sales_limited" ? "平台限流，请稍后再试" : "无法读取索赔对话，请检查授权及读取开关");
 }
 

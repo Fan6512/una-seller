@@ -474,8 +474,18 @@ func TestAfterSalesQuestionReplyRecoveryPostgres(t *testing.T) {
 				if err = fresh.RecheckAfterSalesReply(ctx, "00000000-0000-4000-8000-000000000001", "question", reply.AfterSalesTarget); !errors.Is(err, ErrReplyUnknown) {
 					t.Fatal("foreign owner", err)
 				}
-				if err = fresh.RecheckAfterSalesReply(ctx, c.owner, "question", reply.AfterSalesTarget); err != nil {
-					t.Fatal("manual recovery after exhaustion", err)
+				wrong := ReplyDraftEvidence{Revision: reply.Resource, ContentHash: fmt.Sprintf("%x", replyHash("different reply"))}
+				before := len(c.calls())
+				if err = fresh.RecheckAfterSalesReply(ctx, c.owner, "question", reply.AfterSalesTarget, wrong); !errors.Is(err, ErrReplyUnknown) || len(c.calls()) != before {
+					t.Fatal("unrelated local draft reached manual readback", err)
+				}
+				proof := ReplyDraftEvidence{Revision: reply.Resource, ContentHash: fmt.Sprintf("%x", replyHash(reply.Text))}
+				if err = fresh.RecheckAfterSalesReply(ctx, c.owner, "question", reply.AfterSalesTarget, proof); err != nil {
+					t.Fatal("matching manual recovery after exhaustion", err)
+				}
+				before = len(c.calls())
+				if err = fresh.RecheckAfterSalesReply(ctx, c.owner, "question", reply.AfterSalesTarget, proof); err != nil || len(c.calls()) != before {
+					t.Fatal("matching already-accepted local receipt must not issue another GET", err)
 				}
 				var attempt, count int
 				var last string

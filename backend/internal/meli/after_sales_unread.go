@@ -82,7 +82,7 @@ func (s *Service) prepareUnreadHints(ctx context.Context, job notifications.Job,
 		return notifications.VerifiedResource{}, messagePlatformFailure(err)
 	}
 	if len(packs) == 0 {
-		return notifications.VerifiedResource{}, notifications.ErrMessageOrderUnresolved
+		return notifications.VerifiedResource{}, notifications.ErrMessageUnreadEmpty
 	}
 	return notifications.VerifiedResource{Topic: job.Topic, SellerID: job.NotificationUserID, HintOnly: true,
 		Apply: func(ctx context.Context, tx notifications.LocalWriter) error {
@@ -116,7 +116,7 @@ func (s *Service) prepareUnreadHints(ctx context.Context, job notifications.Job,
 	SELECT (SELECT count(*) FROM candidates),(SELECT count(*) FROM written)`,
 				job.OwnerID, job.StoreID, job.ParentSellerID, job.NotificationUserID, packs, counts, observed).Scan(&matched, &written)
 			if err == nil && matched == 0 {
-				return notifications.ErrMessageOrderUnresolved
+				return notifications.ErrMessageUnreadUnmatched
 			}
 			return err
 		}}, nil
