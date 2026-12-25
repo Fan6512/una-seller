@@ -65,6 +65,10 @@ type OrderLine struct {
 	UnitPrice                   string                     `json:"unit_price"`
 	CurrencyID                  string                     `json:"currency_id"`
 	ImageURL                    string                     `json:"image_url,omitempty"`
+	OriginalImageSize           string                     `json:"original_image_size,omitempty"`
+	OriginalImageURL            string                     `json:"original_image_url,omitempty"`
+	CachedVariationAttributes   []OrderVariationAttribute  `json:"cached_variation_attributes,omitempty"`
+	PurchaseProduct             *OrderPurchaseProduct      `json:"purchase_product,omitempty"`
 }
 
 type OrderRecord struct {
@@ -999,16 +1003,28 @@ func (s *Service) authorizeOrderRead(ctx context.Context, owner, store string, s
 // Recheck the current mapping in the same statement that reads cached orders.
 // Shared projection used by both local and cross-store cached order reads.
 // Keep scanOrder's destinations in this same column order.
-const orderColumnsBase = `o.order_id,COALESCE(o.pack_id,''),o.status,o.currency_id,
+const orderColumnsStart = `o.order_id,COALESCE(o.pack_id,''),o.status,o.currency_id,
  trim_scale(o.total_amount)::text,o.date_created,o.last_updated,COALESCE(o.shipment_id,''),
  COALESCE((
    SELECT jsonb_agg(line.value || jsonb_build_object(
-     'listing_image_url',image.url,'cached_image_url',cached.url) ORDER BY line.pos)
+     'listing_image_url',image.url,'cached_image_url',cached.url,
+     'listing_original',image.confirmed->'pictures'->0,
+     'listing_thumbnail',image.confirmed->>'secure_thumbnail',
+     'listing_variation',(
+       SELECT CASE WHEN count(*)=1 THEN jsonb_agg(v)->0 END
+       FROM jsonb_array_elements(CASE WHEN jsonb_typeof(image.confirmed->'variations')='array' THEN image.confirmed->'variations' ELSE '[]'::jsonb END) v
+       WHERE COALESCE(line.value->>'variation_id','')<>'' AND v->>'id'=line.value->>'variation_id'
+     )`
+const orderColumnsRest = `) ORDER BY line.pos)
    FROM jsonb_array_elements(o.order_items) WITH ORDINALITY AS line(value,pos)
    LEFT JOIN LATERAL (
      SELECT COALESCE(NULLIF(p.details->>'secure_thumbnail',''),
        NULLIF(p.details->'pictures'->0->>'secure_url',''),
-       NULLIF(p.details->'pictures'->0->>'url','')) AS url
+       NULLIF(p.details->'pictures'->0->>'url','')) AS url,
+       CASE WHEN p.detail_unavailable_at IS NULL AND p.details @> '{"partial":false}'::jsonb
+         AND p.details->>'id'=p.listing_id AND p.details->>'site_id'=o.site_id
+         AND (COALESCE(p.details->>'user_logistic_type','')='' OR p.details->>'user_logistic_type'=o.logistic_type)
+         THEN p.details END AS confirmed
      FROM app.meli_published_listings p
      WHERE p.store_id=o.store_id AND p.site_id=o.site_id
        AND p.logistic_type=o.logistic_type AND p.listing_id=line.value->>'item_id'
@@ -1033,8 +1049,8 @@ const orderColumnsBase = `o.order_id,COALESCE(o.pack_id,''),o.status,o.currency_
  COALESCE(sla.sla_status,''),sla.expected_date,sla.checked_at,`
 
 // List and cross-store search never return the potentially large history array.
-const orderColumns = orderColumnsBase + ` CASE WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id THEN o.shipment_snapshot-'details' END`
-const orderDetailColumns = orderColumnsBase + ` CASE WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id THEN o.shipment_snapshot END`
+const orderColumns = orderColumnsStart + orderColumnsRest + ` CASE WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id THEN o.shipment_snapshot-'details' END`
+const orderDetailColumns = orderColumnsStart + `,'purchase_listing',image.confirmed` + orderColumnsRest + ` CASE WHEN o.shipment_snapshot->>'shipment_id'=o.shipment_id THEN o.shipment_snapshot END`
 
 const orderSelectPrefix = `WITH connection AS (` + orderConnection + `)
  SELECT `
@@ -1073,8 +1089,12 @@ func scanOrder(rows pgx.Rows, extra ...any) (OrderRecord, error) {
 	}
 	var lines []struct {
 		OrderLine
-		ListingURL string `json:"listing_image_url"`
-		CachedURL  string `json:"cached_image_url"`
+		ListingURL string          `json:"listing_image_url"`
+		CachedURL  string          `json:"cached_image_url"`
+		Original   json.RawMessage `json:"listing_original"`
+		Thumbnail  string          `json:"listing_thumbnail"`
+		Variant    json.RawMessage `json:"listing_variation"`
+		Purchase   json.RawMessage `json:"purchase_listing"`
 	}
 	if err := json.Unmarshal(items, &lines); err != nil {
 		return o, err
@@ -1089,6 +1109,14 @@ func scanOrder(rows pgx.Rows, extra ...any) (OrderRecord, error) {
 				break
 			}
 		}
+		line.OriginalImageURL = verifiedOrderOriginalPicture(line.Original, line.Thumbnail)
+		if line.OriginalImageURL != "" {
+			line.OriginalImageSize = orderEvidenceString(orderEvidenceObject(line.Original)["size"], 20)
+		}
+		if line.VariationAttributes == nil && !line.VariationAttributesConflict {
+			line.CachedVariationAttributes = verifiedOrderCachedVariation(line.Variant, line.VariationID)
+		}
+		line.PurchaseProduct = projectOrderPurchaseProduct(line.Purchase, line.Variant, line.VariationID)
 		o.Items = append(o.Items, line.OrderLine)
 	}
 	o.OrderItemsReviewRequired = orderItemsNeedReview(o.Items)

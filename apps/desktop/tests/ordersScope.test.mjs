@@ -81,7 +81,7 @@ let pauseListRead = false;
 const pausedLists = [];
 const statusReads = [];
 const order = { order_id: "102", status: "paid", order_items: [
-    { item_id: "MLB101", title: "Original title without translation", variation_id: "123", variation_attributes: [{name:"Color",value_name:"Red"}], quantity: 1, unit_price: "12", currency_id: "USD" },
+    { item_id: "MLB101", title: "Original title without translation", variation_id: "123", original_image_url:"https://http2.mlstatic.com/fixture-original.jpg",original_image_size:"120x90", variation_attributes: [{name:"Color",value_name:"Red"}], quantity: 1, unit_price: "12", currency_id: "USD" },
   ], total_amount: "67.23", currency_id: "USD", sales_amount_usd: "12.00",
   shipment_id: "87123456" };
 let slaFetchCount = 0;
@@ -479,11 +479,77 @@ try {
   await waitFor(() => document.querySelector(".desktop-toolbar-scope select[aria-label='订单店铺']"), "real portal missing");
   assert(document.querySelectorAll("select[aria-label='订单店铺']").length === 1 &&
     !document.querySelector(".orders-filters select"), "duplicate order filters");
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"]')?.value==="all"&&document.querySelector('select[aria-label="站点和物流模式"]')?.value==="all", "new login must default all/all");
+  assert(!document.querySelector(".orders-page .page-heading"),"duplicate order heading stayed visible");
+  assert(document.querySelector(".orders-search-toolbar .orders-heading-actions"),"actions not colocated with search");
+  {
+    const toolbar=document.querySelector(".orders-search-toolbar"),search=toolbar.querySelector(".orders-filter-search"),actions=toolbar.querySelector(".orders-heading-actions");
+    const bounds=toolbar.getBoundingClientRect(),searchBounds=search.getBoundingClientRect(),actionBounds=actions.getBoundingClientRect();
+    assert(actionBounds.left>=searchBounds.right&&Math.abs(actionBounds.right-bounds.right)<20,"search row actions are not right-aligned");
+  }
+  select("订单店铺","one");
+  select("站点和物流模式","MLB|remote");
   const filter = (label) => [...document.querySelectorAll(".orders-procurement-toolbar button")]
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
   await waitFor(() => document.querySelector(".orders-product-title")?.title?.includes("Color:Red"), "original title missing official variation");
   assert(getComputedStyle(document.querySelector(".orders-product-title")).cursor === "default", "title retained help/question cursor");
+  // Exercise the actual menu and PNG transformation without external traffic.
+  const clipboardDescriptor=Object.getOwnPropertyDescriptor(navigator,"clipboard");
+  const nativeImage=window.Image;
+  const originalURL="https://http2.mlstatic.com/fixture-original.jpg";
+  let dimensions=[120,90],copiedSizes=[],copiedText=[];
+  const imageSource=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+  window.Image=function(){
+    const image=new nativeImage();
+    Object.defineProperty(image,"src",{set(value){
+      if(!value){imageSource.set.call(image,"");return;}
+      assert(value===originalURL,"original-copy requested a thumbnail or unverified URL");
+      const frame=document.createElement("canvas");frame.width=dimensions[0];frame.height=dimensions[1];
+      frame.getContext("2d").fillRect(0,0,frame.width,frame.height);
+      imageSource.set.call(image,frame.toDataURL("image/png"));
+    },get(){return imageSource.get.call(image);}});
+    return image;
+  };
+  const installClipboard=value=>Object.defineProperty(navigator,"clipboard",{configurable:true,value});
+  const openImageMenu=()=>flushSync(()=>document.querySelector(".orders-image-list").dispatchEvent(new MouseEvent("contextmenu",{bubbles:true,cancelable:true,clientX:50,clientY:50})));
+  const menuAction=text=>[...document.querySelectorAll(".orders-image-menu button")].find(btn=>btn.textContent===text);
+  try{
+    installClipboard({write:async items=>{
+      const blob=await items[0].getType("image/png"),bitmap=await createImageBitmap(blob);
+      copiedSizes.push(bitmap.width+"x"+bitmap.height);bitmap.close();
+    },writeText:async value=>copiedText.push(value)});
+    openImageMenu();flushSync(()=>menuAction("复制主图原图").click());
+    await waitFor(()=>copiedSizes.length===1&&!document.querySelector(".orders-image-menu"),"verified original not copied");
+    assert(copiedSizes[0]==="120x90","copied image lost decoding resolution");
+    openImageMenu();flushSync(()=>menuAction("复制原图链接").click());
+    await waitFor(()=>copiedText.length===1&&!document.querySelector(".orders-image-menu"),"verified original link not copied");
+    assert(copiedText[0]===originalURL,"incorrect copied link");
+    dimensions=[60,45];
+    openImageMenu();flushSync(()=>menuAction("复制主图原图").click());
+    await waitFor(()=>document.querySelector('input[aria-label="手动复制原图链接"]')&&document.body.textContent.includes("无法核实或复制原图"),"size mismatch not explained");
+    assert(copiedSizes.length===1,"image smaller than verified evidence copied");
+    installClipboard({writeText(){throw Error("clipboard unavailable");}});
+    openImageMenu();flushSync(()=>menuAction("复制原图链接").click());
+    await waitFor(()=>document.querySelector('input[aria-label="手动复制原图链接"]')&&document.body.textContent.includes("复制链接失败"),"synchronous clipboard error lacked manual path");
+    installClipboard(undefined);
+    openImageMenu();flushSync(()=>menuAction("复制原图链接").click());
+    await waitFor(()=>document.querySelector('input[aria-label="手动复制原图链接"]')&&document.body.textContent.includes("复制链接失败"),"missing clipboard lacked manual path");
+    assert(document.querySelector('input[aria-label="手动复制原图链接"]').value===originalURL,"manual link altered verified URL");
+    flushSync(()=>document.querySelector(".orders-image-menu").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
+    await waitFor(()=>!document.querySelector(".orders-image-menu"),"image menu ESC did not close");
+  }finally{
+    window.Image=nativeImage;
+    if(clipboardDescriptor)Object.defineProperty(navigator,"clipboard",clipboardDescriptor);else delete navigator.clipboard;
+  }
+  flushSync(()=>document.querySelector(".order-product-open").click());
+  await waitFor(()=>document.querySelector(".order-purchase-dialog-host dialog[open]")&&document.querySelector(".order-purchase-facts"),"purchase evidence popup failed");
+  assert(document.querySelector(".order-purchase-dialog-host").textContent.includes("MLB101")&&document.querySelector(".order-purchase-dialog-host").textContent.includes("Color:Red"),"purchase product did not show exact order line");
+  const popup=document.querySelector(".order-purchase-dialog-host dialog");
+  flushSync(()=>popup.dispatchEvent(new Event("cancel",{cancelable:true})));
+  await waitFor(()=>!document.querySelector(".order-purchase-dialog-host"),"purchase popup ESC close failed");
+  assert(orderVariationText({variation_id:"123",cached_variation_attributes:[{name:"Color",value_name:"Blue"}]}).includes("Color:Blue（刊登缓存）"),"verified cached variant missing");
+  assert(!orderVariationText({variation_id:"123",variation_attributes:[],cached_variation_attributes:[{name:"Color",value_name:"Blue"}]}).includes("Blue"),"explicit empty direct evidence overridden");
   const originalLine = {...order.order_items[0]};
   const refreshRows = () => [...document.querySelectorAll(".orders-heading-actions button")].find(btn => btn.textContent === "刷新订单");
   order.order_items[0] = {...originalLine, title:"Long official title ".repeat(40)};
@@ -1478,6 +1544,8 @@ try {
   cloudHiddenSites = [...new Set(markets.map(m => m.site_id))].map(site_id => ({ store_id: initialStore, site_id }));
   siteSession++;
   renderShell("orders", true);
+  await waitFor(()=>document.querySelector('select[aria-label="订单店铺"]')?.options.length>1,"order stores unavailable");
+  select("订单店铺",initialStore);
   await waitFor(() => document.querySelector(".orders-page")?.textContent.includes("仍可查看全部站点的历史订单。"), "all-hidden order scope lacked recovery");
   const hiddenSiteSelect = document.querySelector('select[aria-label="站点和物流模式"]');
   assert(hiddenSiteSelect?.options.length === 1 && hiddenSiteSelect.value === "all" && storeSettingsButton(),
