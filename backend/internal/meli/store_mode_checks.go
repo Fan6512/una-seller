@@ -392,9 +392,9 @@ func (s *Service) collectStoreModeEvidence(ctx context.Context, auth AuthorizedS
 	if err := verify(); err != nil {
 		return failed("marketplace_mapping", err)
 	}
-	sites, err := s.readCBTMarketplaceSites(ctx, auth)
+	mapping, err := s.readCBTMarketplaceMapping(ctx, auth)
 	if err != nil {
 		return failed("marketplace_mapping", err)
 	}
-	return PublicationEvidence{Mode: publicationUnverified, Sites: sites, CheckedAt: time.Now().UTC()}, nil
+	return PublicationEvidence{Mode: publicationUnverified, Sites: mapping.existingSites, CheckedAt: time.Now().UTC()}, nil
 }

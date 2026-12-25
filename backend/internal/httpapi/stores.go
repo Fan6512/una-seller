@@ -538,6 +538,10 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/marketplaces/sync"); matched && storeID != "" && !strings.Contains(storeID, "/") {
+		a.syncStoreMarketplaces(w, r, storeID)
+		return
+	}
 	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/operating-mode/ensure"); matched && storeID != "" && !strings.Contains(storeID, "/") {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -591,6 +595,8 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, meli.ErrCBTProbeCooldown):
 			w.Header().Set("Retry-After", "10")
 			writeError(w, http.StatusTooManyRequests, "CBT account probe recently checked; retry later")
+		case errors.Is(err, meli.ErrCBTMarketplaceAdditions):
+			writeError(w, http.StatusConflict, "marketplace_additions_pending")
 		case errors.Is(err, meli.ErrCBTProbeStale):
 			writeError(w, http.StatusConflict, "CBT probe superseded by changed authorization or newer evidence; refresh the store list")
 		case err != nil:

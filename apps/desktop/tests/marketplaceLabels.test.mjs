@@ -16,7 +16,7 @@ test("unknown logistics values remain visible rather than being guessed", () => 
 });
 
 test("source site labels derive from the same regional names without inventing sales sites", () => {
-  for (const [site, name] of [["MLB","巴西"],["MLM","墨西哥"],["MLA","阿根廷"],["MLC","智利"],["MCO","哥伦比亚"]]) {
+  for (const [site, name] of [["MLB","巴西"],["MLM","墨西哥"],["MLA","阿根廷"],["MLC","智利"],["MCO","哥伦比亚"],["MPE","秘鲁"]]) {
     assert.equal(sourceSiteLabel(site), name + "站");
     assert.equal(marketplaceScopeLabel(site,"remote"), name + " · 自发货");
   }

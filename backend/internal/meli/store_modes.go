@@ -11,7 +11,9 @@ import (
 
 // Display metadata only; no mode here grants any business or publication permission.
 const storeModeUnknown = "undetermined"
-const storeModeEvidenceVersion = 1
+// Version 2 accepts only an explicitly verified additive mapping for display.
+// Retry formerly failed/paused observations once under the corrected contract.
+const storeModeEvidenceVersion = 2
 
 type storeModeSite struct {
 	SiteID                string `json:"site_id"`
@@ -163,7 +165,11 @@ func applyStoreModes(store *Store, owner string, record storeModeRecord) {
 		store.OperationModeRetryAt = record.leaseUntil
 		return
 	}
-	if record.scopeKey != scope || record.version != storeModeEvidenceVersion {
+	// Version 1 verified the exact same historical scope, and its valid
+	// display evidence remains truthful. Only unsuccessful old attempts
+	// receive a new retry budget from the corrected version.
+	if record.scopeKey != scope || (record.version != storeModeEvidenceVersion &&
+		!(record.version == 1 && record.state == "verified")) {
 		return
 	}
 	// A crashed fifth attempt also exhausts the budget after lease expiry.

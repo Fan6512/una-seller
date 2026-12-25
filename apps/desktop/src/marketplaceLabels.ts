@@ -4,6 +4,7 @@ export const SITE_NAMES: Readonly<Record<string, string>> = {
   MLA: "阿根廷",
   MLC: "智利",
   MCO: "哥伦比亚",
+  MPE: "秘鲁",
 };
 
 // Source-platform labels use the same regional names, with a site suffix.

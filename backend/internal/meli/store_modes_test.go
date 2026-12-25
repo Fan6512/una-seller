@@ -99,3 +99,41 @@ func TestStoreModeVersionAndFailure(t *testing.T) {
 		t.Fatal("disconnected store retained a current mode")
 	}
 }
+
+func TestVerifiedVersionOneStoreModeEvidenceIsRetained(t *testing.T) {
+	now := time.Now().Add(-time.Second)
+	retry := time.Now().Add(time.Minute)
+	st := Store{ID: "store", SellerID: "123", Status: "connected", MarketsStatus: "verified",
+		Marketplaces: []Marketplace{{UserID: "456", SiteID: "MLM", LogisticType: "remote"}}}
+	scope := storeModeScope("owner", st.ID, st.SellerID, st.Marketplaces)
+	sites, _ := json.Marshal([]storeModeSite{{"MLM", "remote", "CBT CN International Drop Shipping", "enabled"}})
+	record := storeModeRecord{scopeKey: scope, version: 1, state: "verified", checkedAt: &now, sitesJSON: sites}
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "verified" || st.OperationMode != "self_shipping" || st.ListingMode != "up" {
+		t.Fatal("valid version-one evidence unnecessarily invalidated")
+	}
+	st.Marketplaces[0].UserID = "789"
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "pending" || st.OperationMode != storeModeUnknown {
+		t.Fatal("changed child retained historical evidence")
+	}
+	st.Marketplaces[0].UserID = "456"
+	record.sitesJSON = []byte(`[{"site_id":"MPE","logistic_type":"remote","official_business_model":"unknown","user_product":"enabled"}]`)
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "pending" {
+		t.Fatal("invalid version-one evidence retained")
+	}
+	record.sitesJSON = sites
+	for _, state := range []string{"failed", "paused", "verifying"} {
+		record.state, record.attemptCount, record.retryAt, record.leaseUntil = state, 5, &retry, &now
+		applyStoreModes(&st, "owner", record)
+		if st.OperationModeStatus != "pending" {
+			t.Fatalf("version-one %s did not get new retry admission", state)
+		}
+	}
+	record.leaseUntil = &retry
+	applyStoreModes(&st, "owner", record)
+	if st.OperationModeStatus != "verifying" {
+		t.Fatal("live old lease did not block overlapping retry")
+	}
+}

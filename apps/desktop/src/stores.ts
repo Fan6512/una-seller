@@ -687,11 +687,40 @@ export async function ensureStoreOperatingMode(id: string, signal: AbortSignal) 
   );
 }
 
+export async function syncStoreMarketplaces(id: string): Promise<number> {
+  const lifetime = authLifetime();
+  const result = await storeRequest<{ added: number }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/marketplaces/sync",
+    "POST", AbortSignal.any([lifetime, AbortSignal.timeout(18_000)]), false,
+    JSON.stringify({ confirmed: true }), (code, status) => {
+      if (code === "marketplace_mapping_mismatch") return "官方站点存在减少、子账号变化或无效映射；未同步，请核实授权。";
+      if (code === "marketplace_sync_unknown") return "同步结果待核实，请先刷新店铺列表。";
+      if (code === "marketplace_sync_stale") return "当前授权或站点已变化，请刷新店铺列表。";
+      if (code === "store_operations_paused") return "店铺已停用，本次未同步。";
+      if (status === 429) return "近期已核实站点，请稍后再操作。";
+      if (status === 404) return "店铺不存在或无权限。";
+      if (status === 403) return "店铺授权已失效，请检查授权。";
+      return "同步未能确认，请刷新店铺列表后处理。";
+    },
+  );
+  lifetime.throwIfAborted();
+  if (!Number.isSafeInteger(result?.added) || result.added < 0 || result.added > 32) {
+    throw new Error("同步结果待核实，请先刷新店铺列表。");
+  }
+  return result.added;
+}
+
 export async function probeStorePublicationMode(id: string): Promise<PublicationEvidence> {
   const lifetime = authLifetime();
   return storeRequest<PublicationEvidence>(
     "/api/v1/stores/" + encodeURIComponent(id) + "/publication-mode/probe",
-    "POST", AbortSignal.any([lifetime, AbortSignal.timeout(55_000)]),
+    "POST", AbortSignal.any([lifetime, AbortSignal.timeout(55_000)]), false, undefined,
+    (code, status) => code === "marketplace_additions_pending" ? "官方有新增站点，请先同步站点，再核实刊登模式。"
+      : code === "store_operations_paused" ? "店铺已停用，本次未核实。"
+      : status === 429 ? "其他核实正在进行，请稍后操作。"
+      : status === 404 ? "店铺不存在或无权限。"
+      : status === 403 ? "此店铺需要检查授权。"
+      : "刊登模式核实失败，请刷新店铺列表后处理。",
   );
 }
 
