@@ -963,14 +963,8 @@ try {
   flushSync(() => familyMode.click());
   assert(familyMode.checked && document.querySelector(".published-expand-family"),
     "Family mode must restore its expansion control");
-  const pageSearch = document.querySelector('input[aria-label="搜索当前页"]');
-  input(pageSearch, "Guard B");
-  assert(document.querySelectorAll(".published-gallery-card").length === 1 &&
-    document.querySelector(".published-gallery-card")?.textContent.includes("Guard B"),
-    "shared search input did not filter the current page");
-  input(pageSearch, "");
-  assert(document.querySelectorAll(".published-gallery-card").length === 2,
-    "clearing current-page search did not restore the Family cards");
+  assert(!document.querySelector('input[type="search"]')&&document.querySelectorAll(".published-gallery-card").length===2,
+    "gallery must render supplied server results without a second page-local filter");
   await click(".published-expand-family", "1 个规格");
   const expansion = document.querySelector(".published-family-expansion");
   assert(expansion && document.querySelector('[aria-expanded="true"]').getAttribute("aria-controls") === expansion.id &&
