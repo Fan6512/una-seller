@@ -92,7 +92,7 @@ export type PublicationEvidence = {
 };
 
 export type Review = { listing_id?: string; reason: string; skippable: boolean };
-export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; total?:number };
+export type ListingPage = { items: Listing[]; has_more: boolean; synced_at: string | null; total?:number; search_query?:string; search_kind?:"id"|"all"|"sku" };
 export type ListingSyncTask = {
   id: string;
   run_id?: string;
@@ -206,6 +206,7 @@ export function listingErrorMessage(code: string, platformStatus?: number): stri
     case "listing_scan_restart_limit": return "扫描游标多次过期，已暂停自动同步，请核实后重新扫描";
     case "listing_scan_cursor_rejected": return "平台拒绝了当前扫描游标，可重新开始扫描，已保存的商品不会丢失";
     case "listing_rate_limited": return "美客多限制请求频率，请稍后继续";
+    case "listing_search_invalid": return "搜索条件无效，请输入不超过 120 个字符。";
     case "listing_timeout": return "商品请求超时，请稍后查看后台任务状态或重试读取";
     case "listing_transport": return "连接美客多时网络中断，请重试";
     case "listing_identity_mismatch": return "刊登归属与授权范围不一致，需要人工核实";
@@ -801,6 +802,8 @@ export async function loadListingPage(path: string, signal: AbortSignal, include
   const revision = session.listingRevision;
   const page = await storeRequest<ListingPage>(path+(includeTotal?"&include_total=1":""), "GET", signal, true);
   signal.throwIfAborted();
+  const query=new URLSearchParams(path.split("?")[1]).get("q");
+  if(query&&page.search_query!==query)throw new Error("服务端未确认搜索条件，请升级后端或重试。");
   if (session.listingRevision === revision) {
     session.pages.delete(path);
     session.pages.set(path, { page, expires: Date.now() + cacheTTL });

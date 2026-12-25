@@ -1,5 +1,6 @@
 // Only official metadata labels use this table. Never pass free-text draft values here.
 const commonLabels: Record<string, string> = {
+  "Cantidad de bandas": "条带数量", "Impuesto interno": "内部税", "Impuestos Internos": "内部税", IVA: "增值税",
   Brand: "品牌", Marca: "品牌", Model: "型号", Modelo: "型号",
   "Universal product code": "商品通用编码", "Código universal de producto": "商品通用编码",
   "Código universal do produto": "商品通用编码",

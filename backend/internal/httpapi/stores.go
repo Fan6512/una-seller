@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -720,7 +721,11 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 		return
 	}
 
-	query := r.URL.Query()
+	query, parseErr := url.ParseQuery(r.URL.RawQuery)
+	if parseErr != nil || len(query["q"]) > 1 {
+		writeListingError(w, http.StatusBadRequest, "listing_search_invalid", "invalid listing search")
+		return
+	}
 	scope := meli.ListingScope{Site: query.Get("site"), Logistic: query.Get("logistic_type")}
 	if scope.Site == "" {
 		scope.Site = "CBT"
@@ -738,7 +743,7 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 		offset = value
 	}
 
-	page, err := a.service.ListPublished(r.Context(), owner, store, scope, offset, query.Get("include_total") == "1")
+	page, err := a.service.SearchPublished(r.Context(), owner, store, scope, offset, query.Get("q"), query.Get("include_total") == "1")
 	if err == nil {
 		a.attachPublishedCategoryBreadcrumbs(&page)
 		setStoreReadTiming(w, authStart, readStart)
@@ -750,6 +755,8 @@ func (a storeAPI) publishedListings(w http.ResponseWriter, r *http.Request, owne
 	}
 	status, code, message := http.StatusBadGateway, "listing_unavailable", "published listings unavailable"
 	switch {
+	case errors.Is(err, meli.ErrListingSearchInvalid):
+		status, code, message = http.StatusBadRequest, "listing_search_invalid", "invalid listing search"
 	case errors.Is(err, meli.ErrStoreOperationsPaused):
 		status, code, message = http.StatusConflict, "store_operations_paused", "store operations paused"
 	case errors.Is(err, context.Canceled):

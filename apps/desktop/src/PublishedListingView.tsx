@@ -1,9 +1,8 @@
 import Icon from "./Icon";
 import { listingLifecycle } from "./listingLifecycle";
-import { Input } from "./ui";
 import { SegmentedControl } from "./uiInteractions";
 import { ProductImage } from "./ProductImage";
-import { Fragment, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { hasPublishedImageRecord, publishedCardImageFallbackUrl, publishedCardImageUrl, securePictureUrl } from "./publishedImageSource";
 import { expandedRowEnd, galleryColumns } from "./publishedGalleryLayout";
 import PublishedListingEditor from "./PublishedListingEditor";
@@ -161,7 +160,6 @@ function CardImage({ url, fallbackUrl, sourcePresent, className = "" }: { url?: 
 }
 
 export default function PublishedListingView({ items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
-  const [search, setSearch] = useState("");
   const [expandedKey, setExpandedKey] = useState("");
   const [variantKey, setVariantKey] = useState("");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -181,13 +179,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
     return Array.from(map.values());
   }, [items, mode]);
   const rowsByGroup = useMemo(() => new Map(mode === "family" ? groups.map(group => [group.key, skuRows(group.members)] as const) : []), [groups, mode]);
-  const visibleGroups = useMemo(() => {
-    const query = search.trim().toLocaleLowerCase();
-    return groups.filter((group) => !query || group.members.some((item) =>
-      [item.title, item.family_name, item.id, item.category_id, getSKU(item), item.user_product_id,
-        getFamily(item).id, ...(item.variations || []).map((v) => getSKU(item, v))]
-        .some((field) => String(field || "").toLocaleLowerCase().includes(query))));
-  }, [groups, search]);
+  const visibleGroups = groups;
   const active = groups.find((group) => group.members.some((member) => member.id === selectedId));
   const selected = active?.members.find((item) => item.id === selectedId);
   const expanded = mode === "family" ? visibleGroups.find((group) => group.key === expandedKey) : undefined;
@@ -226,6 +218,20 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
     onSelect("");
     setVariantKey("");
   }
+  useEffect(() => {
+    if (!selected) return;
+    const closeOnEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat ||
+          !detailRef.current?.getClientRects().length) return;
+      const target = event.target;
+      if (target instanceof Element && target.closest("dialog[open], [role=dialog], select, [role=combobox], [aria-expanded=true]")) return;
+      if (document.querySelector("dialog[open], [role=dialog][aria-modal=true]")) return;
+      event.preventDefault();
+      closeDetail();
+    };
+    window.addEventListener("keydown", closeOnEscape);
+    return () => window.removeEventListener("keydown", closeOnEscape);
+  }, [selected, allowDiscard, onSelect]);
   function switchMode(next: PublishedViewMode) {
     if (next === mode || !allowDiscard()) return;
     onModeChange(next);
@@ -243,9 +249,6 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
           { id: "family", label: "家族视图" }, { id: "listing", label: "刊登视图" },
         ]} />
       </div>
-      <label className="published-search"><span>搜索当前页</span>
-        <Input type="search" aria-label="搜索当前页" value={search} onChange={(e) => setSearch(e.target.value)}
-          placeholder="标题 / SKU / Family ID / 刊登 ID" /></label>
       <span className="published-browser-count">当前页 {items.length} 条刊登{mode === "family" ? " · " + groups.length + " 组" : ""}</span>
     </div>
     <div className={"published-browser-main" + (selected ? " has-detail" : "")}>
@@ -310,7 +313,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
             selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
             disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
-          <button type="button" aria-label="关闭商品详情" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
+          <button type="button" aria-label="关闭商品详情" title="关闭商品详情 (Esc)" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
         <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
       </aside>}
