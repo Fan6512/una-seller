@@ -546,7 +546,26 @@ export type AfterSalesTranslationLanguage = "zh" | "es" | "pt";
 export function translateAfterSalesText(text:string, target:AfterSalesTranslationLanguage,signal:AbortSignal) {
   return storeRequest<{text:string}>("/api/v1/stores/after-sales/translate", "POST", signal, false,
     JSON.stringify({text,target_language:target,confirmed_provider:true}),
-    code => code === "after_sales_limited" ? "翻译服务限流，请稍后手动重试" : "翻译未完成，原文与草稿保持不变。请核对翻译服务配置。");
+    (code, status) => {
+      switch (code) {
+        case "after_sales_translation_method": return "此接口仅支持用户主动发起翻译。";
+        case "after_sales_translation_invalid": return "请确认将本次文字提交给已配置的翻译服务，输入 1–500 字符并选择中文、西语或葡语。";
+        case "after_sales_translation_sensitive": return "请先去除订单号、联系方式、链接或凭据等敏感内容，再翻译所需文字。";
+        case "after_sales_translation_paragraphs": return "当前翻译服务不支持含空行的文字，请调整后手动重试。";
+        case "after_sales_translation_limited": return "本次翻译频率或字符额度已达上限，请稍后手动重试。";
+        case "after_sales_translation_busy": return "翻译服务正在处理或冷却，请稍后手动重试。";
+        case "after_sales_translation_rebind": return "账号翻译 Key 已失效，请进入账号管理重新绑定。";
+        case "after_sales_translation_unconfigured": return "请先在账号管理绑定个人翻译服务。";
+        case "after_sales_translation_config_unavailable": return "暂时无法读取当前账号翻译配置，请稍后手动重试。";
+        case "after_sales_translation_unavailable": return "翻译暂未成功，原文不变；未发送任何回复。";
+        default:
+          // Older servers may return human-readable error strings. Never
+          // surface arbitrary upstream content or automatically replay a POST.
+          if (status === 429) return "翻译服务限流，请稍后手动重试。";
+          if (status === 422 || status === 400) return "翻译输入未通过校验，请检查文字、语言及敏感内容。";
+          return "翻译未完成，原文与草稿保持不变。请核对翻译服务配置。";
+      }
+    });
 }
 
 export type AfterSalesClaimEvidence = {

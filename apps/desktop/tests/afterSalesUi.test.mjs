@@ -252,6 +252,22 @@ async function run() {
     button("采用译文到回复草稿").click();
     await expectState(()=>field().value==="novo"&&button("恢复原草稿"),"translate,translate,translate","explicit adoption preserves source");
     button("恢复原草稿").click();await expectState(()=>field().value==="新草稿","translate,translate,translate","restore source");
+    for (const [status,code,message] of [
+      [422,"after_sales_translation_sensitive","请先去除订单号"],
+      [429,"after_sales_translation_limited","频率或字符额度已达上限"],
+      [429,"after_sales_translation_busy","正在处理或冷却"],
+      [503,"after_sales_translation_unconfigured","绑定个人翻译服务"],
+      [503,"after_sales_translation_unavailable","翻译暂未成功"],
+    ]) {
+      const before=translations.length;
+      button("翻译为葡萄牙语").click();
+      const expected=Array(before+1).fill("translate").join(",");
+      await expectState(()=>translations.length===before+1,expected,"explicit translation error request");
+      translations[before].pending.resolve(Response.json({error:code,message:"private provider detail"},{status}));
+      await expectState(()=>field().value==="新草稿"&&document.body.innerText.includes(message)&&!button("采用译文到回复草稿")&&!document.body.innerText.includes("private provider detail")&&!button("翻译为葡萄牙语").disabled,expected,"precise error, preserved draft, no detail leakage");
+      await new Promise(resolve=>setTimeout(resolve,50));
+      await expectState(()=>translations.length===before+1,expected,"no automatic replay");
+    }
     return;
   }
   if (scenario === "claim-labels") {

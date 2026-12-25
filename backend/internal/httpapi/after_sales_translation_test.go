@@ -75,6 +75,13 @@ func TestAfterSalesDraftTranslationRouteRejectsWithoutPersonalProvider(t *testin
 		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("route status %d want %d, no-store %q", w.Code, tc.status, w.Header().Get("Cache-Control"))
 		}
+		expected := map[int]string{
+			405: "after_sales_translation_method", 400: "after_sales_translation_invalid",
+			422: "after_sales_translation_sensitive", 503: "after_sales_translation_unconfigured",
+		}[tc.status]
+		if expected != "" {
+			assertDraftTranslationError(t, w, tc.status, expected)
+		}
 	}
 	r := httptest.NewRequest(http.MethodPost, draftTranslationRoute, strings.NewReader(draftBody("Hola", "zh")))
 	r.Header.Set("Authorization", "Bearer synthetic")
@@ -128,14 +135,68 @@ func TestAfterSalesDraftTranslationOwnerAndQuota(t *testing.T) {
 			t.Fatal("owner draft was not translated")
 		}
 		w = draftRequest(t, handler, http.MethodPost, token, draftBody("你好", "es"))
-		if w.Code != 429 {
-			t.Fatal("immediate duplicate bypassed owner rate limit")
-		}
+		assertDraftTranslationError(t, w, 429, "after_sales_translation_limited")
 	}
 	for owner, service := range services {
 		if calls[owner] != 1 || len(service.cache) != 0 || len(service.pending) != 0 {
 			t.Fatal("unexpected duplicate or private text entered metadata cache")
 		}
+	}
+}
+
+func assertDraftTranslationError(t *testing.T, w *httptest.ResponseRecorder, status int, code string) {
+	t.Helper()
+	var payload map[string]string
+	if w.Code != status || json.Unmarshal(w.Body.Bytes(), &payload) != nil || len(payload) != 2 ||
+		payload["error"] != code || payload["message"] == "" {
+		t.Fatalf("expected translation error %d %s, got %d %s", status, code, w.Code, w.Body.String())
+	}
+}
+
+func TestAfterSalesDraftTranslationErrorCategories(t *testing.T) {
+	a := collectionAPI{store: &collections.Store{}, verifier: draftTranslationVerifier{}}
+	for _, tc := range []struct {
+		name, code string
+		status     int
+		err        error
+	}{
+		{"rebind", "after_sales_translation_rebind", 409, errAccountCredentialRebind},
+		{"config", "after_sales_translation_config_unavailable", 503, errors.New("private resolver detail")},
+		{"unconfigured", "after_sales_translation_unconfigured", 503, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := a.afterSalesDraftTranslation(func(context.Context, string) (*TranslationService, error) {
+				return nil, tc.err
+			})
+			w := draftRequest(t, h, http.MethodPost, "mock-a", draftBody("Hola", "zh"))
+			assertDraftTranslationError(t, w, tc.status, tc.code)
+			if strings.Contains(w.Body.String(), "private resolver detail") {
+				t.Fatal("resolver details leaked")
+			}
+		})
+	}
+	service := NewTranslationService("baidu", "", "", "mock-id", "mock-secret")
+	calls := 0
+	service.provider.(*baiduTranslationProvider).client.Transport = draftTranslationTransport(func(*http.Request) (*http.Response, error) {
+		calls++
+		return draftTestResponse(http.StatusBadGateway, `{"error_code":"private provider detail"}`)
+	})
+	handler := func() http.Handler {
+		return a.afterSalesDraftTranslation(func(context.Context, string) (*TranslationService, error) { return service, nil })
+	}
+	w := draftRequest(t, handler(), http.MethodPost, "mock-a", draftBody("你好\n\n谢谢", "es"))
+	assertDraftTranslationError(t, w, 422, "after_sales_translation_paragraphs")
+	service.providerGate <- struct{}{}
+	w = draftRequest(t, handler(), http.MethodPost, "mock-a", draftBody("Hola", "zh"))
+	<-service.providerGate
+	assertDraftTranslationError(t, w, 429, "after_sales_translation_busy")
+	if calls != 0 {
+		t.Fatal("invalid or busy translation unexpectedly dispatched")
+	}
+	w = draftRequest(t, handler(), http.MethodPost, "mock-a", draftBody("Hola", "zh"))
+	assertDraftTranslationError(t, w, 503, "after_sales_translation_unavailable")
+	if calls != 1 || strings.Contains(w.Body.String(), "private provider detail") {
+		t.Fatal("provider failure retried or disclosed provider details")
 	}
 }
 

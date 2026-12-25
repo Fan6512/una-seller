@@ -94,4 +94,4 @@
 .after-sales-translation-control { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:12px; color:var(--ui-muted); }
 .after-sales-translation-control p { flex-basis:100%; margin:0; }
 .after-sales-translation-language { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--ui-muted); }
-.after-sales-reputation-affected { color:#a6222c; background:#fdebeb; border-radius:6px; padding:4px 7px; font-size:13px; font-weight:600; }
+.after-sales-reputation-affected { color:var(--ui-danger); background:var(--ui-danger-bg); border-radius:6px; padding:4px 7px; font-size:13px; font-weight:600; }

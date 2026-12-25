@@ -181,13 +181,17 @@ func (s *TranslationService) translateAfterSalesDraft(ctx context.Context, targe
 	return translated, nil
 }
 
+func writeDraftTranslationError(w http.ResponseWriter, status int, code, message string) {
+	writeJSON(w, status, map[string]string{"error": code, "message": message})
+}
+
 func (a collectionAPI) afterSalesDraftTranslation(resolve draftTranslationResolver) http.HandlerFunc {
 	budget := &draftTranslationBudget{owners: make(map[string]draftTranslationUsage)}
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			writeDraftTranslationError(w, http.StatusMethodNotAllowed, "after_sales_translation_method", "此接口仅支持用户主动发起翻译")
 			return
 		}
 		owner, ok := a.owner(w, r)
@@ -204,20 +208,20 @@ func (a collectionAPI) afterSalesDraftTranslation(resolve draftTranslationResolv
 		decoder.DisallowUnknownFields()
 		if readErr != nil || !utf8.Valid(body) || decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF || !request.Confirmed ||
 			!validDraftTranslationText(request.Text) || (request.Target != "zh" && request.Target != "es" && request.Target != "pt") {
-			writeError(w, http.StatusBadRequest, "请确认将本次文字提交给已配置的翻译服务，输入 1–500 字符并选择中文、西语或葡语")
+			writeDraftTranslationError(w, http.StatusBadRequest, "after_sales_translation_invalid", "请确认将本次文字提交给已配置的翻译服务，输入 1–500 字符并选择中文、西语或葡语")
 			return
 		}
 		if draftTranslationSensitive.MatchString(request.Text) {
-			writeError(w, http.StatusUnprocessableEntity, "请先去除订单号、联系方式、链接或凭据等敏感内容，再翻译所需文字")
+			writeDraftTranslationError(w, http.StatusUnprocessableEntity, "after_sales_translation_sensitive", "请先去除订单号、联系方式、链接或凭据等敏感内容，再翻译所需文字")
 			return
 		}
 		if resolve == nil {
-			writeError(w, http.StatusServiceUnavailable, "请先在账号管理绑定个人翻译服务")
+			writeDraftTranslationError(w, http.StatusServiceUnavailable, "after_sales_translation_unconfigured", "请先在账号管理绑定个人翻译服务")
 			return
 		}
 		release, allowed := budget.acquire(owner, utf8.RuneCountInString(request.Text), time.Now())
 		if !allowed {
-			writeError(w, http.StatusTooManyRequests, "本次翻译频率或字符额度已达上限，请稍后手动重试")
+			writeDraftTranslationError(w, http.StatusTooManyRequests, "after_sales_translation_limited", "本次翻译频率或字符额度已达上限，请稍后手动重试")
 			return
 		}
 		defer release()
@@ -228,23 +232,23 @@ func (a collectionAPI) afterSalesDraftTranslation(resolve draftTranslationResolv
 		service, err := resolve(ctx, owner)
 		switch {
 		case errors.Is(err, errAccountCredentialRebind):
-			writeError(w, http.StatusConflict, "账号翻译 Key 已失效，请进入账号管理重新绑定")
+			writeDraftTranslationError(w, http.StatusConflict, "after_sales_translation_rebind", "账号翻译 Key 已失效，请进入账号管理重新绑定")
 			return
 		case err != nil:
-			writeError(w, http.StatusServiceUnavailable, "无法读取当前账号翻译配置")
+			writeDraftTranslationError(w, http.StatusServiceUnavailable, "after_sales_translation_config_unavailable", "无法读取当前账号翻译配置")
 			return
 		case service == nil:
-			writeError(w, http.StatusServiceUnavailable, "请先在账号管理绑定个人翻译服务")
+			writeDraftTranslationError(w, http.StatusServiceUnavailable, "after_sales_translation_unconfigured", "请先在账号管理绑定个人翻译服务")
 			return
 		}
 		translated, err := service.translateAfterSalesDraft(ctx, request.Target, request.Text)
 		switch {
 		case errors.Is(err, errDraftTranslationBusy):
-			writeError(w, http.StatusTooManyRequests, "翻译服务正在处理或冷却，请稍后手动重试")
+			writeDraftTranslationError(w, http.StatusTooManyRequests, "after_sales_translation_busy", "翻译服务正在处理或冷却，请稍后手动重试")
 		case errors.Is(err, errDraftTranslationParagraphs):
-			writeError(w, http.StatusUnprocessableEntity, "当前翻译服务不支持含空行的文字，请调整后手动重试")
+			writeDraftTranslationError(w, http.StatusUnprocessableEntity, "after_sales_translation_paragraphs", "当前翻译服务不支持含空行的文字，请调整后手动重试")
 		case err != nil:
-			writeError(w, http.StatusServiceUnavailable, "翻译暂未成功，原文不变；未发送任何回复")
+			writeDraftTranslationError(w, http.StatusServiceUnavailable, "after_sales_translation_unavailable", "翻译暂未成功，原文不变；未发送任何回复")
 		default:
 			writeJSON(w, http.StatusOK, map[string]string{"text": translated})
 		}
