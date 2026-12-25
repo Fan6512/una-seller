@@ -8,6 +8,7 @@ import { Dialog, Tooltip } from "./uiInteractions";
 import { authLifetime } from "./auth";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import { storeDisplayName } from "./storeDisplayName";
+import { marketplaceSiteLabel } from "./marketplaceLabels";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
   recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, type ReplyDraftEvidence, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList,
@@ -18,9 +19,6 @@ const kindLabels: Record<AfterSalesKind, string> = {
   question: "售前问答",
   message: "售后消息",
   claim: "投诉与纠纷",
-};
-const siteLabels: Record<string, string> = {
-  MLB: "巴西", MLM: "墨西哥", MLA: "阿根廷", MLC: "智利", MCO: "哥伦比亚",
 };
 const statusLabels: Record<string, string> = {
   ON_HOLD: "暂停答复",
@@ -230,7 +228,7 @@ function ReplyEditor({ item, recipient, thread, onBusyChange }: {
   if (step === "closed") return <div><Button variant="outline" onClick={() => setStep("edit")}>{text ? "继续编辑回复" : "回复"}</Button></div>;
   return <section className="after-sales-record-answer" aria-label="回复编辑" data-motion-entry="content">
     {step === "edit" && result && <p role="status">{result}</p>}
-    <span>{recipient} · {item.site_id} · 记录 {item.resource_id}</span>
+    <span>{recipient} · {marketplaceSiteLabel(item.site_id)} · 记录 {item.resource_id}</span>
     {step === "edit" ? <>
       <textarea autoFocus aria-label="回复正文" rows={4} value={text} onChange={e => editText(e.currentTarget.value)} />
       <span>{length} / 2000 字符 · 关闭当前详情保留未发送草稿（本次登录）</span>
@@ -350,7 +348,7 @@ function AfterSalesRecord({ item, storeName, onOpenConversation, onOpenClaim, pa
       <time>{item.time_kind === "updated" ? "平台更新 " : "创建 "}{formatBeijing(item.created_at)}</time>
     </div>
     <div className="after-sales-record-scope">
-      {storeName} · {siteLabels[item.site_id] || item.site_id} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
+      {storeName} · {marketplaceSiteLabel(item.site_id)} · {item.related_id ? "关联 " + item.related_id : "无关联编号"}
       <RecordIdentifier item={item} prefix="记录 ID：" />
       {onOpenConversation && item.kind === "message" && /^[0-9]{1,30}$/.test(item.related_id) && item.related_id !== "0" &&
         /^[0-9]{1,30}$/.test(item.seller_id) && item.seller_id !== "0" &&
@@ -395,7 +393,7 @@ function ClaimDetail({ item, storeName, close }: { item: AfterSalesItem; storeNa
   const [composing, setComposing] = useState(false);
   const [error, setError] = useState("");
   const closeDisabled = readBusy || replyBusy || actionBusy || composing;
-  return <Dialog open title="投诉与纠纷详情" description={storeName + " · " + (siteLabels[item.site_id] || item.site_id) + " · 索赔 " + item.resource_id}
+  return <Dialog open title="投诉与纠纷详情" description={storeName + " · " + marketplaceSiteLabel(item.site_id) + " · 索赔 " + item.resource_id}
     closeDisabled={closeDisabled} onRequestClose={close}
     onUnavailable={close} onCloseFailure={() => setError("暂时无法关闭详情，请稍后重试。")}>
     <div className="after-sales-claim-dialog"
@@ -407,7 +405,7 @@ function ClaimDetail({ item, storeName, close }: { item: AfterSalesItem; storeNa
         <h3>订单与索赔</h3>
         <dl>
           <dt>店铺</dt><dd>{storeName}</dd>
-          <dt>站点</dt><dd>{siteLabels[item.site_id] || item.site_id}</dd>
+          <dt>站点</dt><dd>{marketplaceSiteLabel(item.site_id)}</dd>
           <dt>关联资源</dt><dd>{item.related_id || "待核实"}</dd>
           <dt>关联订单 / 商品</dt><dd>待核实</dd>
           <dt>状态</dt><dd>{statusLabels[item.status] || item.status || "待核实"}</dd>
@@ -628,7 +626,7 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
         <Select size="compact" aria-label="售后站点" value={effectiveSite}
           onChange={(event) => { setConversation(null); setSiteId(event.currentTarget.value); }}>
           <option value="">全部站点</option>
-          {siteOptions.map((site) => <option key={site} value={site}>{siteLabels[site] || site}</option>)}
+          {siteOptions.map((site) => <option key={site} value={site}>{marketplaceSiteLabel(site)}</option>)}
         </Select>
       </label>
     </div>
@@ -649,14 +647,14 @@ export default function AfterSalesPage({ initialConversation = null }: { initial
     {!reading && !conversation && kind === "message" && unreadHints.length > 0 && <section className="after-sales-record-list" aria-label="上次观察的未读消息提示">
       <p className="after-sales-data-note">最近 50 个已核实订单包的未读提示（上次观察，未读状态待确认；不代表当前未读状态）。后台不读取正文，也不自动标记已读。</p>
       {unreadHints.map(hint => <div className="after-sales-record-scope" key={JSON.stringify([hint.store_id, hint.site_id, hint.seller_id, hint.pack_id])}>
-        <span>{storeNames.get(hint.store_id) ?? hint.store_id} · {siteLabels[hint.site_id] || hint.site_id} · 订单包 {hint.pack_id}</span>
+        <span>{storeNames.get(hint.store_id) ?? hint.store_id} · {marketplaceSiteLabel(hint.site_id)} · 订单包 {hint.pack_id}</span>
         <span>上次观察 {hint.unread_count} 条未读 · {formatBeijing(hint.observed_at)}</span>
         <button type="button" className="refresh-button" onClick={() => setConversation({ storeId: hint.store_id, siteId: hint.site_id, sellerId: hint.seller_id, packId: hint.pack_id })}>查看本单消息</button>
       </div>)}
     </section>}
     {conversation && <div className="after-sales-record-scope" role="group" aria-label="当前订单包">
       <button type="button" className="refresh-button" onClick={() => setConversation(null)}>返回消息列表</button>
-      <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {siteLabels[conversation.siteId] || conversation.siteId}
+      <span>{storeNames.get(conversation.storeId) ?? conversation.storeId} · {marketplaceSiteLabel(conversation.siteId)}
         {" · 订单包 "}{conversation.packId}</span>
       {!reading && <span role="status">
         {refreshState.kind === "syncing" ? "正在从美客多补齐，先显示已保存记录"
