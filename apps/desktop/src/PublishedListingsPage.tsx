@@ -10,7 +10,7 @@ import PublishedListingView, { type PublishedViewMode } from "./PublishedListing
 import { listingSyncAggregateProgress, listingSyncPercent, listingSyncTaskPercent, listingSyncCountLabel, listingSyncScopeCounts } from "./listingSyncProgress";
 import { usePublishedDraftGuard } from "./publishedDraftGuard";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
-import { Button, Select } from "./ui";
+import { Button, Input, Select } from "./ui";
 import { marketplaceScopeLabel } from "./marketplaceLabels";
 import type { CopyTaskStore } from "./copyTaskStore";
 
@@ -337,6 +337,9 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
 }) {
   const [offset, setOffset] = useState(0);
+  const [searchDraft,setSearchDraft]=useState("");
+  const [query,setQuery]=useState("");
+  const searchActive=useRef(false);
   const [revision, setRevision] = useState(0);
   const [total,setTotal]=useState<number|null>(null);
   const [totalCurrent,setTotalCurrent]=useState(false);
@@ -358,7 +361,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   const [reading, setReading] = useState(true);
   const [site, logistic = ""] = scope.split(":");
   const path = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings?" +
-    new URLSearchParams({ site, logistic_type: logistic }).toString();
+    new URLSearchParams({ site, logistic_type: logistic, ...(query?{q:query}:{}) }).toString();
   const taskPath = "/api/v1/stores/" + encodeURIComponent(store) + "/published-listings/sync?" +
     new URLSearchParams({ site, logistic_type: logistic }).toString();
   const pagePath = path + "&offset=" + offset;
@@ -384,7 +387,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
         // All settled/paused child states can have a committed prefix, not
         // only completed. Recount once per observed id/state transition.
         if(decision.count)countRequested.current=true;
-        if(decision.refresh){
+        if(decision.refresh&&(!searchActive.current||decision.count)){
           invalidateListingPages(store);
           setRevision(value=>value+1);
         }
@@ -461,6 +464,16 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     });
     return () => controller.abort();
   }, [pagePath, revision, store]);
+
+  function submitSearch(value:string) {
+    const next=value.trim();
+    if(Array.from(next).length>120||busy||!allowDiscard())return;
+    setSearchDraft(next);
+    searchActive.current=!!next;
+    countRequested.current=true;
+    setTotal(null);setTotalCurrent(false);setSelectedId("");setOffset(0);setReading(true);
+    setQuery(next);setRevision(value=>value+1);
+  }
 
   async function sync(restart = false, skip?: Review, retryReview?: Review) {
     if (storePaused || installingUpdate || active.current) return;
@@ -568,8 +581,15 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
       onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); countRequested.current=true;setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
+    <form className="published-browser-toolbar" onSubmit={e=>{e.preventDefault();submitSearch(searchDraft);}}>
+      <label className="published-search"><span>搜索本站点全部已保存商品</span>
+        <Input type="search" aria-label="搜索本站点全部商品" value={searchDraft} onChange={e=>setSearchDraft(e.target.value)} maxLength={120} placeholder="商品 ID / 标题 / SKU" title="完整商品 ID 优先查找；仅查 SKU 可输入 sku:商品规格码" /></label>
+      <Button type="submit" disabled={busy}>搜索</Button>
+      {(searchDraft||query)&&<Button type="button" disabled={busy} onClick={()=>submitSearch("")}>清空搜索</Button>}
+      {page?.search_kind==="id"&&query&&<Button type="button" onClick={()=>submitSearch("sku:"+query)} disabled={busy}>按 SKU 查找同名编码</Button>}{query&&<span role="status">{page?.search_kind==="id"?"精确商品 ID":page?.search_kind==="sku"?"SKU 匹配":"匹配"}“{query}”{total!==null?` · ${total} 条${totalCurrent&&!taskActive?"":"（上次核实）"}`:""}</span>}
+    </form>
     {reading && <p role="status">{page ? "正在更新已保存商品…" : "正在读取已保存商品…"}</p>}
-    {!reading && page?.items.length === 0 && <p>此范围暂无已保存商品。</p>}
+    {!reading && page?.items.length === 0 && <p>{query?"本站点已保存商品中没有匹配项。":"此范围暂无已保存商品。"}</p>}
     {!!page?.items.length && <PublishedListingView
       key={pagePath} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
       copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}

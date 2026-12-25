@@ -13,9 +13,11 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 var (
+	ErrListingSearchInvalid                = errors.New("invalid listing search")
 	ErrListingAuthorizationChanged         = errors.New("listing authorization snapshot changed")
 	ErrListingReviewChanged                = errors.New("listing review changed or cannot be skipped")
 	ErrListingIdentity                     = errors.New("marketplace listing identity mismatch")
@@ -50,6 +52,8 @@ type ListingPage struct {
 	CBTCategoryIDs []string          `json:"-"`
 	HasMore        bool              `json:"has_more"`
 	Total          *int64            `json:"total,omitempty"`
+	SearchQuery    string            `json:"search_query,omitempty"`
+	SearchKind     string            `json:"search_kind,omitempty"`
 	SyncedAt       *time.Time        `json:"synced_at"`
 }
 
@@ -93,25 +97,102 @@ func (s *Service) ListPublished(ctx context.Context, owner, store string, scope 
 }
 
 func (s *Service) listPublishedFromSnapshot(ctx context.Context, owner, store string, scope ListingScope, offset int, row tokenSnapshot, seller string, includeTotal ...bool) (ListingPage, error) {
-	page := ListingPage{Items: []json.RawMessage{}}
-	wantTotal := len(includeTotal) > 0 && includeTotal[0]
+	return s.listPublishedFiltered(ctx, owner, store, scope, offset, row, seller, "", len(includeTotal) > 0 && includeTotal[0], false)
+}
+
+// SearchPublished only searches already cached listings in the selected authorization scope.
+func (s *Service) SearchPublished(ctx context.Context, owner, store string, scope ListingScope, offset int, query string, includeTotal bool) (ListingPage, error) {
+	query = strings.TrimSpace(query)
+	if !utf8.ValidString(query) || utf8.RuneCountInString(query) > 120 || strings.ContainsRune(query, 0) ||
+		(strings.HasPrefix(strings.ToLower(query), "sku:") && strings.TrimSpace(query[4:]) == "") {
+		return ListingPage{}, ErrListingSearchInvalid
+	}
+	if query == "" {
+		return s.ListPublished(ctx, owner, store, scope, offset, includeTotal)
+	}
+	bounded, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	row, seller, err := s.listingScope(bounded, owner, store, scope)
+	if err != nil {
+		return ListingPage{}, err
+	}
+	if listingID.MatchString(strings.ToUpper(query)) && strings.HasPrefix(strings.ToUpper(query), scope.Site) {
+		// Prefer an actual listing ID, but do not lose SKU strings shaped like IDs.
+		// The exact probe uses the scoped primary key and is bounded by the same deadline.
+		exact, err := s.listPublishedFiltered(bounded, owner, store, scope, offset, row, seller, query, true, true)
+		if err != nil {
+			return ListingPage{}, err
+		}
+		if exact.Total != nil && *exact.Total > 0 {
+			if !includeTotal {
+				exact.Total = nil
+			}
+			return exact, nil
+		}
+	}
+	return s.listPublishedFiltered(bounded, owner, store, scope, offset, row, seller, query, includeTotal, false)
+}
+
+func (s *Service) listPublishedFiltered(ctx context.Context, owner, store string, scope ListingScope, offset int, row tokenSnapshot, seller, query string, wantTotal, exactID bool) (ListingPage, error) {
+	page := ListingPage{Items: []json.RawMessage{}, SearchQuery: query}
+	predicate := ""
+	args := []any{store, owner, scope.Site, scope.Logistic, offset, ListingPageSize + 1, row.marketsJSON, row.marketsStatus, seller, row.accessCipher, row.expires, wantTotal}
+	if query != "" {
+		if exactID {
+			// Full ID uses existing scoped primary key, no JSON scan.
+			page.SearchKind = "id"
+			predicate = " AND l.listing_id=$13"
+			args = append(args, strings.ToUpper(query))
+		} else {
+			// Shared predicate for count and page. Literal strings only.
+			page.SearchKind = "all"
+			term := query
+			predicate = " AND ("
+			if strings.HasPrefix(strings.ToLower(query), "sku:") {
+				page.SearchKind = "sku"
+				term = strings.TrimSpace(query[4:])
+			} else {
+				predicate += `
+			  strpos(lower(l.listing_id),lower($13))>0
+			  OR (jsonb_typeof(l.details->'title')='string' AND strpos(lower(l.details->>'title'),lower($13))>0)
+			  OR (jsonb_typeof(l.details->'family_name')='string' AND strpos(lower(l.details->>'family_name'),lower($13))>0)
+			  OR `
+			}
+			predicate += `EXISTS (
+			    SELECT 1 FROM (
+			      SELECT l.details->'seller_custom_field' AS sku
+			      UNION ALL SELECT a->'value_name'
+			        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(l.details->'attributes')='array' THEN l.details->'attributes' ELSE '[]'::jsonb END) a
+			        WHERE a->>'id'='SELLER_SKU'
+			      UNION ALL SELECT v->'seller_custom_field'
+			        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(l.details->'variations')='array' THEN l.details->'variations' ELSE '[]'::jsonb END) v
+			      UNION ALL SELECT a->'value_name'
+			        FROM jsonb_array_elements(CASE WHEN jsonb_typeof(l.details->'variations')='array' THEN l.details->'variations' ELSE '[]'::jsonb END) v
+			        CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(v->'attributes')='array' THEN v->'attributes' ELSE '[]'::jsonb END) a
+			        WHERE a->>'id'='SELLER_SKU'
+			    ) evidence WHERE jsonb_typeof(sku)='string' AND strpos(lower(sku #>> '{}'),lower($13))>0
+			  )
+			)`
+			args = append(args, term)
+		}
+	}
 	// Recheck the connection in the same SQL statement that reads its private rows.
 	rows, err := s.db.Query(ctx, `SELECT sync.synced_at, item.details,
         CASE WHEN c.operations_enabled AND c.access_token_ciphertext=$10 AND c.access_token_expires_at=$11
           AND c.access_token_expires_at>statement_timestamp() THEN notice.listing_patch END,
         CASE WHEN $3='CBT' THEN item.details->>'category_id' ELSE parent.details->>'category_id' END,
         CASE WHEN $12::boolean THEN (
-          SELECT count(*) FROM app.meli_published_listings counted
-          WHERE (counted.store_id,counted.site_id,counted.logistic_type)=($1::uuid,$3,$4)
-          AND counted.details->>'seller_id'=$9
+          SELECT count(*) FROM app.meli_published_listings l
+          WHERE (l.store_id,l.site_id,l.logistic_type)=($1::uuid,$3,$4)
+          AND l.details->>'seller_id'=$9`+predicate+`
         ) END
       FROM app.meli_store_connections c
       LEFT JOIN app.meli_listing_syncs sync ON (sync.store_id,sync.site_id,sync.logistic_type,sync.seller_id)=(c.id,$3,$4,$9)
       LEFT JOIN LATERAL (
         SELECT details || jsonb_strip_nulls(jsonb_build_object('detail_unavailable_at',detail_unavailable_at)) AS details, listing_id
-        FROM app.meli_published_listings
+        FROM app.meli_published_listings l
         WHERE (store_id,site_id,logistic_type)=(c.id,$3,$4)
-          AND details->>'seller_id'=$9
+          AND details->>'seller_id'=$9`+predicate+`
         ORDER BY listing_id OFFSET $5 LIMIT $6
       ) item ON true
       LEFT JOIN app.meli_item_notifications notice ON (notice.store_id,notice.owner_user_id,notice.parent_seller_id,notice.site_id,notice.seller_id,notice.item_id)=(c.id,c.owner_user_id,c.seller_id,$3,$9,item.listing_id)
@@ -124,7 +205,7 @@ func (s *Service) listPublishedFromSnapshot(ctx context.Context, owner, store st
           CASE WHEN item.details->>'parent_item_id' ~ '^CBT[0-9]{1,30}$' THEN item.details->>'parent_item_id' END)
       WHERE c.id=$1::uuid AND c.owner_user_id=$2::uuid AND c.status='connected'
         AND c.marketplaces=$7::jsonb AND c.marketplaces_status=$8
-      ORDER BY item.listing_id`, store, owner, scope.Site, scope.Logistic, offset, ListingPageSize+1, row.marketsJSON, row.marketsStatus, seller, row.accessCipher, row.expires, wantTotal)
+      ORDER BY item.listing_id`, args...)
 	if err != nil {
 		return ListingPage{}, err
 	}
