@@ -68,7 +68,7 @@ func TestAfterSalesDraftTranslationRouteRejectsWithoutPersonalProvider(t *testin
 		{http.MethodPost, "synthetic", draftBody("api key: secret", "zh"), 422},
 		{http.MethodPost, "synthetic", draftBody("buyer@example.com", "zh"), 422},
 		{http.MethodPost, "synthetic", `{"text":"Hola","target_language":"zh","confirmed_provider":true,"owner":"other"}`, 400},
-		{http.MethodPost, "synthetic", draftBody("Hola", "zh")+` {}`, 400},
+		{http.MethodPost, "synthetic", draftBody("Hola", "zh") + ` {}`, 400},
 		{http.MethodPost, "synthetic", draftBody("2件，20cm，205型号", "es"), 503},
 	} {
 		w := draftRequest(t, handler, tc.method, tc.token, tc.body)
