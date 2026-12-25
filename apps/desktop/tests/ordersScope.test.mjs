@@ -1279,8 +1279,27 @@ try {
     document.querySelector('select[aria-label="站点和物流模式"]').value === previousScope, "order choice changed after settings");
   // Actual sticky header and focus correction, not a mocked portal or CSS regex.
   const focusTarget = document.querySelector("#toolbar-focus-target");
-  window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
   const header = document.querySelector(".desktop-toolbar");
+  const focusGeometry = () => {
+    const bounds = element => {
+      const rect = element.getBoundingClientRect();
+      return {top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,width:rect.width,height:rect.height};
+    };
+    return {active:document.activeElement?.id || document.activeElement?.tagName,
+      target:bounds(focusTarget),header:bounds(header),scrollY:window.scrollY,
+      hasFocus:document.hasFocus(),modal:!!document.querySelector("dialog[open]")};
+  };
+  const focusTrace = [];
+  const noteFocus = stage => focusTrace.push({stage,...focusGeometry()});
+  window.fixtureToolbarFocusDiagnostic = () => focusTrace.slice();
+  noteFocus("initial");
+  // React's onFocusCapture only runs on a new focus transition. A previous
+  // dialog can restore focus, so never rely on the fixture's current focus.
+  if (document.activeElement === focusTarget) focusTarget.blur();
+  noteFocus("before-scroll");
+  assert(document.activeElement !== focusTarget, "focus fixture target already active");
+  window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
+  noteFocus("occluded");
   const assertToolbarHeight = () => {
     const bounds = header.getBoundingClientRect();
     const safeTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
@@ -1291,7 +1310,25 @@ try {
   };
   assertToolbarHeight();
   assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
-  focusTarget.focus({preventScroll: true});
+  // Native document capture precedes React's focusin capture; document
+  // bubbling follows it. Observe both without intercepting the real handler.
+  let focusEntered = false;
+  const captureFocus = event => {
+    if (event.target === focusTarget) {focusEntered = true; noteFocus("focusin-capture");}
+  };
+  const bubbleFocus = event => {
+    if (event.target === focusTarget) noteFocus("focusin-bubble");
+  };
+  document.addEventListener("focusin", captureFocus, true);
+  document.addEventListener("focusin", bubbleFocus);
+  try {
+    focusTarget.focus({preventScroll: true});
+    noteFocus("after-focus");
+  } finally {
+    document.removeEventListener("focusin", captureFocus, true);
+    document.removeEventListener("focusin", bubbleFocus);
+  }
+  assert(focusEntered, "focus fixture did not deliver a new native focusin");
   assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
     "focused business control hidden under toolbar: active=" + document.activeElement?.id + ", target=" + focusTarget.getBoundingClientRect().top + ", header=" + header.getBoundingClientRect().bottom);
   window.scrollTo(0, 0);
@@ -1984,7 +2021,8 @@ test("scope changes discard delayed order results and a purchase conflict requir
             const status=document.body?.dataset.result;
             return {status,error:document.body?.dataset.error??"",
               text:status==="pass"||status==="fail"?document.body.innerText.slice(-1600):"",
-              copy:window.fixtureOriginalCopyDiagnostic?.()??null};
+              copy:window.fixtureOriginalCopyDiagnostic?.()??null,
+              focus:window.fixtureToolbarFocusDiagnostic?.()??null};
           })()`,returnByValue:true});
           lastState=response.result?.value;
           return lastState?.status==="pass"||lastState?.status==="fail"?lastState:null;
@@ -1992,7 +2030,8 @@ test("scope changes discard delayed order results and a purchase conflict requir
           throw new Error(error.message+"\nLast fixture state:\n"+JSON.stringify(lastState));
         });
         assert.equal(result.status,"pass",path+": "+result.error+"\n"+result.text+
-          "\nOriginal-copy diagnostics:\n"+JSON.stringify(result.copy)+"\nChrome diagnostics:\n"+diagnostics);
+          "\nOriginal-copy diagnostics:\n"+JSON.stringify(result.copy)+"\nToolbar-focus diagnostics:\n"+JSON.stringify(result.focus)+
+          "\nChrome diagnostics:\n"+diagnostics);
       }finally{
         clearTimeout(processTimer);
         socket?.close();
