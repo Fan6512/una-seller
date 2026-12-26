@@ -1107,13 +1107,13 @@ test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and fo
   const tooltips = tree => descendants(tree, n => n.type === interactions.Tooltip);
   const buttons = tree => tooltips(tree).map(n => n.props.children({ ref: { current: null }, "aria-describedby": n.props.enabled === false ? undefined : "hint" }));
   let tree = render({});
-  assert.equal(tooltips(tree).length, 7);
-  assert.ok(tooltips(tree).slice(0, 5).every(n => n.props.enabled === false));
+  assert.equal(tooltips(tree).length, 8);
+  assert.ok(tooltips(tree).slice(0, 6).every(n => n.props.enabled === false));
   const nav = buttons(tree).filter(n => n.props.className === "desktop-nav-item");
   assert.ok(buttons(tree).every(n => n.props.title === undefined));
-  assert.deepEqual(nav.map(n => n.props["aria-label"]), ["运营中心", "工作台", "已刊登商品", "订单管理", "售后管理"]);
+  assert.deepEqual(nav.map(n => n.props["aria-label"]), ["运营中心", "工作台", "已刊登商品", "刊登记录", "订单管理", "售后管理"]);
   assert.equal(nav.filter(n => n.props["aria-current"] === "page").length, 1);
-  assert.equal(nav[3].props["aria-current"], "page");
+  assert.equal(nav[4].props["aria-current"], "page");
   for (const n of nav) n.props.onClick();
   buttons(tree).find(n => n.props.className === "desktop-profile").props.onClick();
   const settings = buttons(tree).find(n => n.props.className === "desktop-settings-icon");
@@ -1126,7 +1126,7 @@ test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and fo
   assert.equal(toggle.props.label, "紧凑导航");
   assert.equal(toggle.props.tooltip, "折叠导航");
   toggle.props.onClick();
-  assert.deepEqual(actions, ["operations", "collections", "published", "orders", "afterSales", "account", "settings", "toggle"]);
+  assert.deepEqual(actions, ["operations", "collections", "published", "history", "orders", "afterSales", "account", "settings", "toggle"]);
   tree = render({ collapsed: true, narrow: true, section: null, accountSelected: true });
   toggle = descendants(tree, n => n.type === interactions.IconButton)[0];
   assert.equal(toggle.props["aria-pressed"], true);
@@ -1136,7 +1136,7 @@ test("DS-05A actual sidebar keeps navigation callbacks, accessible labels and fo
   toggle.props.onClick();
   // The owner must re-read the viewport even when the rendered narrow state
   // is stale. The hook, not this presentational component, guards preference writes.
-  assert.equal(actions.length, 9);
+  assert.equal(actions.length, 10);
   assert.equal(actions.at(-1), "toggle");
   assert.equal(buttons(tree).find(n => n.props.className === "desktop-profile").props["aria-current"], "page");
   assert.equal(buttons(tree).filter(n => n.props.className === "desktop-nav-item" && n.props["aria-current"] === "page").length, 0);
