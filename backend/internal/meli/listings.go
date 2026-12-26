@@ -511,7 +511,7 @@ func (s *Service) listingGETWithClient(ctx context.Context, client *http.Client,
 	if strings.HasPrefix(path, "/user-products/") || strings.Contains(path, "/user-products-families/") {
 		req.Header.Set("X-API-Version", "2")
 	}
-	if strings.HasPrefix(path, "/marketplace/shipments/") {
+	if _, localProceeds := target.(*localProceedsItem); localProceeds || strings.HasPrefix(path, "/marketplace/shipments/") {
 		req.Header.Set("x-format-new", "true")
 	}
 	if (strings.HasPrefix(path, "/shipments/") && strings.HasSuffix(path, "/orders")) ||

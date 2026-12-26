@@ -2,7 +2,7 @@ package meli
 
 import (
 	"context"
-	"encoding/json"
+
 	"fmt"
 	"io"
 	"net/http"
@@ -18,13 +18,17 @@ import (
 // https://global-selling.mercadolibre.com/devsite/messaging-after-sale-global-selling/global-listing
 func TestLocalNetProceedsReconciliation(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '30 minutes' WHERE id=$1`, store); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
  VALUES ($1,'MLB','remote','MLB1','{"id":"MLB1","seller_id":"987654","cbt_item_id":"CBT1"}')`, store); err != nil {
+		t.Fatal(err)
+	}
+	var parent string
+	if err := db.QueryRow(ctx, "SELECT seller_id FROM app.meli_store_connections WHERE id=$1", store).Scan(&parent); err != nil {
 		t.Fatal(err)
 	}
 	for _, tc := range []struct {
@@ -34,12 +38,18 @@ func TestLocalNetProceedsReconciliation(t *testing.T) {
 		want      string
 		writes    int32
 	}{
-		{"protected", true, 45, "hold", 0}, {"unchanged", false, 40, "pending_verify", 1}, {"matched", false, 45, "verified", 1},
+		{"protected", true, 45, "hold", 0}, {"paused", false, 45, "hold", 0}, {"wrong_seller", false, 45, "hold", 0}, {"revoked", false, 45, "hold", 0}, {"changed_authorization", false, 45, "pending_verify", 1}, {"unchanged", false, 40, "pending_verify", 1}, {"matched", false, 45, "verified", 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var writes atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.Method + " " + r.URL.Path {
+				case "GET /users/me":
+					fmt.Fprintf(w, `{"id":%s,"site_id":"CBT","status":{"sell":{"allow":true}}}`, parent)
+				case "GET /users/" + parent:
+					fmt.Fprint(w, `{"tags":["user_product_seller"]}`)
+				case "GET /marketplace/users/" + parent:
+					fmt.Fprintf(w, `{"user_id":%s,"site_id":"CBT","marketplaces":[{"user_id":987654,"site_id":"MLB","logistic_type":"remote","business_model":"CBT CN International Drop Shipping","pricing_model":"net_proceeds","user_product":true}]}`, parent)
 				case "GET /marketplace/items/MLB1/prices/automate":
 					if tc.automated {
 						fmt.Fprint(w, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT"},"min_price":10,"max_price":50}`)
@@ -52,57 +62,54 @@ func TestLocalNetProceedsReconciliation(t *testing.T) {
 					if err != nil || string(body) != `{"net_proceeds":45}` || writes.Add(1) != 1 {
 						t.Error("unexpected update or duplicate PUT")
 					}
+					if tc.name == "changed_authorization" {
+						if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET access_token_expires_at=access_token_expires_at+interval '1 minute' WHERE id=$1", store); err != nil {
+							t.Error(err)
+						}
+					}
 					fmt.Fprint(w, "{}")
 				case "GET /marketplace/items/MLB1":
 					if r.Header.Get("x-format-new") != "true" {
 						t.Error("missing new format")
 					}
+					status, seller := "active", 987654
+					if tc.name == "paused" {
+						status = "paused"
+					}
+					if tc.name == "wrong_seller" {
+						seller++
+					}
+					if tc.name == "revoked" {
+						if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET read_only_protection=true WHERE id=$1", store); err != nil {
+							t.Error(err)
+						}
+					}
 					amount := 40
 					if writes.Load() > 0 {
 						amount = tc.amount
 					}
-					fmt.Fprintf(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"status":"active","tags":["net_proceeds_prices"],"net_proceeds":{"amount":%d,"currency_id":"USD"}}`, amount)
+					fmt.Fprintf(w, `{"id":"MLB1","site_id":"MLB","seller_id":%d,"status":%q,"tags":["net_proceeds_prices"],"net_proceeds":{"amount":%d,"currency_id":"USD"}}`, seller, status, amount)
 				default:
 					t.Error("unexpected route")
 					w.WriteHeader(404)
 				}
 			}))
 			defer server.Close()
+			if tc.name == "revoked" {
+				defer func() {
+					if _, err := db.Exec(ctx, "UPDATE app.meli_store_connections SET read_only_protection=false WHERE id=$1", store); err != nil {
+						t.Fatal(err)
+					}
+				}()
+			}
 			s.apiURL = server.URL
 			s.client = server.Client()
-			read := func() int {
-				req, err := http.NewRequestWithContext(ctx, "GET", server.URL+"/marketplace/items/MLB1", nil)
-				if err != nil {
-					t.Fatal(err)
-				}
-				req.Header.Set("x-format-new", "true")
-				res, err := server.Client().Do(req)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer res.Body.Close()
-				var v struct {
-					ID, Status string
-					Site       string `json:"site_id"`
-					Seller     int    `json:"seller_id"`
-					Tags       []string
-					Net        struct {
-						Amount   int
-						Currency string `json:"currency_id"`
-					} `json:"net_proceeds"`
-				}
-				if res.StatusCode != 200 || json.NewDecoder(res.Body).Decode(&v) != nil || v.ID != "MLB1" || v.Site != "MLB" || v.Seller != 987654 || v.Status != "active" || len(v.Tags) != 1 || v.Tags[0] != "net_proceeds_prices" || v.Net.Currency != "USD" {
-					t.Fatal("unexpected local readback")
-				}
-				return v.Net.Amount
+			read := func() (proceedsObservation, error) {
+				return s.observeLocalProceeds(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, "MLB1")
 			}
 			exercise := func() string {
-				if s.requireStoreAction(ctx, owner, store, storePublish, false) != nil || read() != 40 {
-					return "hold"
-				}
-				started := time.Now()
-				a, err := s.GetPublishedPriceAutomation(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, "MLB1")
-				if err != nil || priceEditBlocker("MLB1", a, started, time.Now()) != "update_contract_unverified" {
+				before, err := read()
+				if err != nil || before.amount != "40" {
 					return "hold"
 				}
 				// Only this synthetic fixture supplies the explicit local update contract.
@@ -116,7 +123,8 @@ func TestLocalNetProceedsReconciliation(t *testing.T) {
 					return "pending_verify"
 				}
 				defer res.Body.Close()
-				if res.StatusCode != 200 || read() != 45 {
+				after, err := read()
+				if res.StatusCode != 200 || err != nil || !before.verifies(after, "45.00") {
 					return "pending_verify"
 				}
 				return "verified"
