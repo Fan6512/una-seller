@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -196,11 +197,26 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, withPrior := range []bool{true, false} {
-		if !withPrior {
-			if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+	equalTime := func(a, b *time.Time) bool {
+		return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+	}
+	for _, fixture := range []struct {
+		name, change string
+	}{
+		{"v2_verified", ""},
+		{"v1_verified", "UPDATE app.meli_store_mode_checks SET evidence_version=1 WHERE store_id=$1::uuid"},
+		{"v1_failed", "UPDATE app.meli_store_mode_checks SET state='failed',attempt_count=3,retry_at=now()+interval '15 minutes',checked_at=NULL,sites=NULL WHERE store_id=$1::uuid"},
+		{"v1_paused", "UPDATE app.meli_store_mode_checks SET state='paused',attempt_count=5,retry_at=NULL WHERE store_id=$1::uuid"},
+		{"no_prior", "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid"},
+	} {
+		if fixture.change != "" {
+			if _, err := db.Exec(ctx, fixture.change, store.ID); err != nil {
 				t.Fatal(err)
 			}
+		}
+		prior, err := readStoreModeRecord(ctx, db, owner1, store.ID)
+		if err != nil {
+			t.Fatal(err)
 		}
 		selfBefore, tagsBefore, mappingBefore := selfCalls.Load(), autoTagCalls.Load(), mappingCalls.Load()
 		proof, err := service.probeAfterAuthorization(ctx, owner1, store.ID, grantAuth)
@@ -209,12 +225,16 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 			t.Fatalf("additive grant did not retain strict C0: %v", err)
 		}
 		rec, err := readStoreModeRecord(ctx, db, owner1, store.ID)
-		if err != nil || rec.attemptCount != 0 || (withPrior && rec.state != "verified") || (!withPrior && rec.state != "") {
-			t.Fatalf("additive grant consumed a mode attempt: %v %+v", err, rec)
+		if err != nil || rec.scopeKey != prior.scopeKey || rec.version != prior.version ||
+			rec.state != prior.state || rec.attemptCount != prior.attemptCount ||
+			!bytes.Equal(rec.sitesJSON, prior.sitesJSON) || !equalTime(rec.checkedAt, prior.checkedAt) ||
+			!equalTime(rec.retryAt, prior.retryAt) || rec.leaseUntil != nil {
+			t.Fatalf("%s additive grant changed predecessor mode evidence or budget: %v prior=%+v got=%+v", fixture.name, err, prior, rec)
 		}
 		unchanged, err := service.List(ctx, owner1)
 		if err != nil || len(unchanged) != 1 || unchanged[0].PublicationModeCheckedAt == nil ||
-			!unchanged[0].PublicationModeCheckedAt.Equal(*baselineStores[0].PublicationModeCheckedAt) || len(unchanged[0].Marketplaces) != 2 {
+			!unchanged[0].PublicationModeCheckedAt.Equal(*baselineStores[0].PublicationModeCheckedAt) || len(unchanged[0].Marketplaces) != 2 ||
+			(prior.state == "verified" && (unchanged[0].OperationModeStatus != "verified" || !equalTime(unchanged[0].OperationModeCheckedAt, prior.checkedAt))) {
 			t.Fatal("additive grant altered C0 evidence or authorized mapping")
 		}
 		if _, err := service.probeAfterAuthorization(ctx, owner1, store.ID, grantAuth); !errors.Is(err, ErrCBTProbeCooldown) || mappingCalls.Load() != mappingBefore+1 {

@@ -114,7 +114,7 @@ func (s *Service) probeAfterAuthorization(ctx context.Context, owner, storeID st
 		// If claim commit was uncertain, recover only its exact known lease.
 		// No extra provider call or fabricated operating-mode completion.
 		if modeLease != "" {
-			if err := s.abandonStoreMode(ctx, owner, storeID, auth, modeLease, prior); err != nil {
+			if err := s.abandonPostGrantStoreMode(ctx, owner, storeID, auth, modeLease, prior); err != nil {
 				log.Print("independent store mode lease cleanup unavailable after grant")
 			}
 			modeLease = ""
@@ -127,7 +127,7 @@ func (s *Service) probeAfterAuthorization(ctx context.Context, owner, storeID st
 		// the mode claim we reserved. Never issue or persist C0 evidence.
 		keepReadLease = true
 		if modeLease != "" {
-			if err := s.abandonStoreMode(ctx, owner, storeID, auth, modeLease, prior); err != nil {
+			if err := s.abandonPostGrantStoreMode(ctx, owner, storeID, auth, modeLease, prior); err != nil {
 				log.Print("independent store mode neutral completion unavailable after grant")
 			}
 		}
