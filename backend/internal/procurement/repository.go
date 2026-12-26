@@ -51,6 +51,7 @@ type MappingInput struct {
 	ExpectedMappingID string
 }
 type Lease struct {
+	Joined              bool // Completion only. No token or permission to publish a snapshot.
 	Token               string
 	Epoch, AuthRevision int64
 	Until               time.Time
@@ -58,6 +59,7 @@ type Lease struct {
 	CredentialRevision int64
 }
 type StockRow struct {
+	account                                    string
 	WarehouseID                                string
 	GoodsSKUID, GoodsID                        string
 	OuterID, GoodsSKUWarehouseID               *string
@@ -203,7 +205,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	}
 	defer release()
 	var raw []byte
-	e = tx.QueryRow(ctx, `SELECT marketplaces FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified' AND access_token_expires_at>clock_timestamp() FOR UPDATE`, in.StoreID, owner, in.ParentSellerID).Scan(&raw)
+	e = tx.QueryRow(ctx, `SELECT marketplaces FROM app.meli_store_connections WHERE id=$1::uuid AND refresh_lock IS NULL AND operations_enabled AND procurement_generation::text=$4 AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified' AND access_token_expires_at>clock_timestamp() FOR UPDATE`, in.StoreID, owner, in.ParentSellerID, evidence.storeGeneration).Scan(&raw)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -220,9 +222,14 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	}
 	ok := false
 	for _, m := range markets {
-		if m.UserID.String() == in.ChildSellerID && m.SiteID == in.SiteID && m.LogisticType == in.LogisticType {
+		if m.UserID.String() == in.ChildSellerID && m.SiteID != in.SiteID {
+			return "", ErrConflict
+		}
+		if m.SiteID == in.SiteID && m.LogisticType == in.LogisticType {
+			if ok || m.UserID.String() != in.ChildSellerID {
+				return "", ErrConflict
+			}
 			ok = true
-			break
 		}
 	}
 	if !ok {
@@ -230,7 +237,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	}
 	var status string
 	var auth int64
-	e = tx.QueryRow(ctx, `SELECT status,auth_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, in.AccountID, owner).Scan(&status, &auth)
+	e = tx.QueryRow(ctx, `SELECT status,auth_revision FROM app.procurement_accounts WHERE id=$1::uuid AND owner_user_id=$2::uuid AND canonical_tenant=$3 AND external_account_id=$4 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid) FOR UPDATE`, in.AccountID, owner, evidence.tenant, evidence.customer).Scan(&status, &auth)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -267,7 +274,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 		}
 	}
 	var id string
-	e = tx.QueryRow(ctx, `INSERT INTO app.warehouse_sku_mapping(account_id,store_id,parent_seller_id,site_id,logistic_type,child_seller_id,item_id,variant_key,goods_id,goods_sku_id,spec_summary,outer_id,unit_ratio,unit_cost_cny,status,confirmed_by,confirmed_at,revision,auth_revision) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13::text::numeric,'confirmed',$14::uuid,clock_timestamp(),$16,$15) RETURNING id::text`, in.AccountID, in.StoreID, in.ParentSellerID, in.SiteID, in.LogisticType, in.ChildSellerID, in.ItemID, in.VariantKey, in.GoodsID, in.GoodsSKUID, in.SpecSummary, in.OuterID, in.UnitCostCNY, confirmedBy, auth, rev+1).Scan(&id)
+	e = tx.QueryRow(ctx, `INSERT INTO app.warehouse_sku_mapping(account_id,store_id,parent_seller_id,site_id,logistic_type,child_seller_id,item_id,variant_key,goods_id,goods_sku_id,spec_summary,outer_id,unit_ratio,unit_cost_cny,status,confirmed_by,confirmed_at,revision,auth_revision,store_generation) VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,1,$13::text::numeric,'confirmed',$14::uuid,clock_timestamp(),$16,$15,$17::uuid) RETURNING id::text`, in.AccountID, in.StoreID, in.ParentSellerID, in.SiteID, in.LogisticType, in.ChildSellerID, in.ItemID, in.VariantKey, in.GoodsID, in.GoodsSKUID, in.SpecSummary, in.OuterID, in.UnitCostCNY, confirmedBy, auth, rev+1, evidence.storeGeneration).Scan(&id)
 	if e != nil {
 		return "", e
 	}
@@ -435,6 +442,7 @@ func (r *Repository) ListStock(ctx context.Context, owner, accountID, sku string
 	out := []StockRow{}
 	for rows.Next() {
 		var x StockRow
+		x.account = accountID
 		if e = rows.Scan(&x.WarehouseID, &x.GoodsSKUID, &x.GoodsID, &x.OuterID, &x.GoodsSKUWarehouseID, &x.Stock, &x.Available, &x.Locked, &x.OnWay, &x.ObservedAt, &x.SyncEpoch, &x.AuthRevision, &x.WarehouseRevision, &x.Status, &x.UsableNow); e != nil {
 			return nil, e
 		}

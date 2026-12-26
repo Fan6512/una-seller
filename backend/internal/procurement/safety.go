@@ -17,19 +17,20 @@ var ErrCommitUnknown = errors.New("procurement commit outcome unknown; read back
 // from independently read platform variation and HXY goods/inventory responses.
 // It is not a remote attestation or a public API payload.
 type mappingEvidence struct {
-	sale         MappingInput
-	authRevision int64
-	goodsClass   int
-	parentCount  int
-	skuCount     int
-	unitRatio    int
-	stockGoodsID string
-	stockSKUID   string
+	sale                              MappingInput
+	storeGeneration, tenant, customer string
+	authRevision                      int64
+	goodsClass                        int
+	parentCount                       int
+	skuCount                          int
+	unitRatio                         int
+	stockGoodsID                      string
+	stockSKUID                        string
 }
 
 func (e mappingEvidence) matches(in MappingInput) bool {
 	s := e.sale
-	return e.authRevision > 0 && e.goodsClass == 1 && e.parentCount == 1 && e.skuCount == 1 && e.unitRatio == 1 &&
+	return validID(e.storeGeneration) && validID(e.tenant) && validID(e.customer) && e.authRevision > 0 && e.goodsClass == 1 && e.parentCount == 1 && e.skuCount == 1 && e.unitRatio == 1 &&
 		s.AccountID == in.AccountID && s.StoreID == in.StoreID && s.ParentSellerID == in.ParentSellerID &&
 		s.SiteID == in.SiteID && s.LogisticType == in.LogisticType && s.ChildSellerID == in.ChildSellerID &&
 		s.ItemID == in.ItemID && s.VariantKey == in.VariantKey && s.GoodsID == in.GoodsID &&
@@ -175,12 +176,13 @@ func (r *Repository) ListMappedStock(ctx context.Context, owner, accountID, mapp
 (c.status='current' AND a.lease_token IS NULL AND w.status='active' AND c.auth_revision=a.auth_revision AND c.auth_revision=w.auth_revision AND c.warehouse_revision=w.revision AND c.observed_at>=clock_timestamp()-interval '5 minutes')
 FROM app.warehouse_sku_mapping m
 JOIN app.procurement_accounts a ON a.id=m.account_id AND a.status='active' AND a.auth_revision=m.auth_revision
-JOIN app.meli_store_connections s ON s.id=m.store_id AND s.owner_user_id=a.owner_user_id AND s.seller_id=m.parent_seller_id AND s.status='connected' AND s.marketplaces_status='verified' AND s.access_token_expires_at>clock_timestamp()
+JOIN app.meli_store_connections s ON s.id=m.store_id AND s.refresh_lock IS NULL AND s.operations_enabled AND s.procurement_generation=m.store_generation AND s.owner_user_id=a.owner_user_id AND s.seller_id=m.parent_seller_id AND s.status='connected' AND s.marketplaces_status='verified' AND s.access_token_expires_at>clock_timestamp()
 JOIN app.warehouse_stock_cache c ON c.account_id=m.account_id AND c.goods_sku_id=m.goods_sku_id AND c.goods_id=m.goods_id
 JOIN app.procurement_warehouses w ON w.account_id=c.account_id AND w.warehouse_id=c.warehouse_id
 WHERE a.owner_user_id=$1::uuid AND a.id=$2::uuid AND m.id=$3::uuid AND m.status='confirmed'
 AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=a.owner_user_id)
-AND EXISTS (SELECT 1 FROM jsonb_array_elements(s.marketplaces) x WHERE x->>'user_id'=m.child_seller_id AND x->>'site_id'=m.site_id AND x->>'logistic_type'=m.logistic_type)
+AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(s.marketplaces) x WHERE x->>'user_id'=m.child_seller_id AND x->>'site_id' IS DISTINCT FROM m.site_id)
+AND (SELECT count(*)=1 AND min(x->>'user_id')=m.child_seller_id FROM jsonb_array_elements(s.marketplaces) x WHERE x->>'site_id'=m.site_id AND x->>'logistic_type'=m.logistic_type)
 ORDER BY c.warehouse_id`, owner, accountID, mappingID)
 	if err != nil {
 		return nil, err
@@ -223,4 +225,39 @@ AND EXISTS (SELECT 1 FROM app.users u WHERE u.id=$2::uuid)`, accountID, owner, l
 	default:
 		return "", ErrCommitUnknown
 	}
+}
+
+// Normalized observations from complete authorized reads, never client input.
+// HXY's goods list identifies the parent. Only the warehouse row identifies
+// the SKU. Do not rely on an embedded skuList or treat OuterID as unique.
+type goodsParent struct {
+	id    string
+	class int
+}
+
+func bindMappingEvidence(sale MappingInput, generation, tenant, customer, warehouse string, auth int64, parents []goodsParent, stock []StockRow) (mappingEvidence, error) {
+	if !validID(warehouse) || len(parents) > 300 || len(stock) > 300 {
+		return mappingEvidence{}, ErrInvalid
+	}
+	e := mappingEvidence{sale: sale, storeGeneration: generation, tenant: tenant, customer: customer, authRevision: auth, unitRatio: 1}
+	for _, p := range parents {
+		if p.id == sale.GoodsID {
+			e.parentCount++
+			e.goodsClass = p.class
+		}
+	}
+	for _, r := range stock {
+		if r.GoodsSKUID != sale.GoodsSKUID {
+			continue
+		}
+		if !r.UsableNow || r.Status != "current" || r.Available == nil || r.account != sale.AccountID || r.WarehouseID != warehouse || r.AuthRevision != auth || !sameOptionalID(sale.OuterID, r.OuterID) {
+			return mappingEvidence{}, ErrConflict
+		}
+		e.skuCount++
+		e.stockGoodsID, e.stockSKUID = r.GoodsID, r.GoodsSKUID
+	}
+	if !e.matches(sale) {
+		return mappingEvidence{}, ErrInvalid
+	}
+	return e, nil
 }

@@ -14,6 +14,11 @@ export type OrderPurchase = {
   updated_at: string;
 };
 
+function cents(value:string) {
+  const [whole,fraction=""] = value.split(".");
+  return whole + fraction.padEnd(2,"0");
+}
+
 function purchasePath(scope: OrderScope, orderId: string) {
   if (!/^\d{1,30}$/.test(orderId)) throw new Error("美客多订单号不正确");
   return "/api/v1/stores/" + encodeURIComponent(scope.storeId) +
@@ -22,13 +27,14 @@ function purchasePath(scope: OrderScope, orderId: string) {
 }
 
 export async function loadPurchase(scope: OrderScope, orderId: string, signal?: AbortSignal) {
-  return orderRead<{ purchase: OrderPurchase | null; warehouse_addresses?: string[] }>(purchasePath(scope, orderId), signal);
+  return orderRead<{ purchase: OrderPurchase | null; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
 }
 
 // Explicit user action only. Do not automatically repeat a POST after ambiguous network failure.
 export async function savePurchase(scope: OrderScope, orderId: string, purchaseId: string,
   costCNY: string, updatedAt: string | null, signal: AbortSignal, warehouse = "", tracking = "") {
-  if (!/^\d{8,40}$/.test(purchaseId)) throw new Error("1688 采购订单号应为 8–40 位数字");
+  if (!purchaseId && (!tracking || !costCNY)) throw new Error("请填写国内运单号和人民币采购总价");
+  if (purchaseId && !/^\d{8,40}$/.test(purchaseId)) throw new Error("1688 采购订单号应为 8–40 位数字");
   if (costCNY && !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(costCNY)) {
     throw new Error("采购金额应为非负人民币金额，最多保留两位小数");
   }
@@ -79,6 +85,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
     diagnostic?.("failed", response, result?.error);
     if (isUnknownWriteOutcome(result)) throw new OrderRequestError(unknownWriteOutcomeCode, response.status);
     if (result?.error==="store_operations_paused" || result?.error==="store_read_only") throw new OrderRequestError(result.error,response.status);
+    if (result?.error==="tracking_purchase_unavailable") throw new OrderRequestError("tracking_purchase_unavailable",409);
     if (response.status === 409) throw new OrderRequestError("order_purchase_conflict", 409);
     if (response.status === 401) {
       await getAccessToken(true);
@@ -88,7 +95,8 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
     if (response.status === 400) throw new Error("采购单号或成本金额格式不正确");
     throw new Error("保存采购信息失败（HTTP " + response.status + "）");
   }
-  if (!result?.purchase?.purchase_order_id) {
+  if (!result?.purchase || result.purchase.order_id!==orderId || result.purchase.purchase_order_id!==purchaseId ||
+      (!purchaseId && (result.purchase.purchase_tracking_number!==tracking || typeof result.purchase.cost_cny!=="string" || !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(result.purchase.cost_cny) || cents(result.purchase.cost_cny)!==cents(costCNY)))) {
     diagnostic?.("failed", response, "invalid_body");
     throw new Error("采购保存结果无法确认，请重新读取订单后核对");
   }

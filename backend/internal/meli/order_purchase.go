@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrTrackingUnavailable   = errors.New("tracking purchase needs single line and schema")
 	ErrOrderPurchaseInvalid  = errors.New("invalid order purchase details")
 	ErrOrderPurchaseConflict = errors.New("order purchase version changed")
 )
@@ -85,7 +86,7 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
 	if !validUUID(store) || !orderScopeValid(scope) || !orderNumber(id) {
 		return nil, ErrOrderNotFound
 	}
-	if !purchaseIDPattern.MatchString(purchaseID) || (costCNY != "" && !purchaseCostPattern.MatchString(costCNY)) ||
+	if (purchaseID == "" && (tracking == "" || costCNY == "")) || (purchaseID != "" && !purchaseIDPattern.MatchString(purchaseID)) || (costCNY != "" && !purchaseCostPattern.MatchString(costCNY)) ||
 		!utf8.ValidString(warehouse) || utf8.RuneCountInString(warehouse) > 300 ||
 		(warehouse != "" && (strings.TrimSpace(warehouse) != warehouse || strings.ContainsAny(warehouse, "\r\n\x00"))) ||
 		(tracking != "" && !purchaseTrackingPattern.MatchString(tracking)) {
@@ -97,11 +98,12 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
 		// Lock the mapping and order before reading the purchase. The order also
 		// serializes concurrent first writes, when there is no purchase row yet.
 		var seller string
+		var single bool
 		err := tx.QueryRow(ctx, `WITH connection AS (`+orderConnection+` FOR SHARE OF c)
- SELECT o.seller_id FROM app.meli_orders o
+ SELECT o.seller_id,jsonb_array_length(o.order_items)=1 FROM app.meli_orders o
  JOIN connection c ON c.id=o.store_id AND c.child_id=o.seller_id
  WHERE c.status<>'disconnected' AND o.site_id=$3 AND o.logistic_type=$4 AND o.order_id=$5
- FOR NO KEY UPDATE OF o`, store, owner, scope.Site, scope.Logistic, id).Scan(&seller)
+ FOR NO KEY UPDATE OF o`, store, owner, scope.Site, scope.Logistic, id).Scan(&seller, &single)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrOrderNotFound
 		}
@@ -110,6 +112,15 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
 		}
 		if err := checkLockedStoreAction(ctx, tx, owner, store, storeManualBusinessChange, false); err != nil {
 			return err
+		}
+		if purchaseID == "" {
+			var enabled bool
+			if err := tx.QueryRow(ctx, trackingSchema).Scan(&enabled); err != nil {
+				return err
+			}
+			if !single || !enabled {
+				return ErrTrackingUnavailable
+			}
 		}
 		err = tx.QueryRow(ctx, `WITH supplied AS (
  SELECT $6::text AS purchase_order_id,NULLIF($7,'')::numeric AS cost_cny,
@@ -126,7 +137,8 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
  SELECT $1::uuid,$2,$3,$4,$5,s.purchase_order_id,s.cost_cny,'manual',
  s.warehouse_address,s.purchase_tracking_number FROM supplied s
  WHERE ($8::timestamptz IS NULL AND NOT EXISTS(SELECT 1 FROM existing))
-    OR EXISTS(SELECT 1 FROM existing WHERE NOT same AND updated_at=$8)
+    OR EXISTS(SELECT 1 FROM existing WHERE NOT same AND updated_at=$8
+ AND (purchase_order_id='')=(s.purchase_order_id=''))
  ON CONFLICT (store_id,site_id,logistic_type,seller_id,order_id) DO UPDATE
  SET purchase_order_id=EXCLUDED.purchase_order_id,cost_cny=EXCLUDED.cost_cny,
  warehouse_address=EXCLUDED.warehouse_address,purchase_tracking_number=EXCLUDED.purchase_tracking_number,
@@ -181,4 +193,15 @@ func (s *Service) ListPurchaseWarehouses(ctx context.Context, owner, store strin
 		values = append(values, address)
 	}
 	return values, rows.Err()
+}
+
+// 0059 guarantees empty IDs have a manual tracking number and a non-null CNY amount.
+const trackingSchema = `SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='app.meli_order_purchases'::regclass AND conname='purchase_manual_tracking_v2' AND convalidated AND contype='c')`
+
+func (s *Service) TrackingPurchaseEnabled(ctx context.Context, owner, store string, scope OrderScope, id string) bool {
+	var enabled bool
+	return s.db.QueryRow(ctx, `WITH connection AS (`+orderConnection+`)
+ SELECT jsonb_array_length(o.order_items)=1 AND (`+trackingSchema+`)
+ FROM app.meli_orders o JOIN connection c ON c.id=o.store_id AND c.child_id=o.seller_id
+ WHERE c.status<>'disconnected' AND o.site_id=$3 AND o.logistic_type=$4 AND o.order_id=$5`, store, owner, scope.Site, scope.Logistic, id).Scan(&enabled) == nil && enabled
 }

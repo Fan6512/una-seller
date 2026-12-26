@@ -6,7 +6,7 @@ import { invoke, isTauri } from "@tauri-apps/api/core";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { cachedStores, listStores, watchStoreList, StoreRequestError, type AfterSalesConversation, type StoreConnection } from "./stores";
 import {
-  getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
+  hasProcurement, getOrder, getOrderSyncState, listShipmentRefreshCandidates, listOrders, searchOrders, orderRecordScope, orderRecordKey, orderDate, orderUSD, officialTrackingURL,
   OrderRequestError, refreshOrderImage, refreshOneOrder, refreshOrderLogistics, resetOrderCursor, skipOrder, syncOrders,
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderBusinessStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
   type OrderPage, type OrderProgress, type OrderRecord, type OrderReview, type OrderScope, type OrderSyncState,
@@ -331,6 +331,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const [review, setReview] = useState<OrderReview | null>(null);
   const [syncState, setSyncState] = useState<OrderSyncState | null>(null);
   const [purchase, setPurchase] = useState<OrderPurchase | null>(null);
+  const [trackingEnabled,setTrackingEnabled] = useState(false);
   const [purchaseNumber, setPurchaseNumber] = useState("");
   const [purchaseCost, setPurchaseCost] = useState("");
   const [warehouseAddress, setWarehouseAddress] = useState("");
@@ -548,6 +549,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   useLayoutEffect(() => {
     const controller = new AbortController();
     purchaseRequest.current = controller;
+    setTrackingEnabled(false);
     setPurchaseReady(false);
     setPurchaseBusy(false);
     setPurchase(null);
@@ -562,6 +564,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     if (!target || !purchaseSelectedId) return () => controller.abort();
     void loadPurchase(target, purchaseSelectedId, controller.signal).then((value) => {
       if (controller.signal.aborted) return;
+      setTrackingEnabled(value.tracking_purchase_enabled===true && !value.purchase?.purchase_order_id);
       setPurchase(value.purchase);
       setPurchaseNumber(value.purchase?.purchase_order_id ?? "");
       setPurchaseCost(value.purchase?.cost_cny ?? "");
@@ -627,7 +630,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const savePurchaseInfo = async () => {
     const signal = purchaseRequest.current?.signal;
     const target = purchaseRowScope ?? scope;
-    if (!target || manualProtected(target) || !purchaseSelectedId || !purchaseReady || purchaseBusy || !purchaseNumber || !signal) return;
+    if (!target || manualProtected(target) || !purchaseSelectedId || !purchaseReady || purchaseBusy || (!purchaseNumber && !trackingEnabled) || !signal) return;
     setPurchaseBusy(true);
     setPurchaseError("");
     setPurchaseMessage("");
@@ -1250,7 +1253,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                       <button className="orders-table-action" type="button"
                         onClick={() => openOrder(order.order_id, orderRecordScope(order, scope))}>订单详情</button>
                       <button className="orders-table-action orders-row-purchase" type="button" disabled={manualProtected(orderRecordScope(order, scope))}
-                        onClick={() => openPurchase(order.order_id, orderRecordScope(order, scope))}>{order.purchase_order_id ? "编辑采购" : "采购"}</button>
+                        onClick={() => openPurchase(order.order_id, orderRecordScope(order, scope))}>{hasProcurement(order) ? "编辑采购" : "采购"}</button>
                     </div></td>
                   </tr>)}
                 </tbody>
@@ -1379,9 +1382,9 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                   <h3>采购</h3>
                   <button type="button" className="orders-table-action"
                     disabled={manualProtected(selectedRowScope ?? scope)} onClick={() => openPurchase(detail.order_id, selectedRowScope ?? scope)}>
-                    {detail.purchase_order_id ? "编辑采购" : "采购"}</button>
+                    {hasProcurement(detail) ? "编辑采购" : "采购"}</button>
                 </div>
-                <p className="orders-muted">采购单：{detail.purchase_order_id || "待关联"}；采购成本：{
+                <p className="orders-muted">采购单：{detail.purchase_order_id || (hasProcurement(detail) ? "已按运单录入" : "待关联")}；采购成本：{
                   detail.purchase_cost_cny == null ? "待补录" : "¥" + detail.purchase_cost_cny
                 }（CNY）；货代签收及采购快递状态需另行核实。</p>
               </section>
@@ -1396,7 +1399,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           onClose={() => { if (purchaseSelectedId) setPurchaseSelectedId(""); setPurchaseRowScope(null); }}>
           <header className="orders-detail-head">
             <div><small>手动采购信息 · 不自动推送货代仓</small>
-              <h2>关联 1688 采购</h2></div>
+              <h2>采购物流</h2></div>
             <button type="button" aria-label="关闭采购关联" disabled={purchaseBusy}
               onClick={closePurchase}><Icon name="close" size={16}/></button>
           </header>
@@ -1410,10 +1413,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 purchaseRowScope?.site ?? scope?.site ?? "未知站点"} · 物流：{
                 logisticLabel(purchaseRowScope?.logistic ?? scope?.logistic)}
             </p>
-            <p className="orders-muted">填写实际货代仓和采购运单；仅保存关联，不会向货小易自动推单。</p>
+            <p className="orders-muted">{trackingEnabled ? "单商品行可只填国内运单号和采购总价，不查询 1688 或物流。" : "手动保存采购关联，不自动推送货代仓。"}</p>
+            {purchase && <p className="orders-muted">{!purchase.purchase_order_id && !trackingEnabled
+              ? "当前订单不再符合单行运单录入条件，原采购信息只读，请核对订单明细。"
+              : "已保存的采购方式不能切换，避免重复计算成本。"}</p>}
             <div className="orders-purchase-form">
               <label>货代仓收货地址
-                <select aria-label="货代仓地址选择" disabled={!purchaseReady || purchaseBusy}
+                <select aria-label="货代仓地址选择" disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   value={warehouseOptions.includes(warehouseAddress) ? warehouseAddress : warehouseAddress ? "custom" : ""}
                   onChange={(event) => setWarehouseAddress(event.target.value === "custom" ? "" : event.target.value)}>
                   <option value="">不指定仓库</option>
@@ -1422,34 +1428,34 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 </select>
                 <input type="text" maxLength={300} aria-label="货代仓收货地址"
                   placeholder="填写仓库收货地址，保存后供下次选择"
-                  value={warehouseAddress} disabled={!purchaseReady || purchaseBusy}
+                  value={warehouseAddress} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setWarehouseAddress(event.target.value)} />
               </label>
-              <label>1688 采购订单号
+              <label>1688 采购订单号{trackingEnabled && "（手填运单时留空）"}
                 <input type="text" inputMode="numeric" maxLength={40}
                   placeholder="填写实际采购单号" aria-label="1688 采购订单号"
-                  value={purchaseNumber} disabled={!purchaseReady || purchaseBusy}
+                  value={purchaseNumber} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id)}
                   onChange={(event) => setPurchaseNumber(event.target.value)} />
               </label>
-              <label>采购金额 CNY（可选）
+              <label>采购总价 CNY{trackingEnabled && !purchaseNumber ? "（必填）" : "（可选）"}
                 <input type="text" inputMode="decimal" maxLength={20}
                   placeholder="例如 16.50" aria-label="人民币采购总金额"
-                  value={purchaseCost} disabled={!purchaseReady || purchaseBusy}
+                  value={purchaseCost} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setPurchaseCost(event.target.value)} />
               </label>
-              <label>国内采购快递单号（可选）
+              <label>国内采购快递单号{trackingEnabled && !purchaseNumber ? "（必填）" : "（可选）"}
                 <input type="text" maxLength={80} aria-label="国内采购运单号"
                   placeholder="厂家发货后填写实际快递单号"
-                  value={purchaseTracking} disabled={!purchaseReady || purchaseBusy}
+                  value={purchaseTracking} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setPurchaseTracking(event.target.value)} />
               </label>
               {purchaseError && <p className="orders-alert" role="alert">{purchaseError}</p>}
               {purchaseMessage && <p className="orders-purchase-success" role="status">{purchaseMessage}</p>}
-              {purchase && <p className="orders-purchase-state">已关联：{purchase.purchase_order_id}
+              {purchase && <p className="orders-purchase-state">已关联：{purchase.purchase_order_id || purchase.purchase_tracking_number}
                 {purchase.cost_cny !== null ? " · ¥" + purchase.cost_cny : " · 金额待补"}</p>}
               <div className="orders-purchase-actions">
                 <button type="button" className="orders-main-button"
-                  disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || !/^\d{8,40}$/.test(purchaseNumber)}
+                  disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || (trackingEnabled && !purchaseNumber ? !purchaseTracking.trim() || !purchaseCost.trim() : !/^\d{8,40}$/.test(purchaseNumber))}
                   onClick={() => void savePurchaseInfo()}>{purchaseBusy ? "保存中…" : "保存采购关联"}</button>
                 {!purchaseReady && purchaseError && <button type="button"
                   onClick={() => setPurchaseReload((n) => n + 1)}>重新读取采购关联</button>}

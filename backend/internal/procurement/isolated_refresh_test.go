@@ -48,3 +48,21 @@ func TestPUR01B1AIsolatedPageFaults(t *testing.T) {
 		})
 	}
 }
+
+type truncatedPage struct{ *strings.Reader }
+
+func (p truncatedPage) Read(buf []byte) (int, error) {
+	n, e := p.Reader.Read(buf)
+	if e == io.EOF {
+		return n, io.ErrUnexpectedEOF
+	}
+	return n, e
+}
+func TestPUR01B1ATruncatedCompleteJSON(t *testing.T) {
+	_, err := stageStockPages(context.Background(), func(context.Context, int) (io.ReadCloser, error) {
+		return io.NopCloser(truncatedPage{strings.NewReader(`{"page":1,"total":1,"rows":[]}`)}), nil
+	})
+	if err == nil {
+		t.Fatal("truncated body accepted as complete empty snapshot")
+	}
+}

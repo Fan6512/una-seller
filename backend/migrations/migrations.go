@@ -182,6 +182,9 @@ var userTitlePreferencesSQL string
 //go:embed 0058_store_information.sql
 var storeInformationSQL string
 
+//go:embed 0059_tracking_purchase.sql
+var trackingPurchaseSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -446,6 +449,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, storeInformationSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply store information snapshots: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, trackingPurchaseSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply manual tracking purchase: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }
