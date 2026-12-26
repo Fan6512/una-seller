@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createServer } from "vite";
@@ -1946,6 +1946,79 @@ try {
 }
 `;
 
+// This is a test-only process observer: a Chrome child that dies by signal
+// has a null exitCode. Register before any asynchronous CDP discovery.
+function observeChrome(browser) {
+  let launchError=null,exit=null,stdout="",stderr="";
+  const exited=new Promise(resolve=>browser.once("exit",(code,signal)=>{
+    exit={code,signal};resolve();
+  }));
+  browser.on("error",error=>{launchError={name:error.name,code:error.code??null};});
+  browser.stdout.on("data",chunk=>{stdout=(stdout+chunk).slice(-6000);});
+  browser.stderr.on("data",chunk=>{stderr=(stderr+chunk).slice(-6000);});
+  const finished=()=>exit!==null||browser.exitCode!==null||browser.signalCode!==null||(!browser.pid&&launchError!==null);
+  // Profile is fresh and the fixture is loopback-only; never print DevTools
+  // URLs, full launch arguments, environment or port-file contents.
+  const safeOutput=value=>value
+    .replace(/(?:https?|wss?|file):\/\/[^\s"'<>]+/gi,"[url]")
+    .replace(/(?:authorization|token|api[_-]?key|password|secret)\s*[:=][^\r\n]*/gi,"[redacted]");
+  const snapshot=()=>({
+    pid:browser.pid??null,launchError,exit:exit??{code:browser.exitCode,signal:browser.signalCode},
+    stdout:safeOutput(stdout),stderr:safeOutput(stderr),
+  });
+  return {exited,finished,snapshot,failed:()=>launchError!==null||finished()};
+}
+
+function parseDevToolsPort(contents) {
+  // Do not dispatch to a truncated first line, zero, invalid or out-of-range
+  // port. Poll only the same fresh profile within the original 10s budget.
+  const lf=contents.indexOf("\n");
+  if(lf<0)return {port:null,status:"incomplete_first_line"};
+  const first=contents.slice(0,lf).trim();
+  if(!/^\d{1,5}$/.test(first)||Number(first)<1||Number(first)>65535)return {port:null,status:"invalid_port"};
+  return {port:Number(first),status:"valid_port"};
+}
+
+test("Chrome startup diagnostics observe signal exit and validate a complete port line", {timeout:5000}, async()=>{
+  assert.deepEqual(parseDevToolsPort("12345"),{port:null,status:"incomplete_first_line"});
+  assert.deepEqual(parseDevToolsPort("0\n"),{port:null,status:"invalid_port"});
+  assert.deepEqual(parseDevToolsPort("65536\n"),{port:null,status:"invalid_port"});
+  assert.deepEqual(parseDevToolsPort("12345\n/devtools/browser/example"),{port:12345,status:"valid_port"});
+  const absent=await mkdtemp(join(tmpdir(),"una-missing-chrome-"));
+  try{
+    const missing=spawn(join(absent,"not-a-browser"),[],{stdio:["ignore","pipe","pipe"]});
+    const observer=observeChrome(missing);
+    await new Promise(resolve=>missing.once("error",resolve));
+    assert.equal(observer.failed(),true);
+    assert.equal(observer.finished(),true);
+    assert.equal(observer.snapshot().launchError.code,"ENOENT");
+  }finally{await rm(absent,{recursive:true,force:true});}
+  const child=spawn(process.execPath,["-e","process.stdout.write('ws://127.0.0.1:1234/private token=example');process.stderr.write('startup');setInterval(()=>{},1000)"],{stdio:["ignore","pipe","pipe"]});
+  const observer=observeChrome(child);
+  try{
+    await new Promise((resolve,reject)=>{
+      child.once("error",reject);
+      child.stdout.once("data",resolve);
+      child.once("exit",()=>reject(new Error("startup self-test child exited before output")));
+    });
+    child.kill("SIGTERM");
+    await observer.exited;
+    assert.equal(observer.finished(),true);
+    assert.equal(observer.failed(),true);
+    if(process.platform!=="win32"){
+      assert.equal(observer.snapshot().exit.signal,"SIGTERM");
+      assert.equal(observer.snapshot().exit.code,null);
+    }else{
+      assert.ok(observer.snapshot().exit.signal||observer.snapshot().exit.code!==null);
+    }
+    assert.match(observer.snapshot().stdout,/\[url\]/);
+    assert.match(observer.snapshot().stdout,/\[redacted\]/);
+    assert.doesNotMatch(observer.snapshot().stdout,/private|example/);
+  }finally{
+    if(!observer.finished())child.kill("SIGKILL");
+  }
+});
+
 test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 150_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
@@ -1986,44 +2059,50 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const runFixture=async (path,browserProfile,viewport,fixtureBudget,processBudget)=>{
       const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
         "--disable-background-timer-throttling","--disable-renderer-backgrounding",
-        ...viewport,"--remote-debugging-port=0",`--user-data-dir=${browserProfile}`,"about:blank"],{stdio:["ignore","ignore","pipe"]});
-      let diagnostics="", launchError, socket;
+        ...viewport,"--remote-debugging-port=0",`--user-data-dir=${browserProfile}`,"about:blank"],{stdio:["ignore","pipe","pipe"]});
+      const process=observeChrome(browser);
+      let diagnostics="",socket,portRead={status:"not_read"},startupStage="waiting_for_port";
+      const browserDiagnostic=()=>JSON.stringify({fixture:path,executable:basename(chrome),
+        stage:startupStage,portFile:portRead,...process.snapshot()})+"\n"+diagnostics;
       // The orders watchdog covers Chrome startup, CDP and the entire suite;
       // reaching it never converts an incomplete fixture into a pass.
       const processTimer=processBudget===undefined?undefined:setTimeout(()=>{
         diagnostics=(diagnostics+"\n"+path+" exceeded browser process budget").slice(-6000);
-        if(browser.exitCode===null)browser.kill();
+        if(!process.finished())browser.kill();
       },processBudget);
-      browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-6000);});
-      browser.on("error",error=>{launchError=error;});
       const until=async(fn,limit,message)=>{
         const end=Date.now()+limit;
         while(Date.now()<end){
-          if(launchError)throw launchError;
-          if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
-          const value=await fn();if(value&&Date.now()<=end)return value;
+          if(process.failed())throw new Error("Chrome process failed: "+browserDiagnostic());
+          const value=await fn();
+          if(process.failed())throw new Error("Chrome process failed: "+browserDiagnostic());
+          if(value&&Date.now()<=end)return value;
           await sleep(50);
         }
-        throw new Error(message+"\n"+diagnostics);
+        throw new Error(message+"\n"+browserDiagnostic());
       };
       try{
         const debugPort=await until(async()=>{
-          try{return (await readFile(join(browserProfile,"DevToolsActivePort"),"utf8")).split("\n")[0];}
-          catch{return null;}
+          try{
+            portRead=parseDevToolsPort(await readFile(join(browserProfile,"DevToolsActivePort"),"utf8"));
+            return portRead.port;
+          }catch(error){portRead={status:"read_error",code:error.code??null};return null;}
         },10_000,"Chrome CDP endpoint missing");
+        startupStage="waiting_for_target";
         const target=await until(async()=>{
           try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
           catch{return null;}
         },5000,"Chrome page target missing");
+        startupStage="connecting_cdp";
         socket=new WebSocket(target.webSocketDebuggerUrl);
         await new Promise((resolve,reject)=>{
           socket.addEventListener("open",resolve,{once:true});
-          socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed")),{once:true});
-          socket.addEventListener("close",()=>reject(new Error("Chrome CDP socket closed before open")),{once:true});
+          socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed: "+browserDiagnostic())),{once:true});
+          socket.addEventListener("close",()=>reject(new Error("Chrome CDP socket closed before open: "+browserDiagnostic())),{once:true});
         });
         let seq=0;const pending=new Map();
         socket.addEventListener("close",()=>{
-          for(const {reject} of pending.values())reject(new Error("Chrome CDP socket closed: "+diagnostics));
+          for(const {reject} of pending.values())reject(new Error("Chrome CDP socket closed: "+browserDiagnostic()));
           pending.clear();
         },{once:true});
         socket.addEventListener("message",event=>{
@@ -2047,6 +2126,7 @@ test("scope changes discard delayed order results and a purchase conflict requir
           await call("Page.bringToFront");
           await call("Emulation.setFocusEmulationEnabled",{enabled:true});
         }
+        startupStage="fixture_running";
         await call("Page.navigate",{url:`http://127.0.0.1:${port}/${path}`});
         let lastState;
         const result=await until(async()=>{
@@ -2067,15 +2147,14 @@ test("scope changes discard delayed order results and a purchase conflict requir
         });
         assert.equal(result.status,"pass",path+": "+result.error+"\n"+result.text+
           "\nOriginal-copy diagnostics:\n"+JSON.stringify(result.copy)+"\nToolbar-focus diagnostics:\n"+JSON.stringify(result.focus)+
-          "\nFixture progress:\n"+JSON.stringify(result.progress)+"\nChrome diagnostics:\n"+diagnostics);
+          "\nFixture progress:\n"+JSON.stringify(result.progress)+"\nChrome diagnostics:\n"+browserDiagnostic());
       }finally{
         clearTimeout(processTimer);
         socket?.close();
-        if(browser.exitCode===null){
-          const exited=new Promise(resolve=>browser.once("exit",resolve));
+        if(!process.finished()){
           browser.kill();
-          await Promise.race([exited,sleep(3000)]);
-          if(browser.exitCode===null)browser.kill("SIGKILL");
+          await Promise.race([process.exited,sleep(3000)]);
+          if(!process.finished())browser.kill("SIGKILL");
         }
       }
     };

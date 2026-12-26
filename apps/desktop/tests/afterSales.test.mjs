@@ -18,7 +18,7 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /storeDisplayName\(store\)/);
   assert.match(page, /平台记录的回复/);
   assert.match(page, /item\.direction === "outgoing" \? "卖家发出"/);
-  assert.match(page, /不含索赔沟通记录/);
+  assert.match(page, /仅展示已核实本地记录/);
   assert.match(page, /item.can_read_claim \? <ClaimMessages/);
   assert.match(page, /读取可能改变平台已读状态/);
   assert.match(api, /claim-messages", "POST"/);
@@ -27,8 +27,8 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /item\.claim_evidence !== "verified"/);
   assert.match(page, /if \(item\.seller_mandatory\)/);
   assert.match(page, /item\.due_kind === "resource"/);
-  assert.match(page, /平台资源中已确认的卖家强制动作与期限仍会保留/);
-  assert.match(page, /未收到事件时，空列表不代表平台没有买家消息/);
+  assert.match(page, /卖家强制动作期限/);
+  assert.match(page, /空列表不代表平台没有待办/);
   assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
   assert.match(page, /回复、调解和退款操作均需单独核验平台权限/);
   assert.match(page, /ClaimActions item=\{item\}/);
@@ -219,4 +219,35 @@ test("explicit open certainty trusts only a known pre-dispatch code or no API di
   for (const code of ["", "after_sales_open_unknown", "after_sales_limited", "after_sales_incomplete"]) {
     assert.equal(explicitOpenFailure(code).kind, "open_unknown");
   }
+});
+
+test("explicit click opens at most one exact local conversation; unknown is retained", () => {
+  assert.match(page, /function enterConversation/);
+  assert.match(page, /kind:"enter_open"/);
+  assert.match(page, /page.can_open\) await refreshAndReadAfterSales/);
+  assert.match(page, /unknownScopes.has\(scopeKey\)/);
+  assert.match(page, /unknownScopes.add\(scopeKey\)/);
+  assert.match(page, /open_not_dispatched"\) unknownScopes.delete/);
+  assert.match(api, /after-sales\/discover-unread", "POST"/);
+  assert.match(api, /after-sales\/resolve-order", "POST"/);
+});
+test("only confirmed affected evidence labels a list row; translation is explicitly adopted", () => {
+  assert.match(page, /evidence\?\.affects_reputation==="affected"/);
+  // The former local wall-clock age test was replaced by a server-relative
+  // lease. Keep this structural gate aligned with the actual server and UI
+  // behavior tests, rather than allowing a new five-minute lease on receipt.
+  const server = readFileSync(new URL("../../../backend/internal/httpapi/stores.go", import.meta.url), "utf8");
+  assert.match(server, /claimEvidenceValidForMS\(result\.CheckedAt, time\.Now\(\)\)/);
+  assert.match(server, /if checked\.IsZero\(\) \|\| checked\.After\(now\) \{\s*return 0\s*\}/);
+  assert.match(server, /remaining := 5\*time\.Minute - now\.Sub\(checked\)\s*if remaining <= 0 \{\s*return 0\s*\}\s*return remaining\.Milliseconds\(\)/);
+  assert.match(api, /const startMono=performance\.now\(\),startWall=Date\.now\(\);\s*const proof=await storeRequest/);
+  assert.match(api, /const ttl=proof\.valid_for_ms;\s*if\(!Number\.isSafeInteger\(ttl\)\|\|ttl<=0\|\|ttl>300000\|\|!Number\.isFinite\(Date\.parse\(proof\.checked_at\)\)\) throw Error/);
+  assert.match(api, /const timed=\{\.\.\.proof,expiresMono:startMono\+ttl,expiresWall:startWall\+ttl\};\s*if\(claimEvidenceRemaining\(timed\)<=0\) throw Error/);
+  assert.match(api, /return Math\.min\(proof\.expiresMono-performance\.now\(\),proof\.expiresWall-Date\.now\(\)\);/);
+  assert.match(page, /if\(!proof\|\|proof\.claim_checked_at!==item\.checked_at\|\|proof\.reason_id!==item\.reason_code\) return undefined;\s*return claimEvidenceRemaining\(proof\)>0 \? proof:undefined;/);
+  assert.match(page, /old\.claim_checked_at===proof\.claim_checked_at && old\.reason_id===proof\.reason_id && claimEvidenceRemaining\(old\)>0/);
+  assert.match(page, /checked_at:old\.checked_at,\s*expiresMono:Math\.min\(old\.expiresMono,proof\.expiresMono\),\s*expiresWall:Math\.min\(old\.expiresWall,proof\.expiresWall\)/);
+  assert.match(page, /currentText.current===source/);
+  assert.match(page, /采用译文到回复草稿/);
+  assert.match(api, /confirmed_provider:true/);
 });

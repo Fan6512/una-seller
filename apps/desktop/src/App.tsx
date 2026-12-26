@@ -238,7 +238,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   }, []);
   const [section, setSection] = useState<DesktopSection>("operations");
   const { active: orderSyncActive, begin: beginOrderSync } = useOrderSyncRetention(beginSync);
-  const [orderConversation, setOrderConversation] = useState<AfterSalesConversation | null>(null);
+  const [orderConversation, setOrderConversation] = useState<{scope:AfterSalesConversation; intent:{consumed:boolean}} | null>(null);
   useEffect(() => { if (section !== "afterSales") setOrderConversation(null); }, [section]);
 
   const [workspaceTab,setWorkspaceTab] = useState<"inbox"|"products"|"groups">("inbox");
@@ -804,12 +804,12 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
         </>}
         {(section === "orders" || orderSyncActive) && <div hidden={settings || section !== "orders"} data-motion-view="true">
           <OrdersPage beginSync={beginOrderSync} installingUpdate={updates.phase === "installing"} visible={!settings && section === "orders"} onOpenStoreSettings={openStoreSettings}
-            onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation(conversation); setSection("afterSales"); })} /></div>}
+            onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation({scope:conversation,intent:{consumed:false}}); setSection("afterSales"); })} /></div>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
           : section === "orders" ? null
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} availableVersion={updates.update?.version ?? null} />)
-          : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)
+          : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation?.scope} initialOpenIntent={orderConversation?.intent} />)
           : !settings && <>
         <div className="workbench-header">
           <h1 className="una-visually-hidden">工作台</h1>

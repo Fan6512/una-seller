@@ -88,6 +88,11 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 		}
 	}
 	mux.HandleFunc("/api/v1/stores/order-title-translations", s.orderTitleTranslations)
+	var resolveDraftTranslation draftTranslationResolver
+	if accounts != nil {
+		resolveDraftTranslation = accounts.Translation
+	}
+	mux.HandleFunc("/api/v1/stores/after-sales/translate", api.afterSalesDraftTranslation(resolveDraftTranslation))
 	mux.HandleFunc("/api/v1/categories/predict", s.predictCBTCategory)
 	mux.HandleFunc("/api/v1/stores/cbt-category-attributes", s.cbtCategoryRules)
 	mux.HandleFunc("/api/v1/stores/copy-tasks", api.copyTaskRoute(storeService, "start"))
