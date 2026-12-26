@@ -75,3 +75,42 @@ test("sales coverage omits zero-valued review, refund and cancellation suffixes"
   }, "2026-12-05");
   assert.equal(revenue.detail, "已纳入 8/10 笔已付款订单");
 });
+
+
+import { dashboardCards, dashboardMoney, dashboardTrendGeometry, dashboardRanges } from "../src/operationsDashboardDisplay.ts";
+
+const dashboard = {
+  order_count: 5, sales_usd: "100.00", sales_orders: 4, review_orders: 1, quantity: 7, quantity_orders: 5,
+  expected_profit_usd: "-4.25", profit_orders: 2, manual_expected_orders: 1, billing_expected_orders: 1,
+  profit_margin_percent: "-8.5", margin_orders: 1, margin_sales_usd:"50.00",
+  settlement_profit_usd:null, settlement_available:false, refunded_orders:1, cancelled_orders:1, other_orders:0,
+};
+test("dashboard keeps verified sales, profit, comparable margin and settlement distinct", () => {
+  const cards = dashboardCards(dashboard, true, false);
+  assert.deepEqual(cards.map(x=>x.value), ["$100.00","5","7","−$4.25","-8.5%","待核实"]);
+  assert.match(cards[0].detail,/4\/5/);
+  assert.match(cards[3].detail,/2\/5/);
+  assert.match(cards[3].note,/人工预计 1 · 账单估算 1/);
+  assert.match(cards[4].detail,/同一有效订单集 1 笔/);
+  assert.match(cards[5].detail,/结算凭据/);
+  assert.deepEqual(dashboardRanges,[1,7,30,90]);
+});
+test("dashboard does not fabricate zero, display truncated amounts, or manufacture settlement", () => {
+  const incomplete={...dashboard, sales_usd:null, quantity:null, expected_profit_usd:null, profit_margin_percent:null};
+  assert.deepEqual(dashboardCards(incomplete,true,false).map(x=>x.value), ["—","5","—","—","—","待核实"]);
+  assert.deepEqual(dashboardCards(dashboard,true,true).map(x=>x.value), ["—","—","—","—","—","待核实"]);
+  assert.deepEqual(dashboardCards(dashboard,false,false).map(x=>x.value), ["—","—","—","—","—","待核实"]);
+  assert.equal(dashboardMoney("0.00"),"$0.00");
+  assert.equal(dashboardMoney("1234567890123456.78"),"$1,234,567,890,123,456.78");
+  assert.equal(dashboardMoney(null),"—");
+});
+test("dashboard chart preserves unknown gaps and negative/confirmed-zero profit", () => {
+  const row=(day,sales,profit)=>({day,sales_usd:sales,expected_profit_usd:profit,sales_orders:0,profit_orders:0});
+  assert.equal(dashboardTrendGeometry([row("2026-12-23",null,null)]),null);
+  const g=dashboardTrendGeometry([row("2026-12-23","20.00","0.00"),row("2026-12-24",null,null),row("2026-12-25","10.00","-5.00")]);
+  assert.equal(g.sales.length,2);
+  assert.equal(g.profit.length,2);
+  assert.equal(g.min,-5);
+  assert.equal(g.profit[0][0].value,0);
+  assert.equal(g.profit[1][0].value,-5);
+});

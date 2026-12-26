@@ -108,6 +108,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("POST /api/v1/stores/copy-batches/{batch}/continue", api.copyBatchContinueRoute(storeService))
 	mux.HandleFunc("/api/v1/stores", s.stores)
 	mux.HandleFunc("/api/v1/stores/operations-summary", s.operationsSummary)
+	mux.HandleFunc("/api/v1/stores/operations-dashboard", s.operationsDashboard)
 	mux.HandleFunc("/api/v1/stores/oauth/start", s.start)
 	mux.HandleFunc("/api/v1/stores/", s.storeAction)
 	mux.HandleFunc(meli.CallbackPath, s.callback)

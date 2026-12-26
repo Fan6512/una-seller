@@ -476,6 +476,14 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path == "/api/v1/stores/information" {
+		a.storeInformation(w, r)
+		return
+	}
+	if store, ok := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/information/refresh"); ok && store != "" && !strings.Contains(store, "/") {
+		a.refreshStoreInformation(w, r, store)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales/claim-evidence" || r.URL.Path == "/api/v1/stores/after-sales/discover-unread" || r.URL.Path == "/api/v1/stores/after-sales/resolve-order" || r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
 		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)

@@ -1030,7 +1030,7 @@ jobs:
 
       - name: Verify operations financial display
         if: hashFiles('apps/desktop/tests/operationsFinancialDisplay.test.mjs') != ''
-        run: node --experimental-strip-types --test tests/operationsFinancialDisplay.test.mjs
+        run: node --experimental-strip-types --test tests/operationsFinancialDisplay.test.mjs tests/operationsInformation.test.mjs
 
       - name: Verify pricing settings copy
         if: hashFiles('apps/desktop/tests/productPricingUi.test.mjs') != ''
@@ -1123,6 +1123,9 @@ jobs:
 
       - name: Verify operating reminder preferences and test dispatch in Chrome
         run: node --test tests/operatingReminderUi.test.mjs
+
+      - name: Verify operations dashboard in Chrome
+        run: node --test tests/operationsDashboardUi.test.mjs
 
       - name: TypeScript check and Vite build
         run: npm run build
