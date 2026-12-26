@@ -1242,6 +1242,51 @@ func TestNotificationPostgresCommittedReceiptObservability(t *testing.T) {
 	assertCount(t, ctx, p, 0, `SELECT count(*) FROM app.meli_notification_jobs WHERE store_id=$1 AND resource_id='966'`, testStoreA)
 }
 
+// A real deferred trigger blocks inside COMMIT, not during receipt SQL.
+// The original response remains unconfirmed; a later transaction fence and
+// explicit redelivery must never turn it into a second generation.
+func TestNotificationPostgresLegacyCommitTimeout(t *testing.T) {
+	ctx, p := testDatabase(t)
+	p = perfTracedPool(t, ctx, p)
+	seedStores(t, ctx, p)
+	defer cleanStores(t, ctx, p)
+	p.Observations = NewReceiptObservations()
+	mustExec(t, ctx, p, `CREATE FUNCTION app.wh_legacy_test_slow_commit() RETURNS trigger LANGUAGE plpgsql AS $$
+	BEGIN
+		IF NEW.resource_id='969' THEN
+			PERFORM pg_sleep(0.6);
+		END IF;
+		RETURN NEW;
+	END;
+	$$`)
+	defer mustExec(t, ctx, p, `DROP FUNCTION app.wh_legacy_test_slow_commit()`)
+	mustExec(t, ctx, p, `CREATE CONSTRAINT TRIGGER wh_legacy_test_slow_commit
+	AFTER INSERT ON app.meli_notification_inbox DEFERRABLE INITIALLY DEFERRED
+	FOR EACH ROW EXECUTE FUNCTION app.wh_legacy_test_slow_commit()`)
+	defer mustExec(t, ctx, p, `DROP TRIGGER IF EXISTS wh_legacy_test_slow_commit ON app.meli_notification_inbox`)
+
+	h, err := NewReceiver(testApp, token, perfTrackedSink{p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, Path, strings.NewReader(eventBody(testOrder, "969", testChildA, "legacy-commit-timeout")))
+	r.Header.Set(ingressHeader, token)
+	w := httptest.NewRecorder()
+	perfTracked(h).ServeHTTP(w, r)
+	if w.Code != 503 || w.Header().Get("X-Perf-Reason") != "persistence_unresolved" ||
+		w.Header().Get("X-Perf-Stage") != "commit" {
+		t.Fatalf("unconfirmed commit HTTP=%d reason=%s stage=%s", w.Code,
+			w.Header().Get("X-Perf-Reason"), w.Header().Get("X-Perf-Stage"))
+	}
+	assertReceiptTotals(t, p.Observations, testOrder, 0, 0)
+	// DDL waits for the prior writer; it is not evidence of the original ACK.
+	mustExec(t, ctx, p, `DROP TRIGGER wh_legacy_test_slow_commit ON app.meli_notification_inbox`)
+	assertACK(t, h, 200, testOrder, "969", testChildA, "legacy-commit-timeout")
+	assertACK(t, h, 200, testOrder, "969", testChildA, "legacy-commit-timeout")
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_inbox WHERE resource_id='969'`)
+	assertCount(t, ctx, p, 1, `SELECT count(*) FROM app.meli_notification_jobs WHERE resource_id='969' AND generation=1`)
+}
+
 func TestNotificationPostgresReceiptObservationBlockedLogger(t *testing.T) {
 	ctx, p := testDatabase(t)
 	p.Observations = NewReceiptObservations()

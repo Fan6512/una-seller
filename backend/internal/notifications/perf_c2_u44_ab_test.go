@@ -15,7 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// Test-only observer for the unmodified baseline Enqueue path. It reuses the
+// Test-only observer for the current legacy Enqueue path. It reuses the
 // same perfTrackEnqueue wrapper as the existing traffic baseline, records the
 // client-side phase trace of each request, and changes no runtime behavior.
 type perfC2U44BaselineSink struct {
@@ -125,7 +125,7 @@ func TestPERFC2U44CredentialEvidenceClassification(t *testing.T) {
 }
 
 // U4.4-B: strict A/B comparison of the original open_r100_d50 load.
-// A = unmodified baseline PostgresInbox.Enqueue; B = U4.4 combined candidate.
+// A = current legacy PostgresInbox.Enqueue; B = U4.4 combined candidate.
 // Both arms run in the same process, on the same PG17 instance, with the same
 // receiver slots/deadline, pool configuration and request identity sequence.
 // Rounds alternate A/B order; each arm runs a cold (fresh pool) and a warm
