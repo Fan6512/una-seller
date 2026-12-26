@@ -774,6 +774,7 @@ try {
   assert(displayOrderStatus({ ...order, shipment: { ...shipmentDetails, shipment_id: "stale", status: "not_delivered" } }) === "未采购", "stale exception must not prove dispatch");
   assert(orderDate("2026-11-09T16:14:00-03:00").includes("2026/11/10") && orderDate("2026-11-09T16:14:00-03:00").includes("03:14"), "Beijing timezone must be independent of machine timezone");
   assert(hasProcurement({ ...order, purchase_order_id: "12345678" }), "purchase badge predicate incorrect");
+  assert(hasProcurement({ ...order, purchase_tracking_number: "TRACK", purchase_cost_cny: "0" }), "manual purchase needs tracking with explicit amount");
   assert(!hasProcurement(order) && !hasProcurement({ ...order, purchase_tracking_number: "TRACK" }), "tracking alone must not be marked procured");
   assert(displayOrderStatus({ ...order, status: "partially_refunded", shipment: shipmentDetails }) === "已退款", "partial refund must win over delivery");
   assert(orderBusinessStatus({ ...order, status: "payment_required" }) === "", "unpaid order must not enter a paid bucket");

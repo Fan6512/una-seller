@@ -22,13 +22,14 @@ function purchasePath(scope: OrderScope, orderId: string) {
 }
 
 export async function loadPurchase(scope: OrderScope, orderId: string, signal?: AbortSignal) {
-  return orderRead<{ purchase: OrderPurchase | null; warehouse_addresses?: string[] }>(purchasePath(scope, orderId), signal);
+  return orderRead<{ purchase: OrderPurchase | null; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
 }
 
 // Explicit user action only. Do not automatically repeat a POST after ambiguous network failure.
 export async function savePurchase(scope: OrderScope, orderId: string, purchaseId: string,
   costCNY: string, updatedAt: string | null, signal: AbortSignal, warehouse = "", tracking = "") {
-  if (!/^\d{8,40}$/.test(purchaseId)) throw new Error("1688 采购订单号应为 8–40 位数字");
+  if (!purchaseId && (!tracking || !costCNY)) throw new Error("请填写国内运单号和人民币采购总价");
+  if (purchaseId && !/^\d{8,40}$/.test(purchaseId)) throw new Error("1688 采购订单号应为 8–40 位数字");
   if (costCNY && !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(costCNY)) {
     throw new Error("采购金额应为非负人民币金额，最多保留两位小数");
   }
@@ -88,7 +89,8 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
     if (response.status === 400) throw new Error("采购单号或成本金额格式不正确");
     throw new Error("保存采购信息失败（HTTP " + response.status + "）");
   }
-  if (!result?.purchase?.purchase_order_id) {
+  if (!result?.purchase || result.purchase.order_id!==orderId || result.purchase.purchase_order_id!==purchaseId ||
+      (!purchaseId && (result.purchase.purchase_tracking_number!==tracking || result.purchase.cost_cny==null))) {
     diagnostic?.("failed", response, "invalid_body");
     throw new Error("采购保存结果无法确认，请重新读取订单后核对");
   }

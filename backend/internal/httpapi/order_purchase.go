@@ -46,7 +46,7 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		decoder.DisallowUnknownFields()
 		if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
-			request.PurchaseOrderID == "" || strings.TrimSpace(request.PurchaseOrderID) != request.PurchaseOrderID {
+			(request.PurchaseOrderID == "" && (request.PurchaseTrackingNumber == "" || request.CostCNY == "")) || strings.TrimSpace(request.PurchaseOrderID) != request.PurchaseOrderID {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
 			return
 		}
@@ -76,7 +76,7 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "warehouse_addresses": addresses})
+			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"purchase": record})

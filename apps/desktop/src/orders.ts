@@ -211,7 +211,7 @@ export function shipmentStatusLabel(shipment?: Pick<OrderShipment, "status" | "s
   return Object.hasOwn(labels, status) ? labels[status] : "未知状态";
 }
 export function hasProcurement(order: OrderRecord) {
-  return Boolean(order.purchase_order_id);
+  return Boolean(order.purchase_order_id || (order.purchase_tracking_number && order.purchase_cost_cny != null && order.purchase_cost_cny !== ""));
 }
 export function orderVariationText(line?: OrderLine, _includeID = true) {
   if (line?.variation_attributes_conflict === true) return "规格待核实";
@@ -279,7 +279,7 @@ export function listOrders(scope: OrderScope, status: string, purchaseLink: "" |
   return orderRead<OrderPage>("/api/v1/stores/" + encodeURIComponent(scope.storeId) +
     "/orders?" + query.toString(), signal).then((page) => {
     if (purchaseLink && (page.purchase_filter !== purchaseLink ||
-      page.items.some((order) => Boolean(order.purchase_order_id) !== (purchaseLink === "linked")))) {
+      page.items.some((order) => hasProcurement(order) !== (purchaseLink === "linked")))) {
       throw new Error("服务端版本不支持采购筛选，或返回了不一致的关联结果。请先升级 Go 服务端再刷新订单。");
     }
     return page;
@@ -297,7 +297,7 @@ export function searchOrders(storeId: string, site: string, logistic: string, qu
     if (page.query !== query || page.site_filter !== site || page.store_filter !== storeId ||
         page.purchase_filter !== purchaseLink ||
         page.items.some((record) => !record.store_id || !record.site_id || !record.logistic_type ||
-          (purchaseLink && Boolean(record.purchase_order_id) !== (purchaseLink === "linked")))) {
+          (purchaseLink && hasProcurement(record) !== (purchaseLink === "linked")))) {
       throw new Error("服务端订单搜索结果与请求范围不一致，请先升级 Go API。");
     }
     return page;

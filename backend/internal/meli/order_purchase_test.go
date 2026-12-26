@@ -18,6 +18,9 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := s.SaveOrderPurchaseWithShipping(ctx, owner, store, scope, "401", "", "10", "", "SF001", nil); !errors.Is(err, ErrOrderPurchaseInvalid) {
+		t.Fatal("tracking requires a single line and schema", err)
+	}
 	missing, err := s.GetOrderPurchase(ctx, owner, store, scope, "401")
 	if err != nil || missing != nil {
 		t.Fatalf("new order purchase=%+v error=%v", missing, err)
