@@ -1,0 +1,15 @@
+{
+  "result": "success",
+  "data": {
+    "page": 1, "pageSize": 10, "total": "1",
+    "orderList": [{
+      "platformOrderSn": "0009007199254740993001", "platformShopId": "SHOP-TEST",
+      "customerId": 9007199254740993001, "accountId": 9007199254740993003,
+      "platform": "mercadolibre", "site": "BR", "isCb": 1, "tab": "wait_process",
+      "stage": "wait_process", "processStatus": "wait_process", "orderStatus": "wait_seller_send",
+      "isAlibbServiceOrder": 0, "packages": null,
+      "trackingNo": "TAIL-NOT-DOMESTIC", "platformPackageId": "NOT-OFFICIAL-SHIPMENT",
+      "items": [{"headPackages": [{"trackingNo": "DOM-TEST"}], "purchaseOrderList": null}]
+    }]
+  }
+}
