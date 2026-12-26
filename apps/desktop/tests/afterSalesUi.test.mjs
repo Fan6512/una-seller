@@ -40,6 +40,7 @@ window.fetch = async (input, init) => {
   if (method === "GET" && pathname === api && !search) return Response.json({ items: [] });
   if (method === "GET" && pathname === sales) {
     if (scenario === "claim-dialog" && search === "?kind=claim&limit=50") return Response.json({items:["901","902","903"].map(claimItem)});
+    if (scenario === "claim-proof-expiry" && search === "?kind=claim&limit=50") return Response.json({items:[{...claimItem("901"),can_read_claim_evidence:true}]});
     if (!calls.length && search === "?kind=claim&limit=50") return Response.json({ items: scenario === "claim-labels" ? [
       { ...scope, kind:"claim", resource_id:"901", status:"closed", stage:"claim", claim_type:"mediations", reason_code:"PDD9949", claim_evidence:"unknown" },
       { ...scope, kind:"claim", resource_id:"902", status:"opened", stage:"dispute", claim_type:"cancel_sale", reason_code:"PNR9502", claim_evidence:"unknown" },
@@ -62,6 +63,15 @@ window.fetch = async (input, init) => {
       if (scenario === "retry" && calls.length === 3) return Response.json({}, { status: 503 });
       return Response.json({ can_refresh: !explicit && scenario !== "local", can_open: explicit, items: calls.length === 1 ? saved : messages });
     }
+  }
+  if(scenario==="claim-proof-expiry" && method==="POST" && pathname===sales+"/claim-evidence") {
+    const target=JSON.parse(init.body);
+    if(target.resource_id!=="901" || target.store_id!==scope.store_id) throw Error("proof scope changed");
+    calls.push("proof");
+    const shared={claim_checked_at:claimItem("901").checked_at,reason_id:"PNR9502",checked_at:"2090-01-01T00:00:00Z"};
+    return Response.json(calls.length===1 ? {...shared,valid_for_ms:1000,reason_detail:"Fresh mock reason",affects_reputation:"affected"} :
+      calls.length===2 ? {...shared,valid_for_ms:300000,affects_reputation:"affected"} :
+      {...shared,valid_for_ms:0,reason_detail:"Expired mock reason",affects_reputation:"affected"});
   }
   if (scenario === "translation-race" && method === "POST" && pathname === sales + "/translate") {
     const body=JSON.parse(init.body);
@@ -150,6 +160,20 @@ async function run() {
   }
   root.render(React.createElement(AfterSalesPage));
   await expectState(() => button("售后消息"), "", "tabs");
+  if (scenario === "claim-proof-expiry") {
+    await expectState(()=>button("查看详情"),"","local claim");
+    button("查看详情").click();
+    await expectState(()=>button("核实原因与绩效"),"","proof not automatic");
+    const detail=()=>document.querySelector("dialog[open]");
+    button("核实原因与绩效").click();
+    await expectState(()=>detail()?.innerText.includes("Fresh mock reason")&&detail()?.innerText.includes("已确认影响绩效"),"proof","server-relative TTL accepts valid evidence despite client time skew");
+    button("核实原因与绩效").click();
+    await expectState(()=>button("核实原因与绩效")&&detail()?.innerText.includes("Fresh mock reason"),"proof,proof","partial refresh retains older proof only within its original lease");
+    await expectState(()=>detail()?.innerText.includes("绩效影响未核实")&&!detail()?.innerText.includes("Fresh mock reason"),"proof,proof","single expiry invalidates retained old evidence");
+    button("核实原因与绩效").click();
+    await expectState(()=>!detail()?.innerText.includes("Expired mock reason")&&detail()?.innerText.includes("有效期无法确认"),"proof,proof,proof","zero TTL fails closed");
+    return;
+  }
   if (scenario === "claim-dialog") {
     const details = () => [...document.querySelectorAll(".after-sales-summary button")].filter(el=>el.innerText==="查看详情");
     const dialog = () => document.querySelector("dialog[open]");
@@ -251,7 +275,12 @@ async function run() {
     await expectState(()=>button("采用译文到回复草稿"),"translate,translate,translate","new target result");
     button("采用译文到回复草稿").click();
     await expectState(()=>field().value==="novo"&&button("恢复原草稿"),"translate,translate,translate","explicit adoption preserves source");
-    button("恢复原草稿").click();await expectState(()=>field().value==="新草稿","translate,translate,translate","restore source");
+    button("翻译为葡萄牙语").click(); await expectState(()=>translations.length===4,"translate,translate,translate,translate","fourth provider request");
+    translations[3].pending.resolve(Response.json({text:"another translation"}));
+    await expectState(()=>button("采用译文到回复草稿"),"translate,translate,translate,translate","second adoption result");
+    button("采用译文到回复草稿").click();
+    await expectState(()=>field().value==="another translation"&&button("恢复原草稿"),"translate,translate,translate,translate","repeated adoption");
+    button("恢复原草稿").click();await expectState(()=>field().value==="新草稿","translate,translate,translate,translate","restore initial source");
     for (const [status,code,message] of [
       [422,"after_sales_translation_sensitive","请先去除订单号"],
       [429,"after_sales_translation_limited","频率或字符额度已达上限"],
@@ -410,6 +439,7 @@ test("CS-02 conversation page", async (t) => {
       "open-unknown": "explicit open unknown result never offers or performs a safe retry",
       "open-order-intent": "order click dispatches once and a consumed intent never remount-dispatches",
       "translation-race": "translation results bind to source, target and explicit adoption",
+      "claim-proof-expiry": "server-valid proof survives clock offset and expires without renewing retained evidence",
       leave: "returning to list cancels refresh and ignores late success",
     })) {
       await t.test(label, async () => {

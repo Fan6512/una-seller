@@ -52,7 +52,7 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 
 	var challenge, sellerSite atomic.Value
 	var autoTagCalls, mappingCalls, selfCalls atomic.Int32
-	var failAuto atomic.Bool
+	var failAuto, addAfterGrant atomic.Bool
 	var modeFailure atomic.Int32
 	var afterSelf atomic.Pointer[func()]
 	sellerSite.Store("CBT")
@@ -116,13 +116,17 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 				http.Error(w, "invalid marketplace token", http.StatusUnauthorized)
 				return
 			}
+			markets := []map[string]any{
+				{"user_id": 123456, "site_id": "MLM", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true},
+				{"user_id": 345678, "site_id": "MLM", "logistic_type": "fulfillment", "business_model": "CBT CN Fulfillment", "user_product": true},
+			}
+			if addAfterGrant.Load() {
+				markets = append(markets, map[string]any{"user_id": 567890, "site_id": "MLB", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true})
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"user_id": json.Number(sellerID),
-				"site_id": "CBT",
-				"marketplaces": []map[string]any{
-					{"user_id": 123456, "site_id": "MLM", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true},
-					{"user_id": 345678, "site_id": "MLM", "logistic_type": "fulfillment", "business_model": "CBT CN Fulfillment", "user_product": true},
-				},
+				"user_id":      json.Number(sellerID),
+				"site_id":      "CBT",
+				"marketplaces": markets,
 			})
 		default:
 			http.NotFound(w, r)
@@ -184,9 +188,43 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if err != nil || len(baselineStores) != 1 || baselineStores[0].PublicationModeCheckedAt == nil {
 		t.Fatalf("missing persisted publication baseline: %+v %v", baselineStores, err)
 	}
-	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+	// The exact post-grant path sees a newly added official site after the
+	// authorization mapping was saved. It must not manufacture C0 evidence
+	// or spend a display-mode retry; verified prior evidence stays intact.
+	addAfterGrant.Store(true)
+	grantAuth, err := service.RequireStoreConnection(ctx, owner1, store.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	for _, withPrior := range []bool{true, false} {
+		if !withPrior {
+			if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		selfBefore, tagsBefore, mappingBefore := selfCalls.Load(), autoTagCalls.Load(), mappingCalls.Load()
+		proof, err := service.probeAfterAuthorization(ctx, owner1, store.ID, grantAuth)
+		if !errors.Is(err, ErrCBTMarketplaceAdditions) || len(proof.Sites) != 0 ||
+			selfCalls.Load() != selfBefore+1 || autoTagCalls.Load() != tagsBefore+1 || mappingCalls.Load() != mappingBefore+1 {
+			t.Fatalf("additive grant did not retain strict C0: %v", err)
+		}
+		rec, err := readStoreModeRecord(ctx, db, owner1, store.ID)
+		if err != nil || rec.attemptCount != 0 || (withPrior && rec.state != "verified") || (!withPrior && rec.state != "") {
+			t.Fatalf("additive grant consumed a mode attempt: %v %+v", err, rec)
+		}
+		unchanged, err := service.List(ctx, owner1)
+		if err != nil || len(unchanged) != 1 || unchanged[0].PublicationModeCheckedAt == nil ||
+			!unchanged[0].PublicationModeCheckedAt.Equal(*baselineStores[0].PublicationModeCheckedAt) || len(unchanged[0].Marketplaces) != 2 {
+			t.Fatal("additive grant altered C0 evidence or authorized mapping")
+		}
+		if _, err := service.probeAfterAuthorization(ctx, owner1, store.ID, grantAuth); !errors.Is(err, ErrCBTProbeCooldown) || mappingCalls.Load() != mappingBefore+1 {
+			t.Fatalf("additive grant bypassed shared read lease: %v", err)
+		}
+		if _, err := db.Exec(ctx, "UPDATE app.meli_cbt_read_leases SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addAfterGrant.Store(false)
 	before := mappingCalls.Load()
 	beforeTags, beforeSelf := autoTagCalls.Load(), selfCalls.Load()
 	failAuto.Store(true)

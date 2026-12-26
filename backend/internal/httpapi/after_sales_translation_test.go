@@ -45,6 +45,22 @@ func draftBody(text, target string) string {
 	return string(data)
 }
 
+func TestClaimEvidenceValidityUsesServerAge(t *testing.T) {
+	now := time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		checked time.Time
+		want    int64
+	}{
+		{now, 300000}, {now.Add(-4 * time.Minute), 60000},
+		{now.Add(-5 * time.Minute), 0}, {now.Add(-6 * time.Minute), 0},
+		{now.Add(time.Second), 0}, {time.Time{}, 0},
+	} {
+		if got := claimEvidenceValidForMS(tc.checked, now); got != tc.want {
+			t.Fatalf("server TTL=%d want %d", got, tc.want)
+		}
+	}
+}
+
 func TestAfterSalesDraftTranslationRouteRejectsWithoutPersonalProvider(t *testing.T) {
 	// Even an operator-owned translator must never be used for customer text.
 	operator := NewAzureTranslationService("mock-operator", "region")
@@ -70,6 +86,14 @@ func TestAfterSalesDraftTranslationRouteRejectsWithoutPersonalProvider(t *testin
 		{http.MethodPost, "synthetic", `{"text":"Hola","target_language":"zh","confirmed_provider":true,"owner":"other"}`, 400},
 		{http.MethodPost, "synthetic", draftBody("Hola", "zh") + ` {}`, 400},
 		{http.MethodPost, "synthetic", draftBody("2件，20cm，205型号", "es"), 503},
+		{http.MethodPost, "synthetic", draftBody("发货时间 2026-12-26 12:30", "es"), 503},
+		{http.MethodPost, "synthetic", draftBody("2024-02-29 12:30:45 可发货", "es"), 503},
+		{http.MethodPost, "synthetic", draftBody("2025-02-29 12:30", "es"), 422},
+		{http.MethodPost, "synthetic", draftBody("+2026-12-26 12:30", "es"), 422},
+		{http.MethodPost, "synthetic", draftBody("123 2026-12-26 12:30", "es"), 422},
+		{http.MethodPost, "synthetic", draftBody("2026-12-26 12:30 联系电话 123456789", "es"), 422},
+		{http.MethodPost, "synthetic", draftBody("2026-12-26 12:30 buyer@example.com", "es"), 422},
+		{http.MethodPost, "synthetic", draftBody("2026-12-26 12:30:999999999", "es"), 422},
 	} {
 		w := draftRequest(t, handler, tc.method, tc.token, tc.body)
 		if w.Code != tc.status || w.Header().Get("Cache-Control") != "no-store" {

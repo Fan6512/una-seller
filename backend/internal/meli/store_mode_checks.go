@@ -67,6 +67,13 @@ func claimStoreMode(ctx context.Context, db storeModeQueryRower, owner, storeID 
 // Automatic admission snapshots the exact preclaim record under the same store
 // lock used by claim/finish/reauthorization. No transaction survives dispatch.
 func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID string, auth AuthorizedStore) (string, storeModeRecord, error) {
+	return s.claimStoreModeWithPrior(ctx, owner, storeID, auth, true)
+}
+
+// Capture the predecessor with the lease under the same lock. Explicit
+// post-authorization probes retain their original claim rule, while automatic
+// reads additionally require a pending display state.
+func (s *Service) claimStoreModeWithPrior(ctx context.Context, owner, storeID string, auth AuthorizedStore, automatic bool) (string, storeModeRecord, error) {
 	var prior storeModeRecord
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -81,7 +88,7 @@ func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID st
 	if err = tx.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, storeID, owner).Scan(&enabled); err != nil {
 		return "", prior, err
 	}
-	if !enabled {
+	if automatic && !enabled {
 		return "", prior, ErrStoreOperationsPaused
 	}
 	prior, err = readStoreModeRecord(ctx, tx, owner, storeID)
@@ -90,11 +97,11 @@ func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID st
 	}
 	current := Store{ID: storeID, SellerID: auth.SellerID, Status: "connected", MarketsStatus: "verified", Marketplaces: auth.Markets}
 	applyStoreModes(&current, owner, prior)
-	if current.OperationModeStatus != "pending" {
+	if automatic && current.OperationModeStatus != "pending" {
 		return "", prior, nil
 	}
 	var invalidAt *time.Time
-	if prior.state == "verified" {
+	if automatic && prior.state == "verified" {
 		invalidAt = prior.checkedAt
 	}
 	lease, err := claimStoreMode(ctx, tx, owner, storeID, auth, invalidAt)

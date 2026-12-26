@@ -11,7 +11,7 @@ import { storeDisplayName } from "./storeDisplayName";
 import { marketplaceSiteLabel } from "./marketplaceLabels";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import {
-  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, type ReplyDraftEvidence, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList, discoverAfterSalesUnread, resolveAfterSalesOrder, translateAfterSalesText, type AfterSalesTranslationLanguage, readAfterSalesClaimEvidence, type AfterSalesClaimEvidence,
+  recheckAfterSalesReply, submitAfterSalesReply, claimReplyLocked, StoreRequestError, readClaimThread, type ClaimThread, type ReplyDraftEvidence, cachedStores, listAfterSales, listStores, refreshAfterSalesConversation, openAfterSalesConversation, watchStoreList, discoverAfterSalesUnread, resolveAfterSalesOrder, translateAfterSalesText, type AfterSalesTranslationLanguage, readAfterSalesClaimEvidence, claimEvidenceRemaining, type TimedAfterSalesClaimEvidence, type AfterSalesClaimEvidence,
   type AfterSalesConversation, type AfterSalesProduct, type AfterSalesItem, type AfterSalesKind, type AfterSalesPage, type AfterSalesUnreadHint, type StoreConnection,
 } from "./stores";
 
@@ -263,7 +263,7 @@ function ReplyEditor({ item, recipient, thread, onBusyChange }: {
       <textarea autoFocus aria-label="回复正文" rows={4} value={text} onChange={e => editText(e.currentTarget.value)} />
       <label className="after-sales-translation-language">目标语言 <select aria-label="回复翻译语言" value={targetLanguage} onChange={event=>setTargetLanguage(event.currentTarget.value as "es"|"pt"|"")}>
         <option value="">选择语言</option><option value="es">西班牙语</option><option value="pt">葡萄牙语</option></select></label>
-      {targetLanguage&&<TranslationControl source={text} target={targetLanguage} onAdopt={(translated,source)=>{if(currentText.current===source){originalDraftRef.current=source;setOriginalDraft(source);editText(translated);}}}/>}
+      {targetLanguage&&<TranslationControl source={text} target={targetLanguage} onAdopt={(translated,source)=>{if(currentText.current===source){if(!originalDraftRef.current){originalDraftRef.current=source;setOriginalDraft(source);}editText(translated);}}}/>}
       {originalDraft&&<div><p className="after-sales-record-translation">采用译文前的草稿：{originalDraft}</p><button type="button" className="refresh-button" onClick={()=>editText(originalDraft)}>恢复原草稿</button></div>}
       <span>{length} / 2000 字符 · 关闭当前详情保留未发送草稿（本次登录）</span>
       <div className="after-sales-record-scope">
@@ -481,7 +481,7 @@ function claimKey(item: AfterSalesItem) {
   return JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id, item.resource_id]);
 }
 
-function ClaimDetail({ item, storeName, close, evidence, onEvidence }: { item: AfterSalesItem; storeName: string; close: () => void; evidence?:AfterSalesClaimEvidence; onEvidence:(value:AfterSalesClaimEvidence)=>void }) {
+function ClaimDetail({ item, storeName, close, evidence, onEvidence }: { item: AfterSalesItem; storeName: string; close: () => void; evidence?:AfterSalesClaimEvidence; onEvidence:(value:TimedAfterSalesClaimEvidence)=>void }) {
   const [readBusy, setReadBusy] = useState(false);
   const [evidenceError,setEvidenceError]=useState("");
   const [evidenceBusy,setEvidenceBusy]=useState(false);
@@ -597,27 +597,41 @@ export default function AfterSalesPage({ initialConversation = null, initialOpen
   const [indexStatus, setIndexStatus] = useState("");
   const [orderLookup, setOrderLookup] = useState("");
   const [selectedClaim, setSelectedClaim] = useState("");
-  const [claimProofs,setClaimProofs]=useState<Record<string,AfterSalesClaimEvidence>>({});
-  const [proofClock,setProofClock]=useState(Date.now());
+  const [claimProofs,setClaimProofs]=useState<Record<string,TimedAfterSalesClaimEvidence>>({});
   useEffect(()=>{
     const lifetime=authLifetime();
     const clear=()=>setClaimProofs({});
     lifetime.addEventListener("abort",clear,{once:true});
-    const timer=setInterval(()=>setProofClock(Date.now()),1000);
-    return()=>{lifetime.removeEventListener("abort",clear);clearInterval(timer);};
+    return()=>lifetime.removeEventListener("abort",clear);
   },[]);
+  useEffect(()=>{
+    const proofs=Object.values(claimProofs);
+    if(!proofs.length)return;
+    let timer:number|undefined;
+    const refresh=()=>{
+      window.clearTimeout(timer);
+      const remaining=proofs.map(claimEvidenceRemaining);
+      if(remaining.some(ms=>ms<=0)){
+        setClaimProofs(prev=>Object.fromEntries(Object.entries(prev).filter(([,value])=>claimEvidenceRemaining(value)>0)));
+      } else {
+        timer=window.setTimeout(refresh,Math.ceil(Math.min(...remaining)));
+      }
+    };
+    refresh();
+    window.addEventListener("focus",refresh);
+    document.addEventListener("visibilitychange",refresh);
+    return()=>{window.clearTimeout(timer);window.removeEventListener("focus",refresh);document.removeEventListener("visibilitychange",refresh);};
+  },[claimProofs]);
   function proofFor(item:AfterSalesItem) {
     const proof=claimProofs[claimKey(item)];
     if(!proof||proof.claim_checked_at!==item.checked_at||proof.reason_id!==item.reason_code) return undefined;
-    const age=proofClock-Date.parse(proof.checked_at);
-    return age>=-5000&&age<300000 ? proof:undefined;
+    return claimEvidenceRemaining(proof)>0 ? proof:undefined;
   }
-  function rememberProof(item:AfterSalesItem,proof:AfterSalesClaimEvidence) {
-    setProofClock(Date.now());
+  function rememberProof(item:AfterSalesItem,proof:TimedAfterSalesClaimEvidence) {
     setClaimProofs(prev=>{
       const key=claimKey(item);
       const old=prev[key];
-      if(old && old.claim_checked_at===proof.claim_checked_at && old.reason_id===proof.reason_id && Date.now()-Date.parse(old.checked_at)<300000) {
+      if(old && old.claim_checked_at===proof.claim_checked_at && old.reason_id===proof.reason_id && claimEvidenceRemaining(old)>0) {
         // Preserve previously verified fields only until their older timestamp expires.
         const retainReason=!proof.reason_detail&&!!old.reason_detail;
         const retainReputation=!proof.affects_reputation&&!!old.affects_reputation;
@@ -626,7 +640,9 @@ export default function AfterSalesPage({ initialConversation = null, initialOpen
             ...proof,
             ...(retainReason?{reason_detail:old.reason_detail}:{}),
             ...(retainReputation?{affects_reputation:old.affects_reputation,has_incentive:old.has_incentive,reputation_due_date:old.reputation_due_date}:{}),
-            checked_at:old.checked_at
+            checked_at:old.checked_at,
+            expiresMono:Math.min(old.expiresMono,proof.expiresMono),
+            expiresWall:Math.min(old.expiresWall,proof.expiresWall)
           }};
         }
       }

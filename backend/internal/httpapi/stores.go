@@ -212,7 +212,12 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		result, err := a.service.ReadAfterSalesClaimEvidence(r.Context(), owner, target)
-		writeAfterSalesResult(w, result, err)
+		// Compute remaining validity on the server clock. A delayed or old
+		// receipt must never receive a fresh five-minute client lease.
+		writeAfterSalesResult(w, struct {
+			meli.AfterSalesClaimEvidence
+			ValidForMS int64 `json:"valid_for_ms"`
+		}{result, claimEvidenceValidForMS(result.CheckedAt, time.Now())}, err)
 		return
 	}
 	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
@@ -398,6 +403,17 @@ func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefr
 		status = http.StatusTooManyRequests
 	}
 	writeError(w, status, code)
+}
+
+func claimEvidenceValidForMS(checked, now time.Time) int64 {
+	if checked.IsZero() || checked.After(now) {
+		return 0
+	}
+	remaining := 5*time.Minute - now.Sub(checked)
+	if remaining <= 0 {
+		return 0
+	}
+	return remaining.Milliseconds()
 }
 
 func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {

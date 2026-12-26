@@ -102,12 +102,37 @@ func (s *Service) probeAfterAuthorization(ctx context.Context, owner, storeID st
 		// diagnostic can recover when the existing C0 attempt finishes.
 		return PublicationEvidence{}, err
 	}
-	defer s.releaseCBTReadLease(ctx, owner, storeID, lease)
-	modeLease, modeErr := claimStoreMode(ctx, s.db, owner, storeID, auth, nil)
+	keepReadLease := false
+	defer func() {
+		if !keepReadLease {
+			s.releaseCBTReadLease(ctx, owner, storeID, lease)
+		}
+	}()
+	modeLease, prior, modeErr := s.claimStoreModeWithPrior(ctx, owner, storeID, auth, false)
 	if modeErr != nil {
 		log.Print("independent store mode lease unavailable after grant")
+		// If claim commit was uncertain, recover only its exact known lease.
+		// No extra provider call or fabricated operating-mode completion.
+		if modeLease != "" {
+			if err := s.abandonStoreMode(ctx, owner, storeID, auth, modeLease, prior); err != nil {
+				log.Print("independent store mode lease cleanup unavailable after grant")
+			}
+			modeLease = ""
+		}
 	}
 	proof, probeErr := s.probeAuthorizedPublicationMode(ctx, owner, storeID, auth)
+	if errors.Is(probeErr, ErrCBTMarketplaceAdditions) {
+		// This verified additive change is not a failed identity check.
+		// Keep the shared read lease until natural expiry, and unwind only
+		// the mode claim we reserved. Never issue or persist C0 evidence.
+		keepReadLease = true
+		if modeLease != "" {
+			if err := s.abandonStoreMode(ctx, owner, storeID, auth, modeLease, prior); err != nil {
+				log.Print("independent store mode neutral completion unavailable after grant")
+			}
+		}
+		return proof, probeErr
+	}
 	if err := s.finishStoreMode(ctx, owner, storeID, auth, modeLease, proof, probeErr); err != nil {
 		log.Print("independent store mode completion unavailable after grant")
 	}

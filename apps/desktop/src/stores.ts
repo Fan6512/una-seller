@@ -573,10 +573,22 @@ export type AfterSalesClaimEvidence = {
   affects_reputation?:"affected"|"not_affected"|"not_applies";
   has_incentive?:boolean; reputation_due_date?:string
 };
-export function readAfterSalesClaimEvidence(item:AfterSalesItem,signal:AbortSignal) {
-  return storeRequest<AfterSalesClaimEvidence>("/api/v1/stores/after-sales/claim-evidence","POST",signal,false,
+export type TimedAfterSalesClaimEvidence = AfterSalesClaimEvidence & { expiresMono:number; expiresWall:number };
+export function claimEvidenceRemaining(proof:TimedAfterSalesClaimEvidence) {
+  return Math.min(proof.expiresMono-performance.now(),proof.expiresWall-Date.now());
+}
+export async function readAfterSalesClaimEvidence(item:AfterSalesItem,signal:AbortSignal):Promise<TimedAfterSalesClaimEvidence> {
+  // Use server-relative TTL, conservatively counting the entire request
+  // against it. Client wall-clock offset is not a server timestamp check.
+  const startMono=performance.now(),startWall=Date.now();
+  const proof=await storeRequest<AfterSalesClaimEvidence & {valid_for_ms:number}>("/api/v1/stores/after-sales/claim-evidence","POST",signal,false,
     JSON.stringify({store_id:item.store_id,site_id:item.site_id,seller_id:item.seller_id,resource_id:item.resource_id}),
     code=>code==="after_sales_limited"?"平台限流，请稍后手动重试":"未能核实平台原因或绩效；保持未知");
+  const ttl=proof.valid_for_ms;
+  if(!Number.isSafeInteger(ttl)||ttl<=0||ttl>300000||!Number.isFinite(Date.parse(proof.checked_at))) throw Error("索赔核验证据的有效期无法确认，请重新核实。");
+  const timed={...proof,expiresMono:startMono+ttl,expiresWall:startWall+ttl};
+  if(claimEvidenceRemaining(timed)<=0) throw Error("索赔核验证据已过期，请重新核实。");
+  return timed;
 }
 
 export function discoverAfterSalesUnread(storeId: string, signal: AbortSignal) {

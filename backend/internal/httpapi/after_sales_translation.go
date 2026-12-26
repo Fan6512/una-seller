@@ -33,7 +33,48 @@ var (
 
 // This is a conservative guard for obvious identifiers, links and credentials;
 // it is not a redaction engine and cannot identify all personal information.
-var draftTranslationSensitive = regexp.MustCompile(`(?i)(?:https?\s*://|\bwww\.|\bmailto:|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?:\b(?:authorization|api[_ -]?key|access[_ -]?token|password)\s*[:=]|(?:密码|密钥|令牌|联系人|微信|手机号|身份证号)\s*[:：=])|\bbearer[ \t]+[a-z0-9._~-]{12,}|\bsk-[a-z0-9_-]{12,}|\+?[0-9](?:[ \t().-]*[0-9]){8,})`)
+var draftTranslationSensitive = regexp.MustCompile(`(?i)(?:https?\s*://|\bwww\.|\bmailto:|\b[\w.+-]+@[\w.-]+\.[a-z]{2,}\b|(?:\b(?:authorization|api[_ -]?key|access[_ -]?token|password)\s*[:=]|(?:密码|密钥|令牌|联系人|微信|手机号|身份证号)\s*[:：=])|\bbearer[ \t]+[a-z0-9._~-]{12,}|\bsk-[a-z0-9_-]{12,})`)
+var draftTranslationNumber = regexp.MustCompile(`\+?[0-9](?:[ \t().-]*[0-9]){8,}`)
+var draftTranslationDateTime = regexp.MustCompile(`(?:19|20)[0-9]{2}-[0-9]{2}-[0-9]{2}[ T][0-9]{2}:[0-9]{2}(?::[0-9]{2})?`)
+
+// Only a whole numeric match lying inside a valid, standalone ISO-like
+// date and time is exempt. Do not strip dates before matching numeric IDs:
+// adjoining digits must remain part of the original suspicious match.
+func containsDraftTranslationSensitive(text string) bool {
+	if draftTranslationSensitive.MatchString(text) {
+		return true
+	}
+	dates := draftTranslationDateTime.FindAllStringIndex(text, -1)
+	for _, number := range draftTranslationNumber.FindAllStringIndex(text, -1) {
+		exempt := false
+		for _, date := range dates {
+			if number[0] < date[0] || number[1] > date[1] {
+				continue
+			}
+			// Avoid recognizing part of a telephone, ID, token or longer time.
+			boundary := func(b byte) bool {
+				return !(b >= '0' && b <= '9' || b >= 'A' && b <= 'Z' ||
+					b >= 'a' && b <= 'z' || strings.ContainsRune("+_-.:()", rune(b)))
+			}
+			if (date[0] > 0 && !boundary(text[date[0]-1])) || (date[1] < len(text) && !boundary(text[date[1]])) {
+				continue
+			}
+			value := strings.Replace(text[date[0]:date[1]], "T", " ", 1)
+			layout := "2006-01-02 15:04"
+			if len(value) == 19 {
+				layout += ":05"
+			}
+			if _, err := time.Parse(layout, value); err == nil {
+				exempt = true
+				break
+			}
+		}
+		if !exempt {
+			return true
+		}
+	}
+	return false
+}
 
 type draftTranslationResolver func(context.Context, string) (*TranslationService, error)
 
@@ -109,7 +150,7 @@ func validDraftTranslationCharacters(text string) bool {
 // It shares the account provider's gate and cooldown, not its metadata cache.
 // The result is editable text, never a persisted or transmitted business reply.
 func (s *TranslationService) translateAfterSalesDraft(ctx context.Context, target, text string) (string, error) {
-	if s == nil || ctx.Err() != nil || !validDraftTranslationText(text) || draftTranslationSensitive.MatchString(text) {
+	if s == nil || ctx.Err() != nil || !validDraftTranslationText(text) || containsDraftTranslationSensitive(text) {
 		return "", errDraftTranslationFailed
 	}
 	if target != "zh" && target != "es" && target != "pt" {
@@ -211,7 +252,7 @@ func (a collectionAPI) afterSalesDraftTranslation(resolve draftTranslationResolv
 			writeDraftTranslationError(w, http.StatusBadRequest, "after_sales_translation_invalid", "请确认将本次文字提交给已配置的翻译服务，输入 1–500 字符并选择中文、西语或葡语")
 			return
 		}
-		if draftTranslationSensitive.MatchString(request.Text) {
+		if containsDraftTranslationSensitive(request.Text) {
 			writeDraftTranslationError(w, http.StatusUnprocessableEntity, "after_sales_translation_sensitive", "请先去除订单号、联系方式、链接或凭据等敏感内容，再翻译所需文字")
 			return
 		}
