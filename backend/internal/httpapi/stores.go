@@ -179,6 +179,42 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/discover-unread" || r.URL.Path == "/api/v1/stores/after-sales/resolve-order" {
+		var input struct {
+			Store string `json:"store_id"`
+			Order string `json:"order_id,omitempty"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		if r.URL.Path == "/api/v1/stores/after-sales/discover-unread" {
+			if input.Order != "" {
+				writeError(w, http.StatusBadRequest, "after_sales_invalid")
+				return
+			}
+			status, err := a.service.DiscoverAfterSalesUnread(r.Context(), owner, input.Store)
+			writeAfterSalesResult(w, map[string]string{"status": status}, err)
+		} else {
+			result, err := a.service.ResolveAfterSalesOrderConversation(r.Context(), owner, input.Store, input.Order)
+			writeAfterSalesResult(w, result, err)
+		}
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-evidence" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ReadAfterSalesClaimEvidence(r.Context(), owner, target)
+		writeAfterSalesResult(w, result, err)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
 		var input struct {
 			meli.AfterSalesTarget
@@ -424,7 +460,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-evidence" || r.URL.Path == "/api/v1/stores/after-sales/discover-unread" || r.URL.Path == "/api/v1/stores/after-sales/resolve-order" || r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
 		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)
 		return

@@ -28,6 +28,7 @@ const calls = [];
 const unexpected = [];
 const refresh = Promise.withResolvers();
 const sendReply = Promise.withResolvers();
+const translations=[];
 let proofReads = 0;
 let claim902Sends = 0;
 const claimItem = id => ({...scope, kind:"claim", resource_id:id, status:"opened", stage:"claim", claim_type:"mediations", reason_code:"PNR9502", checked_at:"2026-12-24T00:00:00Z", claim_evidence:"verified", can_read_claim:id!=="903", can_claim_actions:id!=="903"});
@@ -48,10 +49,10 @@ window.fetch = async (input, init) => {
       { ...scope, kind:"claim", resource_id:"906", status:"closed", stage:"claim", claim_type:"unknown", reason_code:"XYZ1234", claim_evidence:"unknown" },
     ] : [] });
     if (!calls.length && search === "?kind=message&limit=50") return Response.json({ items: [saved[0]] });
-    if (scenario === "claim-labels" && !calls.length && search === "?kind=question&limit=50") return Response.json({ items: [
+    if (["claim-labels","translation-race"].includes(scenario) && !calls.length && search === "?kind=question&limit=50") return Response.json({ items: [
       { ...scope, kind: "question", resource_id: "907", body: "模拟问答", can_reply: true },
     ] });
-    if (scenario === "leave" && search === "?kind=message&limit=50") {
+    if ((scenario === "leave" || scenario === "open-unknown") && search === "?kind=message&limit=50") {
       calls.push("list");
       return Response.json({ items: [saved[0]] });
     }
@@ -61,6 +62,12 @@ window.fetch = async (input, init) => {
       if (scenario === "retry" && calls.length === 3) return Response.json({}, { status: 503 });
       return Response.json({ can_refresh: !explicit && scenario !== "local", can_open: explicit, items: calls.length === 1 ? saved : messages });
     }
+  }
+  if (scenario === "translation-race" && method === "POST" && pathname === sales + "/translate") {
+    const body=JSON.parse(init.body);
+    if(!body.confirmed_provider) throw Error("provider consent missing");
+    const pending=Promise.withResolvers(); translations.push({body,pending}); calls.push("translate");
+    return pending.promise;
   }
   if (scenario === "claim-dialog" && method === "POST" && pathname === sales + "/claim-messages") {
     const target = JSON.parse(init.body);
@@ -133,10 +140,18 @@ async function expectState(check, sequence, step) {
 }
 async function run() {
   let root = createRoot(document.querySelector("main"));
+  if(scenario==="open-order-intent") {
+    const props={initialConversation:{storeId:scope.store_id,siteId:scope.site_id,sellerId:scope.seller_id,packId:scope.pack_id},initialOpenIntent:{consumed:false}};
+    root.render(React.createElement(AfterSalesPage,props));
+    await expectState(()=>showing(saved)&&document.body.innerText.includes("平台可能已将消息标为已读"),"read,open","order click dispatches only once");
+    root.unmount(); root=createRoot(document.querySelector("main")); root.render(React.createElement(AfterSalesPage,props));
+    await expectState(()=>document.querySelector("dialog[open]"),"read,open,read","same consumed order intent remount reads local only");
+    return;
+  }
   root.render(React.createElement(AfterSalesPage));
   await expectState(() => button("售后消息"), "", "tabs");
   if (scenario === "claim-dialog") {
-    const details = () => [...document.querySelectorAll(".after-sales-record button")].filter(el=>el.innerText==="查看详情");
+    const details = () => [...document.querySelectorAll(".after-sales-summary button")].filter(el=>el.innerText==="查看详情");
     const dialog = () => document.querySelector("dialog[open]");
     const field = () => dialog()?.querySelector("textarea");
     const write = value => {
@@ -213,49 +228,68 @@ async function run() {
     button("回复").click(); await expectState(() => field()?.value==="", "claim:901,claim:902,send,unknown-send,claim:902,claim:902,unknown-send,claim:902,claim:902", "no cross-login draft");
     return;
   }
-  if (scenario === "claim-labels") {
-    const rows = () => [...document.querySelectorAll(".after-sales-record")];
-    const labels = row => [...row.querySelectorAll(".after-sales-claim-meta > span")].map(el =>
-      el.classList.contains("una-tooltip-anchor") ? el.querySelector("span[aria-describedby]").textContent : el.textContent
-    );
-    await expectState(() => rows().length === 6, "", "claims list");
-    const [unknown, known, pnr, cs, malformed, unclassified] = rows();
-    if (!["状态：已关闭","阶段：买卖双方协商","类型：买卖双方索赔","原因：商品错误或有缺陷（具体原因待核实）","责任证据：证据待核实"].every(text => labels(unknown).includes(text))) throw Error("unknown claim translation");
-    if (!["阶段：平台介入调解","类型：卖家取消交易","原因：卖家未回复"].every(text => labels(known).includes(text))) throw Error("verified claim translation");
-    if (!["类型：退货","原因：商品未收到（具体原因待核实）"].every(text => labels(pnr).includes(text))) throw Error("PNR and returns category");
-    if (!labels(cs).includes("原因：取消购买（具体原因待核实）")) throw Error("CS category");
-    if (![malformed, unclassified].every(row => labels(row).includes("原因：待核实"))) throw Error("unverified category guessed");
-    const diagnostic = (row, expected) => {
-      // Count actual sequential focus targets, not all tooltip anchors.
-      const anchors = [...row.querySelectorAll(".una-tooltip-anchor > [aria-describedby]")];
-      const tabStops = anchors.filter(el => el.tabIndex >= 0);
-      if (tabStops.length !== 1) throw Error("expected exactly one diagnostic tab stop per record");
-      const target = tabStops[0];
-      if (!target.closest(".after-sales-record-scope")) throw Error("diagnostic focus not in record identity");
-      const tip = document.getElementById(target.getAttribute("aria-describedby"));
-      if (!tip?.classList.contains("una-visually-hidden") || tip.textContent !== expected) throw Error("combined diagnostics missing");
-      if (anchors.some(el => el.textContent.includes("345"))) throw Error("seller id exposed by default");
-      target.focus();
-      if (document.activeElement !== target) throw Error("combined diagnostic cannot receive keyboard focus");
-      target.blur();
-    };
-    for (const [index, [stage, type, reason]] of [
-      ["claim", "mediations", "PDD9949"], ["dispute", "cancel_sale", "PNR9502"],
-      ["claim", "returns", "PNR1234"], ["claim", "cancel_purchase", "CS1234"],
-      ["claim", "unknown", "PDD-invalid"], ["claim", "unknown", "XYZ1234"],
-    ].entries()) diagnostic(rows()[index], "子账号：345 · 阶段原码：" + stage + " · 类型原码：" + type + " · 原因原码：" + reason);
-    if (![...unknown.querySelectorAll("[role=tooltip]")].some(el => el.classList.contains("una-visually-hidden") && el.textContent === "平台原码：PDD9949")) throw Error("field hover lost unknown reason code");
-    button("售后消息").click();
-    await expectState(() => rows().length === 1 && button("查看本单消息"), "", "message list");
-    diagnostic(rows()[0], "子账号：345");
+  if(scenario==="translation-race") {
     button("售前问答").click();
-    await expectState(() => rows().length === 1 && button("回复"), "", "question list");
-    diagnostic(rows()[0], "子账号：345");
+    await expectState(()=>button("查看详情"),"","question list");
+    button("查看详情").click(); await expectState(()=>button("回复"),"","question modal");
     button("回复").click();
-    await expectState(() => document.querySelector('[aria-label="回复编辑"]'), "", "reply editor opens locally");
-    diagnostic(rows()[0], "子账号：345");
-    if (document.querySelector('[aria-label="回复编辑"] .una-tooltip-anchor')) throw Error("duplicate diagnosis in reply editor");
-    await expectState(() => rows().length === 1, "", "diagnostics cause zero platform dispatch");
+    const field=()=>document.querySelector('textarea[aria-label="回复正文"]');
+    await expectState(()=>field(),"","reply draft");
+    const write=value=>{const el=field();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(el,value);el.dispatchEvent(new Event("input",{bubbles:true}));};
+    write("旧草稿"); await expectState(()=>button("翻译为西班牙语")&&!button("翻译为西班牙语").disabled,"","old text");
+    button("翻译为西班牙语").click(); await expectState(()=>translations.length===1,"translate","first provider request");
+    write("新草稿"); translations[0].pending.resolve(Response.json({text:"stale"}));
+    await expectState(()=>field().value==="新草稿"&&!button("采用译文到回复草稿")&&button("翻译为西班牙语")&&!button("翻译为西班牙语").disabled,"translate","late source result rejected");
+    button("翻译为西班牙语").click(); await expectState(()=>translations.length===2,"translate,translate","second provider request");
+    translations[1].pending.resolve(Response.json({text:"nuevo"}));
+    await expectState(()=>button("采用译文到回复草稿"),"translate,translate","current translation shown");
+    const lang=document.querySelector('select[aria-label="回复翻译语言"]'); lang.value="pt";lang.dispatchEvent(new Event("change",{bubbles:true}));
+    await expectState(()=>!button("采用译文到回复草稿")&&field().value==="新草稿"&&button("翻译为葡萄牙语"),"translate,translate","old target result rejected");
+    button("翻译为葡萄牙语").click();await expectState(()=>translations.length===3,"translate,translate,translate","third provider request");
+    if(translations[2].body.target_language!=="pt"||translations[2].body.text!=="新草稿") throw Error("provider scope changed");
+    translations[2].pending.resolve(Response.json({text:"novo"}));
+    await expectState(()=>button("采用译文到回复草稿"),"translate,translate,translate","new target result");
+    button("采用译文到回复草稿").click();
+    await expectState(()=>field().value==="novo"&&button("恢复原草稿"),"translate,translate,translate","explicit adoption preserves source");
+    button("恢复原草稿").click();await expectState(()=>field().value==="新草稿","translate,translate,translate","restore source");
+    for (const [status,code,message] of [
+      [422,"after_sales_translation_sensitive","请先去除订单号"],
+      [429,"after_sales_translation_limited","频率或字符额度已达上限"],
+      [429,"after_sales_translation_busy","正在处理或冷却"],
+      [503,"after_sales_translation_unconfigured","绑定个人翻译服务"],
+      [503,"after_sales_translation_unavailable","翻译暂未成功"],
+    ]) {
+      const before=translations.length;
+      button("翻译为葡萄牙语").click();
+      const expected=Array(before+1).fill("translate").join(",");
+      await expectState(()=>translations.length===before+1,expected,"explicit translation error request");
+      translations[before].pending.resolve(Response.json({error:code,message:"private provider detail"},{status}));
+      await expectState(()=>field().value==="新草稿"&&document.body.innerText.includes(message)&&!button("采用译文到回复草稿")&&!document.body.innerText.includes("private provider detail")&&!button("翻译为葡萄牙语").disabled,expected,"precise error, preserved draft, no detail leakage");
+      await new Promise(resolve=>setTimeout(resolve,50));
+      await expectState(()=>translations.length===before+1,expected,"no automatic replay");
+    }
+    return;
+  }
+  if (scenario === "claim-labels") {
+    const rows = () => [...document.querySelectorAll(".after-sales-summary")];
+    await expectState(() => rows().length===6, "", "compact claims list");
+    if(rows()[0].innerText.includes("PDD9949") || rows()[0].innerText.includes("345") || !rows()[0].innerText.includes("具体原因未核实") || rows()[0].innerText.includes("商品错误或有缺陷")) throw Error("unverified reason guessed or raw code exposed in list");
+    if(!rows()[1].innerText.includes("卖家未回复")) throw Error("known exact reason lost");
+    const details=()=>document.querySelector("dialog[open]");
+    rows()[0].querySelector("button").click();
+    await expectState(()=>details()?.innerText.includes("PDD9949")&&details()?.innerText.includes("具体原因未核实"),"","raw reason in detail only");
+    button("关闭详情").click();
+    await expectState(()=>!details(),"","close detail");
+    button("售后消息").click();
+    await expectState(()=>rows().length===1&&button("查看本单消息"),"","message list");
+    button("售前问答").click();
+    await expectState(()=>rows().length===1&&button("查看详情"),"","question list");
+    button("查看详情").click();
+    await expectState(()=>details()&&button("回复"),"","local question modal");
+    button("回复").click();
+    await expectState(()=>document.querySelector('[aria-label="回复编辑"]'),"","reply editor opens locally");
+    button("关闭详情").click();
+    await expectState(()=>!details(),"","close question");
     return;
   }
   button("售后消息").click();
@@ -264,8 +298,6 @@ async function run() {
   if (explicit) {
     const label = "读取美客多会话（可能标为已读）";
     const retryLabel = "重试读取美客多会话（可能标为已读）";
-    await expectState(() => showing(saved) && button(label), "read", "explicit navigation must remain local");
-    button(label).click();
     if (scenario === "open-preflight") {
       await expectState(() => showing(saved) && document.body.innerText.includes("未向美客多发起会话读取") &&
         button(retryLabel), "read,open", "confirmed local admission failure permits manual retry");
@@ -279,6 +311,10 @@ async function run() {
         !button(retryLabel) && !button(label) && !button("重试更新"), "read,open", "same HTTP 429 with unknown dispatch is not safe to retry");
       await new Promise(resolve => setTimeout(resolve, 50));
       await expectState(() => showing(saved) && !button(retryLabel) && !button(label), "read,open", "unknown does not resend");
+      button("返回消息列表").click();
+      await expectState(()=>!document.querySelector("dialog[open]")&&button("查看本单消息"),"read,open,list","close unknown");
+      button("查看本单消息").click();
+      await expectState(()=>document.querySelector("dialog[open]")&&document.body.innerText.includes("平台可能已将消息标为已读")&&!button(retryLabel),"read,open,list,read","reopen unknown does not dispatch again");
     }
     return;
   }
@@ -295,7 +331,7 @@ async function run() {
     "read,refresh", "local results during refresh");
   if (scenario === "leave") {
     button("返回消息列表").click();
-    const back = () => showing([saved[0]]) && button("查看本单消息") && !button("返回消息列表");
+    const back = () => document.querySelectorAll(".after-sales-summary").length===1 && button("查看本单消息") && !button("返回消息列表");
     await expectState(() => back() && refreshSignal.aborted, "read,refresh,list", "return cancels refresh");
     refresh.resolve();
     await new Promise(resolve => setTimeout(resolve, 50));
@@ -372,6 +408,8 @@ test("CS-02 conversation page", async (t) => {
       local: "disabled refresh and active tab preserve local conversation",
       "open-preflight": "explicit open pre-dispatch refusal permits only a manual retry",
       "open-unknown": "explicit open unknown result never offers or performs a safe retry",
+      "open-order-intent": "order click dispatches once and a consumed intent never remount-dispatches",
+      "translation-race": "translation results bind to source, target and explicit adoption",
       leave: "returning to list cancels refresh and ignores late success",
     })) {
       await t.test(label, async () => {

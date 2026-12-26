@@ -42,8 +42,10 @@ export type StoreConnection = {
 
 export type AfterSalesConversation = { storeId: string; siteId: string; sellerId: string; packId: string };
 export type AfterSalesKind = "question" | "message" | "claim";
-export type AfterSalesItem = {
+export type AfterSalesProduct = { order_id?: string; item_id?: string; product_title?: string; product_image_url?: string };
+export type AfterSalesItem = AfterSalesProduct & {
   can_read_claim?: boolean;
+  can_read_claim_evidence?: boolean;
   can_claim_actions?: boolean;
   can_reply?: boolean;
   reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
@@ -71,7 +73,7 @@ export type AfterSalesItem = {
   claim_evidence: string;
   evidence_current: boolean;
 };
-export type AfterSalesUnreadHint = { store_id: string; site_id: string; seller_id: string; pack_id: string; unread_count: number; observed_at: string };
+export type AfterSalesUnreadHint = AfterSalesProduct & { store_id: string; site_id: string; seller_id: string; pack_id: string; unread_count: number; observed_at: string };
 export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean; can_open?: boolean; unread_hints?: AfterSalesUnreadHint[] };
 
 export type PublicationEvidence = {
@@ -538,6 +540,57 @@ export async function refreshAfterSalesConversation(
       if (code === "after_sales_history_changed") return "平台会话有变化，请重新更新后再补历史";
       return "未能从美客多更新会话";
     });
+}
+
+export type AfterSalesTranslationLanguage = "zh" | "es" | "pt";
+export function translateAfterSalesText(text:string, target:AfterSalesTranslationLanguage,signal:AbortSignal) {
+  return storeRequest<{text:string}>("/api/v1/stores/after-sales/translate", "POST", signal, false,
+    JSON.stringify({text,target_language:target,confirmed_provider:true}),
+    (code, status) => {
+      switch (code) {
+        case "after_sales_translation_method": return "此接口仅支持用户主动发起翻译。";
+        case "after_sales_translation_invalid": return "请确认将本次文字提交给已配置的翻译服务，输入 1–500 字符并选择中文、西语或葡语。";
+        case "after_sales_translation_sensitive": return "请先去除订单号、联系方式、链接或凭据等敏感内容，再翻译所需文字。";
+        case "after_sales_translation_paragraphs": return "当前翻译服务不支持含空行的文字，请调整后手动重试。";
+        case "after_sales_translation_limited": return "本次翻译频率或字符额度已达上限，请稍后手动重试。";
+        case "after_sales_translation_busy": return "翻译服务正在处理或冷却，请稍后手动重试。";
+        case "after_sales_translation_rebind": return "账号翻译 Key 已失效，请进入账号管理重新绑定。";
+        case "after_sales_translation_unconfigured": return "请先在账号管理绑定个人翻译服务。";
+        case "after_sales_translation_config_unavailable": return "暂时无法读取当前账号翻译配置，请稍后手动重试。";
+        case "after_sales_translation_unavailable": return "翻译暂未成功，原文不变；未发送任何回复。";
+        default:
+          // Older servers may return human-readable error strings. Never
+          // surface arbitrary upstream content or automatically replay a POST.
+          if (status === 429) return "翻译服务限流，请稍后手动重试。";
+          if (status === 422 || status === 400) return "翻译输入未通过校验，请检查文字、语言及敏感内容。";
+          return "翻译未完成，原文与草稿保持不变。请核对翻译服务配置。";
+      }
+    });
+}
+
+export type AfterSalesClaimEvidence = {
+  claim_checked_at:string; checked_at:string; reason_id?:string; reason_detail?:string;
+  affects_reputation?:"affected"|"not_affected"|"not_applies";
+  has_incentive?:boolean; reputation_due_date?:string
+};
+export function readAfterSalesClaimEvidence(item:AfterSalesItem,signal:AbortSignal) {
+  return storeRequest<AfterSalesClaimEvidence>("/api/v1/stores/after-sales/claim-evidence","POST",signal,false,
+    JSON.stringify({store_id:item.store_id,site_id:item.site_id,seller_id:item.seller_id,resource_id:item.resource_id}),
+    code=>code==="after_sales_limited"?"平台限流，请稍后手动重试":"未能核实平台原因或绩效；保持未知");
+}
+
+export function discoverAfterSalesUnread(storeId: string, signal: AbortSignal) {
+  return storeRequest<{status: "empty" | "unmatched" | "observed"}>(
+    "/api/v1/stores/after-sales/discover-unread", "POST", signal, false,
+    JSON.stringify({store_id: storeId}),
+    code => code === "after_sales_limited" ? "平台限流，请稍后手动重试" : "无法检查未读索引，请核对店铺授权和消息开关");
+}
+
+export function resolveAfterSalesOrder(storeId: string, orderId: string, signal: AbortSignal) {
+  return storeRequest<{store_id: string; site_id: string; seller_id: string; pack_id: string}>(
+    "/api/v1/stores/after-sales/resolve-order", "POST", signal, false,
+    JSON.stringify({store_id: storeId, order_id: orderId}),
+    () => "没有唯一已核实的本地订单会话；请核对订单号及店铺");
 }
 
 export async function listAfterSales(options: {

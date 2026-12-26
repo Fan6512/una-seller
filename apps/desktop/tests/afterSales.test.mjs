@@ -18,7 +18,7 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /storeDisplayName\(store\)/);
   assert.match(page, /平台记录的回复/);
   assert.match(page, /item\.direction === "outgoing" \? "卖家发出"/);
-  assert.match(page, /不含索赔沟通记录/);
+  assert.match(page, /仅展示已核实本地记录/);
   assert.match(page, /item.can_read_claim \? <ClaimMessages/);
   assert.match(page, /读取可能改变平台已读状态/);
   assert.match(api, /claim-messages", "POST"/);
@@ -27,8 +27,8 @@ test("after-sales page explains cached results without claiming unread state", (
   assert.match(page, /item\.claim_evidence !== "verified"/);
   assert.match(page, /if \(item\.seller_mandatory\)/);
   assert.match(page, /item\.due_kind === "resource"/);
-  assert.match(page, /平台资源中已确认的卖家强制动作与期限仍会保留/);
-  assert.match(page, /未收到事件时，空列表不代表平台没有买家消息/);
+  assert.match(page, /卖家强制动作期限/);
+  assert.match(page, /空列表不代表平台没有待办/);
   assert.match(page, /item\.evidence_current && item\.claim_evidence === "verified"/);
   assert.match(page, /回复、调解和退款操作均需单独核验平台权限/);
   assert.match(page, /ClaimActions item=\{item\}/);
@@ -219,4 +219,22 @@ test("explicit open certainty trusts only a known pre-dispatch code or no API di
   for (const code of ["", "after_sales_open_unknown", "after_sales_limited", "after_sales_incomplete"]) {
     assert.equal(explicitOpenFailure(code).kind, "open_unknown");
   }
+});
+
+test("explicit click opens at most one exact local conversation; unknown is retained", () => {
+  assert.match(page, /function enterConversation/);
+  assert.match(page, /kind:"enter_open"/);
+  assert.match(page, /page.can_open\) await refreshAndReadAfterSales/);
+  assert.match(page, /unknownScopes.has\(scopeKey\)/);
+  assert.match(page, /unknownScopes.add\(scopeKey\)/);
+  assert.match(page, /open_not_dispatched"\) unknownScopes.delete/);
+  assert.match(api, /after-sales\/discover-unread", "POST"/);
+  assert.match(api, /after-sales\/resolve-order", "POST"/);
+});
+test("only confirmed affected evidence labels a list row; translation is explicitly adopted", () => {
+  assert.match(page, /evidence\?\.affects_reputation==="affected"/);
+  assert.match(page, /age<300000/);
+  assert.match(page, /currentText.current===source/);
+  assert.match(page, /采用译文到回复草稿/);
+  assert.match(api, /confirmed_provider:true/);
 });
