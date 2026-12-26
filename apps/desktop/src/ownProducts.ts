@@ -167,3 +167,9 @@ export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
     throw new Error("图片预览地址无法核实");
   return result.url;
 }
+
+export function publicationHistory(query:string,state:string,offset:number,signal:AbortSignal) {
+  const params = new URLSearchParams({q:query,state,offset:String(offset)});
+  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string})[];more:boolean}>(
+    "/api/v1/products/publication-records?"+params,signal);
+}

@@ -28,6 +28,7 @@ import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMat
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
+import PublicationHistory from "./PublicationHistory";
 import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
 import BackgroundTaskIsland from "./BackgroundTaskIsland";
@@ -807,6 +808,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation(conversation); setSection("afterSales"); })} /></div>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
+          : section === "history" ? (!settings && <PublicationHistory key={accountId} open={openOwnProduct}/>)
           : section === "orders" ? null
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} />)
           : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation} />)

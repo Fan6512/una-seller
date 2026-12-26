@@ -81,7 +81,7 @@ func TestUnconfiguredCollectionIsNotFakeSuccess(t *testing.T) {
 
 func TestCollectionRequiresValidSessionBeforeReadingData(t *testing.T) {
 	h := HandlerWithCollections(&collections.Store{}, stubVerifier{id: "6cbe41df-69cb-4594-9bad-a5473aa1a5fb"})
-	for _, path := range []string{"/api/v1/collections", "/api/v1/collections/6cbe41df-69cb-4594-9bad-a5473aa1a5fb"} {
+	for _, path := range []string{"/api/v1/products/publication-records?offset=0", "/api/v1/collections", "/api/v1/collections/6cbe41df-69cb-4594-9bad-a5473aa1a5fb"} {
 		for _, header := range []string{"", "Basic foo", "Bearer"} {
 			r := httptest.NewRequest(http.MethodGet, path, nil)
 			r.Header.Set("Authorization", header)

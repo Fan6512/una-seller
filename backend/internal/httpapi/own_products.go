@@ -349,3 +349,36 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 	}
 }
+
+func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", "GET")
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		owner, ok := a.owner(w, r.WithContext(ctx))
+		if !ok {
+			return
+		}
+		q := r.URL.Query()
+		offset, err := strconv.Atoi(q.Get("offset"))
+		if err != nil || offset < 0 || offset > 1000000 || len(q.Get("q")) > 512 || len(q.Get("state")) > 40 {
+			writeError(w, 400, "invalid filter")
+			return
+		}
+		if service == nil {
+			writeError(w, 503, "publication history unavailable")
+			return
+		}
+		records, err := service.PublicationHistory(ctx, owner, strings.TrimSpace(q.Get("q")), q.Get("state"), offset)
+		if err != nil {
+			writeError(w, 503, "publication history unavailable")
+			return
+		}
+		writeJSON(w, 200, map[string]any{"records": records[:min(len(records), 50)], "more": len(records) > 50})
+	}
+}

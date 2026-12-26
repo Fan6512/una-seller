@@ -10,6 +10,7 @@ const fixture=String.raw`
 import React from "react";
 import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
+import PublicationHistory from "/src/PublicationHistory.tsx";
 import {ProductPublication} from "/src/OwnProductsPage.tsx";
 import TitleModeSettingsPage from "/src/TitleModeSettingsPage.tsx";
 import {bindTitlePreference,getSiteTitleMode,reloadTitlePreference} from "/src/titleModePreference.ts";
@@ -20,6 +21,8 @@ const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"
 let posts=0,reads=0,pending=false,manualExercise=false;
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/api/v1/products/publication-records?") && opt.method==="GET")
+  return Response.json({records:records.map(r=>({...r,product_id:"p",product_title:"Sample",product_revision:2})),more:false});
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST"){posts++;const body=JSON.parse(opt.body);assert(body.site_id==="MLM"&&!body.verify,"unexpected create");
   assert(body.title_mode===(manualExercise?"localized":"platform_auto"),"publication did not use explicit or confirmed mode");
@@ -113,6 +116,12 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>button("准备刊登").click());
  await wait(()=>button("读取官方结果")&&!button("读取官方结果").disabled,"reload did not restore unknown readback");
  assert(document.body.textContent.includes("unknown-mx")&&document.body.textContent.includes("older-br")&&!button("确认刊登")&&posts===1,"reload lost independent record or reopened create");
+ let opened="";
+ flushSync(()=>root.render(React.createElement(PublicationHistory,{open:id=>{opened=id}})));
+ await wait(()=>button("Sample"),"history missing");
+ assert(document.body.textContent.includes("平台确认缺少请求必填字段"),"reason missing");
+ button("Sample").click();
+ assert(opened==="p" && button("下一页").disabled,"history navigation");
  document.body.dataset.result="pass";
 })().catch(e=>{document.body.dataset.result="fail";document.body.append(String(e.stack||e))});
 `;

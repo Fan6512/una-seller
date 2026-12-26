@@ -8,6 +8,8 @@ import (
 // PublicationRecord is read-only historical evidence, never a submission
 // target. The active product/store reservation is deliberately unchanged.
 type PublicationRecord struct {
+	ProductID          string     `json:"product_id"`
+	ProductTitle       string     `json:"product_title"`
 	RequestID          string     `json:"request_id"`
 	StoreID            string     `json:"store_id"`
 	StoreName          string     `json:"store_name"`
@@ -28,19 +30,35 @@ type PublicationRecord struct {
 // Latest durable record per exact target. A currently active attempt wins over
 // released history even if a prior revision had a different timestamp.
 func (s *Service) PublicationRecords(ctx context.Context, owner, product string) ([]PublicationRecord, error) {
-	rows, err := s.db.Query(ctx, `SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,a.product_revision,
- CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
- WHEN a.state='submitting' AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END,
+	return s.readPublicationRecords(ctx, publicationColumns+` FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
+ WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid
+ ORDER BY store_id,site_id,logistic_type,(released_at IS NULL) DESC,submitted_at DESC,request_id DESC) a
+`+publicationJoins+` ORDER BY 3,4,5,2`, owner, product)
+}
+
+// PublicationHistory includes previous attempts, with no new platform reads.
+func (s *Service) PublicationHistory(ctx context.Context, owner, query, state string, offset int) ([]PublicationRecord, error) {
+	return s.readPublicationRecords(ctx, publicationColumns+` FROM app.cbt_publication_attempts a `+publicationJoins+`
+ WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
+ AND ($3='' OR (`+publicationState+`)=$3)
+ ORDER BY a.submitted_at DESC,a.request_id DESC LIMIT 51 OFFSET $4`, owner, query, state, offset)
+}
+
+const publicationState = `CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
+ WHEN a.state='submitting' AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END`
+const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,a.product_revision,
+ ` + publicationState + `,
  c.status='connected' AND c.marketplaces_status='verified' AND c.seller_id=a.parent_seller_id
  AND (SELECT count(*) FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type)=1
  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type AND m->>'user_id'=a.site_seller_id),
  COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,''),a.submitted_at,a.completed_at
- FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
- WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid
- ORDER BY store_id,site_id,logistic_type,(released_at IS NULL) DESC,submitted_at DESC,request_id DESC) a
- JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
+,p.id::text,p.title `
+const publicationJoins = ` JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
  JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
- ORDER BY 3,4,5,2`, owner, product)
+`
+
+func (s *Service) readPublicationRecords(ctx context.Context, query string, args ...any) ([]PublicationRecord, error) {
+	rows, err := s.db.Query(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -48,7 +66,7 @@ func (s *Service) PublicationRecords(ctx context.Context, owner, product string)
 	records := []PublicationRecord{}
 	for rows.Next() {
 		var r PublicationRecord
-		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt); err != nil {
+		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle); err != nil {
 			return nil, err
 		}
 		// Guidance is informational; even confirmed absence is not an approval.

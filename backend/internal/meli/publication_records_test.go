@@ -62,6 +62,16 @@ func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
 	if err != nil || len(records) != 2 {
 		t.Fatalf("records: %+v %v", records, err)
 	}
+	history, err := s.PublicationHistory(ctx, owner, "saved", "", 0)
+	if err != nil || len(history) != 3 || history[0].RequestID != unknown || history[0].PlatformErrorCode != "" || history[1].ProductID != product {
+		t.Fatalf("history %+v %v", history, err)
+	}
+	if rows, err := s.PublicationHistory(ctx, owner, "mlb", "confirmed_not_created", 1); err != nil || len(rows) != 1 {
+		t.Fatalf("filter %+v %v", rows, err)
+	}
+	if rows, err := s.PublicationHistory(ctx, store, "", "", 0); err != nil || len(rows) != 0 {
+		t.Fatal("history scope", err)
+	}
 	bySite := map[string]PublicationRecord{}
 	for _, r := range records {
 		bySite[r.Site] = r

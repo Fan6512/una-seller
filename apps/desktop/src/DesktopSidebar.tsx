@@ -66,11 +66,12 @@ export function useDesktopSidebar() {
 }
 
 // Shell-only navigation. Business modules own their pages, data and permissions.
-export type DesktopSection = "operations" | "collections" | "published" | "orders" | "afterSales";
+export type DesktopSection = "operations" | "collections" | "published" | "history" | "orders" | "afterSales";
 export const desktopSections = [
   { id: "operations", label: "运营中心" },
   { id: "collections", label: "工作台" },
   { id: "published", label: "已刊登商品" },
+  { id: "history", label: "刊登记录" },
   { id: "orders", label: "订单管理" },
   { id: "afterSales", label: "售后管理" },
 ] as const;
@@ -104,7 +105,7 @@ export default function DesktopSidebar({ email, collapsed, narrow, onToggle, sec
         <button {...binding} type="button" className="desktop-nav-item"
           aria-current={section === item.id ? "page" : undefined} aria-label={item.label}
           onClick={() => onNavigate(item.id)}>
-          <Icon name={item.id === "published" ? "box" : item.id} size={18}/><span>{item.label}</span>
+          <Icon name={item.id === "history" ? "orders" : item.id === "published" ? "box" : item.id} size={18}/><span>{item.label}</span>
         </button>}</Tooltip>)}
     </nav>
     <div className="desktop-sidebar-footer">
