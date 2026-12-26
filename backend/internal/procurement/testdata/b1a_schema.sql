@@ -87,3 +87,28 @@ ALTER TABLE app.warehouse_sku_mapping ENABLE ROW LEVEL SECURITY;
 ALTER TABLE app.warehouse_stock_cache ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON app.procurement_accounts,app.procurement_warehouses,app.warehouse_sku_mapping,app.warehouse_stock_cache FROM PUBLIC;
 COMMENT ON TABLE app.warehouse_stock_cache IS 'Latest HXY stock observation only; not a reservation or inventory ledger.';
+
+-- Disposable PG17 only. No production migration number. Never backfill old
+-- mappings with the current generation. A new confirmation must capture it.
+ALTER TABLE app.meli_store_connections ADD COLUMN IF NOT EXISTS procurement_generation uuid NOT NULL DEFAULT gen_random_uuid();
+ALTER TABLE app.warehouse_sku_mapping ADD COLUMN IF NOT EXISTS store_generation uuid;
+CREATE OR REPLACE FUNCTION app.rotate_test_procurement_generation() RETURNS trigger
+LANGUAGE plpgsql SET search_path=pg_catalog AS $$
+BEGIN
+ IF TG_OP='INSERT' OR
+ (NEW.owner_user_id,NEW.seller_id,NEW.status,NEW.marketplaces_status,NEW.marketplaces,NEW.operations_enabled)
+ IS DISTINCT FROM
+ (OLD.owner_user_id,OLD.seller_id,OLD.status,OLD.marketplaces_status,OLD.marketplaces,OLD.operations_enabled)
+ -- Conservative until Core distinguishes OAuth rebind from token refresh.
+ OR NEW.refresh_token_ciphertext IS DISTINCT FROM OLD.refresh_token_ciphertext
+ OR NEW.access_token_ciphertext IS DISTINCT FROM OLD.access_token_ciphertext
+ OR (OLD.access_token_expires_at<=clock_timestamp() AND NEW.access_token_expires_at>clock_timestamp())
+ THEN NEW.procurement_generation:=gen_random_uuid();
+ ELSE NEW.procurement_generation:=OLD.procurement_generation;
+ END IF;
+ RETURN NEW;
+END;
+$$;
+DROP TRIGGER IF EXISTS rotate_test_procurement_generation ON app.meli_store_connections;
+CREATE TRIGGER rotate_test_procurement_generation BEFORE INSERT OR UPDATE ON app.meli_store_connections
+ FOR EACH ROW EXECUTE FUNCTION app.rotate_test_procurement_generation();

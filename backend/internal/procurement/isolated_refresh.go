@@ -33,7 +33,8 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 		return nil, ErrInvalid
 	}
 	const maxBytes = 2 << 20
-	remaining := int64(maxBytes)
+	buf := make([]byte, maxBytes+1)
+	remaining := maxBytes
 	total := 0
 	out := make([]StockRow, 0, 300)
 	seen := make(map[string]bool)
@@ -47,14 +48,23 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 			}
 			return nil, ErrInvalid
 		}
-		raw, err := io.ReadAll(io.LimitReader(body, remaining+1))
+		n := 0
+		for n <= remaining {
+			var got int
+			got, err = body.Read(buf[n : remaining+1])
+			n += got
+			if err != nil || got == 0 || req.Err() != nil {
+				break
+			}
+		}
+		raw := bytes.Trim(buf[:n], " \t\r\n")
 		_ = body.Close()
 		requestErr := req.Err()
 		cancel()
-		if err != nil || requestErr != nil || int64(len(raw)) > remaining || ctx.Err() != nil || !uniqueJSONFields(raw) {
+		if err != io.EOF || requestErr != nil || n > remaining || ctx.Err() != nil || !uniqueJSONFields(raw) {
 			return nil, ErrInvalid
 		}
-		remaining -= int64(len(raw))
+		remaining -= n
 		var p normalizedStockPage
 		dec := json.NewDecoder(bytes.NewReader(raw))
 		dec.DisallowUnknownFields()
@@ -109,6 +119,14 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 func (r *Repository) refreshIsolatedWarehouse(ctx context.Context, owner, accountID, warehouseID string, revision int64, read pageReader) (Lease, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
+	key := refreshKey{r, owner, accountID, warehouseID, revision}
+	return stockRounds.run(ctx, key, func() (Lease, error) {
+		return r.runWarehouseRound(ctx, owner, accountID, warehouseID, revision, read)
+	})
+}
+
+func (r *Repository) runWarehouseRound(ctx context.Context, owner, accountID, warehouseID string, revision int64, read pageReader) (Lease, error) {
+
 	lease, err := r.AcquireSyncLease(ctx, owner, accountID, 20*time.Second)
 	if err != nil {
 		return lease, err
@@ -153,7 +171,13 @@ func uniqueJSONFields(raw []byte) bool {
 			end, err := dec.Token()
 			return err == nil && end == json.Delim('}')
 		case json.Delim('['):
-			for dec.More() {
+			if depth != 1 {
+				return false
+			}
+			for n := 0; dec.More(); n++ {
+				if n >= 100 {
+					return false
+				}
 				if !value(depth + 1) {
 					return false
 				}

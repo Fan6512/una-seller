@@ -31,7 +31,7 @@ func (r *Repository) readOrderStock(ctx context.Context, owner string, s orderSt
  JOIN app.procurement_warehouses w ON w.account_id=a.id AND w.warehouse_id=$8 AND w.status='active' AND w.auth_revision=a.auth_revision
  CROSS JOIN LATERAL jsonb_array_elements(o.order_items) AS items(line)
  JOIN app.warehouse_sku_mapping m ON m.account_id=a.id AND m.auth_revision=a.auth_revision AND m.status='confirmed'
- AND m.store_id=t.id AND m.parent_seller_id=t.seller_id AND m.site_id=o.site_id
+ AND m.store_id=t.id AND m.store_generation=t.procurement_generation AND m.parent_seller_id=t.seller_id AND m.site_id=o.site_id
  AND m.logistic_type=o.logistic_type AND m.child_seller_id=o.seller_id
  AND m.item_id=line->>'item_id' AND m.variant_key='variation:'||(line->>'variation_id')
  JOIN app.warehouse_stock_cache c ON c.account_id=a.id AND c.warehouse_id=w.warehouse_id

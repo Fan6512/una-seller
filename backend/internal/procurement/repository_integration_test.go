@@ -183,8 +183,13 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	must(repo.UpsertWarehouses(ctx, owner, account.ID, directoryLease, []Warehouse{{ID: "0007"}}))
 	expect(repo.UpsertWarehouses(ctx, owner, account.ID, directoryLease, []Warehouse{{ID: "0007"}}), ErrConflict)
 	in := MappingInput{AccountID: account.ID, StoreID: storeID, ParentSellerID: seller, SiteID: "MLM", LogisticType: "remote", ChildSellerID: child, ItemID: "MLM123", VariantKey: "variation:98765", GoodsID: "goods-1", GoodsSKUID: "sku-1", SpecSummary: "Black"}
+	var generation string
+	readGeneration := func() {
+		must(db.QueryRow(ctx, "SELECT procurement_generation::text FROM app.meli_store_connections WHERE id=$1", storeID).Scan(&generation))
+	}
+	readGeneration()
 	evidenceFor := func(in MappingInput) mappingEvidence {
-		return mappingEvidence{sale: in, authRevision: active.AuthRevision, goodsClass: 1, parentCount: 1, skuCount: 1, unitRatio: 1, stockGoodsID: in.GoodsID, stockSKUID: in.GoodsSKUID}
+		return mappingEvidence{sale: in, storeGeneration: generation, tenant: "tenant-test", customer: seller, authRevision: active.AuthRevision, goodsClass: 1, parentCount: 1, skuCount: 1, unitRatio: 1, stockGoodsID: in.GoodsID, stockSKUID: in.GoodsSKUID}
 	}
 	mappingID, err := repo.ConfirmMapping(ctx, owner, owner, in, evidenceFor(in))
 	must(err)
@@ -384,6 +389,59 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	}
 	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET marketplaces=$2::jsonb WHERE id=$1::uuid", storeID, markets)
 	must(err)
+	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
+	must(err)
+	if len(mapped) != 0 {
+		t.Fatal("restored store resurrected old mapping")
+	}
+	_, err = db.Exec(ctx, `UPDATE app.meli_orders SET order_items=jsonb_set(order_items,'{1,variation_id}','"98765"') WHERE store_id=$1 AND order_id='101'`, storeID)
+	must(err)
+	_, err = repo.readOrderStock(ctx, owner, scope)
+	expect(err, ErrNotFound)
+	in.ExpectedRevision = rev
+	in.ExpectedMappingID = replacement
+	_, err = repo.ConfirmMapping(ctx, owner, owner, in, evidenceFor(in))
+	expect(err, ErrNotFound)
+	readGeneration()
+	foreign := evidenceFor(in)
+	foreign.customer = "other"
+	_, err = repo.ConfirmMapping(ctx, owner, owner, in, foreign)
+	expect(err, ErrNotFound)
+	observed, err := repo.ListStock(ctx, owner, account.ID, in.GoodsSKUID, time.Minute)
+	must(err)
+	parent := goodsParent{id: "goods-1", class: 1}
+	if len(observed) != 1 {
+		t.Fatal("missing exact observation")
+	}
+	for _, wrong := range []string{"account", "stale"} {
+		bad := observed[0]
+		if wrong == "account" {
+			bad.account = second.ID
+		} else {
+			bad.UsableNow = false
+		}
+		_, err = bindMappingEvidence(in, generation, "tenant-test", seller, "0007", active.AuthRevision, []goodsParent{parent}, []StockRow{bad})
+		expect(err, ErrConflict)
+	}
+	prev := generation
+	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET refresh_token_ciphertext=$2 WHERE id=$1", storeID, []byte("synthetic-rebind"))
+	must(err)
+	readGeneration()
+	if generation == prev {
+		t.Fatal("same scope OAuth rebind retained generation")
+	}
+	_, err = bindMappingEvidence(in, generation, "tenant-test", seller, "0007", active.AuthRevision, []goodsParent{parent, parent}, observed)
+	expect(err, ErrInvalid)
+	confirmed, err := bindMappingEvidence(in, generation, "tenant-test", seller, "0007", active.AuthRevision, []goodsParent{parent}, observed)
+	must(err)
+	replacement, err = repo.ConfirmMapping(ctx, owner, owner, in, confirmed)
+	must(err)
+	balances, err = repo.readOrderStock(ctx, owner, scope)
+	must(err)
+	if balances["sku-2"].required != 5 {
+		t.Fatal("fresh confirmation did not restore exact order")
+	}
+	t.Log("R2 restored child rejects stale mapping, order and evidence before fresh CAS PASS")
 	_, err = db.Exec(ctx, "UPDATE app.warehouse_stock_cache SET observed_at=clock_timestamp()-interval '6 minutes' WHERE account_id=$1::uuid AND goods_sku_id='sku-2'", account.ID)
 	must(err)
 	mapped, err = repo.ListMappedStock(ctx, owner, account.ID, replacement)
