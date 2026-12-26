@@ -59,8 +59,8 @@ func TestHXYOrderPlanAndProjection(t *testing.T) {
 	if e != nil || p.domesticTracking != "not_reported" || p.purchase1688Reference != "not_reported" || p.officialShipment != "not_provided" {
 		t.Fatal("mixed unrelated identifiers")
 	}
-	pages[2].body = []byte(strings.Replace(raw, `{"trackingNo": "DOM-TEST"}`, `{"trackingNo":"A"},{"trackingNo":"B"}`, 1))
-	p, e = projectHXYOrder(s, s, hxyOrderReferences{"A", ""}, pages)
+	pages[2].body = []byte(strings.Replace(raw, `{"trackingNo": "DOM-TEST"}`, `{"trackingNo":"ABC/1"},{"trackingNo":"DEF/2"}`, 1))
+	p, e = projectHXYOrder(s, s, hxyOrderReferences{"ABC/1", ""}, pages)
 	if e != nil || p.domesticTracking != "multiple" {
 		t.Fatal("ambiguous references")
 	}
@@ -68,7 +68,7 @@ func TestHXYOrderPlanAndProjection(t *testing.T) {
 func TestHXYOrderStageProjectionDoesNotEchoIDs(t *testing.T) {
 	for _, c := range []struct{ name, input, want string }{
 		{"known", `"wait_process"`, "wait_process"},
-		{"undefined", "null", ""},
+		{"undefined", "null", "unknown"},
 		{"future", `"future_stage"`, "unknown"},
 		{"numericString", `"9007199254740993001"`, "unknown"},
 		{"numeric", "9007199254740993001", "unknown"},
@@ -181,8 +181,8 @@ func TestHXYOrderScopeCompletenessAndBudget(t *testing.T) {
 		})
 	}
 	p[2].body = []byte(hxyEmpty)
-	if _, e := projectHXYOrder(s, s, hxyOrderReferences{}, p); !errors.Is(e, ErrNotFound) {
-		t.Fatal("no match")
+	if result, e := projectHXYOrder(s, s, hxyOrderReferences{}, p); !errors.Is(e, errHXYOrderNotObserved) || errors.Is(e, ErrNotFound) || result != (hxyOrderProjection{}) {
+		t.Fatal("unobserved order must not imply not found")
 	}
 	s.credentialRevision = 0
 	if _, e := planHXYOrderReads(s); e == nil {
@@ -193,5 +193,88 @@ func TestHXYOrderScopeCompletenessAndBudget(t *testing.T) {
 	}
 	if got := hxyScalarID(json.Number("9007199254740993003")); got != "9007199254740993003" {
 		t.Fatal("rounded identifier")
+	}
+}
+
+func TestHXYOrderPilotScopeAndTrackingContract(t *testing.T) {
+	s, pages := hxyExample(t)
+	for _, tc := range []struct {
+		name   string
+		change func(*hxyOrderScope)
+	}{
+		{"nonRemote", func(s *hxyOrderScope) { s.logistic = "fulfillment" }},
+		{"nonNumericOrder", func(s *hxyOrderScope) { s.order = "MLB_123" }},
+		{"longOrder", func(s *hxyOrderScope) { s.order = strings.Repeat("9", 31) }},
+		{"emptyOwner", func(s *hxyOrderScope) { s.owner = "" }},
+		{"spaceStore", func(s *hxyOrderScope) { s.store = "a b" }},
+		{"emptyShop", func(s *hxyOrderScope) { s.platformShop = "" }},
+		{"emptyOrder", func(s *hxyOrderScope) { s.order = "" }},
+		{"spaceCustomer", func(s *hxyOrderScope) { s.customer = "1 2" }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := s
+			tc.change(&changed)
+			if _, err := planHXYOrderReads(changed); !errors.Is(err, ErrInvalid) {
+				t.Fatal("invalid scope accepted")
+			}
+		})
+	}
+	raw := string(pages[2].body)
+	for _, tc := range []struct {
+		name, input, expected, want string
+	}{
+		{"slashMatch", `"ABC/123"`, "ABC/123", "match"},
+		{"slashDifferent", `"ABC/123"`, "ABC/124", "different"},
+		{"leadingZero", `"001234"`, "001234", "match"},
+		{"numeric", "9007199254740993001", "9007199254740993001", "match"},
+		{"presentNoLocal", `"ABC/123"`, "", "reported"},
+		{"longest", `"` + strings.Repeat("A", 80) + `"`, strings.Repeat("A", 80), "match"},
+		{"invalidVendorDot", `"ABC.123"`, "", ""},
+		{"invalidVendorSpace", `"ABC 123"`, "", ""},
+		{"invalidVendorLeadingSlash", `"/ABC"`, "", ""},
+		{"invalidVendorShort", `"AB"`, "", ""},
+		{"invalidVendorLong", `"` + strings.Repeat("A", 81) + `"`, "", ""},
+		{"invalidLocalRef", `"ABC/123"`, "ABC.123", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pages[2].body = []byte(strings.Replace(raw, `"DOM-TEST"`, tc.input, 1))
+			got, err := projectHXYOrder(s, s, hxyOrderReferences{domestic: tc.expected}, pages)
+			if tc.want == "" {
+				if !errors.Is(err, ErrInvalid) || got != (hxyOrderProjection{}) {
+					t.Fatal("invalid tracking accepted")
+				}
+			} else if err != nil || got.domesticTracking != tc.want {
+				t.Fatal("tracking not projected as expected", err)
+			}
+		})
+	}
+}
+
+func TestHXYOrderAuxiliaryEvidence(t *testing.T) {
+	s, pages := hxyExample(t)
+	raw := string(pages[2].body)
+	for _, tc := range []struct{ name, purchases, expected, want string }{
+		{"reported", `[{"purchasePlatform":"1688","purchaseOrderSn":"123456789"}]`, "", "reported"},
+		{"different", `[{"purchasePlatform":"1688","purchaseOrderSn":"123456789"}]`, "987654321", "different"},
+		{"multiple", `[{"purchasePlatform":"1688","purchaseOrderSn":"123456789"},{"purchasePlatform":"1688","purchaseOrderSn":"987654321"}]`, "123456789", "multiple"},
+		{"invalidRef", `[{"purchasePlatform":"1688","purchaseOrderSn":"123456789"}]`, "a b", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pages[2].body = []byte(strings.NewReplacer(`"purchaseOrderList": null`, `"purchaseOrderList": `+tc.purchases, `"isAlibbServiceOrder": 0`, `"isAlibbServiceOrder": 1`).Replace(raw))
+			got, err := projectHXYOrder(s, s, hxyOrderReferences{purchase1688: tc.expected}, pages)
+			if tc.want == "" {
+				if !errors.Is(err, ErrInvalid) || got != (hxyOrderProjection{}) {
+					t.Fatal("invalid purchase reference accepted")
+				}
+			} else if err != nil || got.purchase1688Reference != tc.want || got.alibbService != "yes" || got.officialShipment != "not_provided" {
+				t.Fatal("incorrect auxiliary evidence", err)
+			}
+		})
+	}
+	for _, flag := range []string{"true", "2", `"future"`} {
+		pages[2].body = []byte(strings.Replace(raw, `"isAlibbServiceOrder": 0`, `"isAlibbServiceOrder": `+flag, 1))
+		if got, err := projectHXYOrder(s, s, hxyOrderReferences{}, pages); !errors.Is(err, ErrInvalid) || got != (hxyOrderProjection{}) {
+			t.Fatal("unsupported service flag accepted")
+		}
 	}
 }

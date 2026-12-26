@@ -4,9 +4,9 @@
 
 **已有证据：** [A3 脱敏单据与六页签结果](https://github.com/Fan6512/una-seller/blob/0fb0864b6cb3ebfc83593e63080a5471bce09257/docs/reference/procurement/tms/2026-12-17/PUR-01A3-HXY-REPORT.public.json#L1290-L1448)。货小易 OpenAPI 导出定义只读语义的 `POST /customer/order/fetch/search_order_page`；实际返回结构来自 A3 字段类型摘要，并非供应商发布的完整响应规范。六页签合计命中一张巴西跨境单，店铺及国内单号匹配，仓侧 `wait_process`，非代采服务单；没有 1688 单号或可交叉核验的官方 Shipment。正式账套、原始订单、凭据和回包均未入库。合成 fixture 的值均为测试值。
 
-- 每个页签仅一页，固定 JSON 字符串字段 `tab/page=1/pageSize=10/platform=mercadolibre/isCb=1/platformOrderSn`（tab 和订单号用真实选定值替换）。六次读取计划按固定顺序；只接受六个对应页签、HTTP 200、业务 success、实际页码/大小及完整 total。一个完整投影只允许一个精确订单；漏页、额外行、重复、范围错配或任一页错误均不输出部分结果。全空只表示本轮未观测，六次读非原子快照，不删除旧记录。
-- 单页 ≤128 KiB、≤8,192 个 JSON 值、嵌套深度 ≤20；逐页解析，保留数字原文，拒绝重复键。未知供应商字段不投影、不落盘、不日志记录。本地 Core 的 owner/store/site/logistic/seller/order、店铺代际，以及采购账号、租户、外部 customerId/accountId、平台店铺、授权和凭据版本均来自将来的已核实绑定，不能从订单号、同名店铺或回包反推。历史报告只证明字段存在，不证明它们与本地账号已建立正式绑定。
-- 仅 `tab=stage=processStatus=wait_process` 解释为待处理；仅投影已有证据的状态枚举，其余状态值（包括数字及未知字符串）一律标为未知，禁止回显原始状态值，不推断入仓、签收或末端妥投。国内单号仅取 item 的 headPackages；仅显式 1688 purchaseOrderSn 是货小易报告的单号线索，不是买家订单核验。两类线索分开标注未返回/已报告/匹配/不同/多值；无数据不是没有采购。顶层运单、仓库包裹号、代采标志、费用不充当采购、签收或官方 Shipment 凭据。
+- 每个页签仅一页，固定 JSON 字符串字段 `tab/page=1/pageSize=10/platform=mercadolibre/isCb=1/platformOrderSn`（tab 和订单号用真实选定值替换）。六次读取计划按固定顺序；只接受六个对应页签、HTTP 200、业务 success、实际页码/大小及完整 total。一个完整投影只允许一个精确订单；漏页、额外行、重复、范围错配或任一页错误均不输出部分结果。全空返回独立的 `errHXYOrderNotObserved`（不是 `ErrNotFound`），只表示本轮未观测，六次读非原子快照，不删除旧记录。
+- 单页 ≤128 KiB、≤8,192 个 JSON 值、嵌套深度 ≤20；逐页解析，保留数字原文，拒绝重复键。未知供应商字段不投影、不落盘、不日志记录。本地 Core 的 owner/store/site/logistic/seller/order、店铺代际，以及采购账号、租户、外部 customerId/accountId、平台店铺、授权和凭据版本均来自将来的已核实绑定，不能从订单号、同名店铺或回包反推。候选范围限制为 MLB / remote → BR，订单号沿用 Core 1–30 位数字限制；保持前导零。历史报告只证明字段存在，不证明它们与本地账号已建立正式绑定。必须从独立可信的商家授权来源核对 customerId/accountId 与 platformShopId/shopId 和 Core CBT 主账号、站点子账号及物流模式的映射，不从目标订单回包建立自身授权。
+- 仅 `tab=stage=processStatus=wait_process` 解释为待处理；仅投影已有证据的状态枚举，缺失/null 和其余状态值（包括数字及未知字符串）一律标为未知，禁止回显原始状态值，不推断入仓、签收或末端妥投。国内单号仅取 item 的 headPackages，沿用人工采购运单号字符集（3–80 位，首位字母或数字，其余允许字母、数字、下划线、斜杠与短横线），比较原值，不清洗或猜测供应商不支持格式；遇到不支持的格式拒绝投影。代采标志缺失为未知，非 null 的其他值（包括空字符串）拒绝投影。仅显式 1688 purchaseOrderSn 是货小易报告的单号线索，不是买家订单核验。两类线索分开标注未返回/已报告/匹配/不同/多值；无数据不是没有采购。顶层运单、仓库包裹号、代采标志、费用不充当采购、签收或官方 Shipment 凭据。
 
 **下一道门禁：**
 

@@ -2,7 +2,7 @@ package procurement
 
 import (
 	"encoding/json"
-
+	"errors"
 	"regexp"
 	"strconv"
 )
@@ -17,18 +17,27 @@ type hxyOrderScope struct {
 
 var hxyIdentifier = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
 var hxyDigits = regexp.MustCompile("^[0-9]+$")
+var hxyOrderNumber = regexp.MustCompile("^[0-9]{1,30}$")
+
+// Match Core's manual purchase tracking contract without importing the meli package.
+// Vendor references outside this format are not comparable in this pilot.
+var hxyDomesticTracking = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_/-]{2,79}$")
+
+// Six non-atomic tabs may all miss an order in transit between tabs. This is
+// neither authoritative absence nor an instruction to remove existing evidence.
+var errHXYOrderNotObserved = errors.New("HXY order not observed in this read")
 
 func (s hxyOrderScope) valid() bool {
-	// Only the MLB <-> BR mapping has evidence in the archived order pilot.
-	if s.site != "MLB" || s.authRevision < 1 || s.credentialRevision < 1 {
+	// Only the MLB/Remote <-> BR lane has evidence in the archived order pilot.
+	if s.site != "MLB" || s.logistic != "remote" || !hxyOrderNumber.MatchString(s.order) || s.authRevision < 1 || s.credentialRevision < 1 {
 		return false
 	}
-	for _, id := range []string{s.owner, s.store, s.logistic, s.seller, s.storeGeneration, s.account, s.tenant} {
+	for _, id := range []string{s.owner, s.store, s.seller, s.storeGeneration, s.account, s.tenant} {
 		if !validID(id) {
 			return false
 		}
 	}
-	for _, id := range []string{s.order, s.customer, s.externalAccount, s.platformShop} {
+	for _, id := range []string{s.customer, s.externalAccount, s.platformShop} {
 		if !hxyIdentifier.MatchString(id) {
 			return false
 		}
@@ -84,10 +93,9 @@ func projectHXYOrder(start, current hxyOrderScope, refs hxyOrderReferences, page
 	if start != current {
 		return zero, ErrConflict
 	}
-	for _, ref := range []string{refs.domestic, refs.purchase1688} {
-		if ref != "" && !hxyIdentifier.MatchString(ref) {
-			return zero, ErrInvalid
-		}
+	if (refs.domestic != "" && !hxyDomesticTracking.MatchString(refs.domestic)) ||
+		(refs.purchase1688 != "" && !hxyIdentifier.MatchString(refs.purchase1688)) {
+		return zero, ErrInvalid
 	}
 	seen := false
 	for i, p := range pages {
@@ -125,19 +133,23 @@ func projectHXYOrder(start, current hxyOrderScope, refs hxyOrderReferences, page
 		}
 	}
 	if !seen {
-		return zero, ErrNotFound
+		return zero, errHXYOrderNotObserved
 	}
 	return found, nil
 }
 
 func hxyScalarID(v any) string {
+	return hxyScalar(v, hxyIdentifier)
+}
+
+func hxyScalar(v any, pattern *regexp.Regexp) string {
 	switch x := v.(type) {
 	case string:
-		if hxyIdentifier.MatchString(x) {
+		if pattern.MatchString(x) {
 			return x
 		}
 	case json.Number:
-		if len(x) <= 128 && hxyDigits.MatchString(string(x)) {
+		if len(x) <= 128 && hxyDigits.MatchString(string(x)) && pattern.MatchString(string(x)) {
 			return string(x)
 		}
 	}
@@ -147,9 +159,6 @@ func hxyScalarID(v any) string {
 // Only an evidenced stage/process enum may leave the parser. A status field
 // can carry arbitrary vendor data (including IDs). Never echo an unknown value.
 func hxyWarehouseCode(v any) string {
-	if v == nil {
-		return ""
-	}
 	if v == "wait_process" {
 		return "wait_process"
 	}
@@ -170,15 +179,16 @@ func hxyRowProjection(row map[string]any, refs hxyOrderReferences, tab string) (
 		case "1":
 			out.alibbService = "yes"
 		default:
+			// A new vendor enum needs explicit evidence before accepting this row.
 			return hxyOrderProjection{}, ErrInvalid
 		}
 	}
 	domestic, purchases := map[string]bool{}, map[string]bool{}
-	record := func(v any, dest map[string]bool) error {
+	record := func(v any, dest map[string]bool, pattern *regexp.Regexp) error {
 		if v == nil || v == "" {
 			return nil
 		}
-		id := hxyScalarID(v)
+		id := hxyScalar(v, pattern)
 		if id == "" {
 			return ErrInvalid
 		}
@@ -186,12 +196,12 @@ func hxyRowProjection(row map[string]any, refs hxyOrderReferences, tab string) (
 		return nil
 	}
 	scanItem := func(item map[string]any) error {
-		if err := eachHXYRow(item["headPackages"], func(p map[string]any) error { return record(p["trackingNo"], domestic) }); err != nil {
+		if err := eachHXYRow(item["headPackages"], func(p map[string]any) error { return record(p["trackingNo"], domestic, hxyDomesticTracking) }); err != nil {
 			return err
 		}
 		return eachHXYRow(item["purchaseOrderList"], func(p map[string]any) error {
 			if p["purchasePlatform"] == "1688" {
-				return record(p["purchaseOrderSn"], purchases)
+				return record(p["purchaseOrderSn"], purchases, hxyIdentifier)
 			}
 			return nil
 		})
