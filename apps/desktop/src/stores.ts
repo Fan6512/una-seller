@@ -21,6 +21,7 @@ export type StoreConnection = {
   status: "connected" | "token_expired" | "reauth_required" | "refresh_unknown" | "disconnected";
   token_expires_at?: string | null;
   updated_at: string;
+  can_unbind?: boolean;
   marketplaces_status: "verified" | "unverified";
   operations_enabled?: boolean;
   messages_enabled?: boolean;
@@ -789,10 +790,26 @@ export async function probeStorePublicationMode(id: string): Promise<Publication
   );
 }
 
-export async function disconnectStore(id: string) {
+export function disconnectStore(id: string) {
+  return releaseStore(id);
+}
+
+export function unbindStore(item: StoreConnection) {
+  if (!item.can_unbind || !item.updated_at) throw new Error("请先刷新店铺");
+  return releaseStore(item.id, item.updated_at);
+}
+
+async function releaseStore(id: string, version?: string) {
   const lifetime = authLifetime();
   const session = storeSession(lifetime);
-  await storeRequest<{ status: string }>("/api/v1/stores/" + encodeURIComponent(id) + "/disconnect", "POST");
+  const path = "/api/v1/stores/" + encodeURIComponent(id);
+  if (version) {
+    const result = await storeRequest<{ status: string }>(path + "/unbind", "POST", lifetime, false,
+      JSON.stringify({ confirm: true, updated_at: version }));
+    if (result.status !== "unbound") throw new Error("请刷新核对店铺状态");
+  } else {
+    await storeRequest<{ status: string }>(path + "/disconnect", "POST");
+  }
   lifetime.throwIfAborted();
   session.storesRevision++;
   session.storesRead = undefined;

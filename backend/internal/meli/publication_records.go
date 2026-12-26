@@ -54,7 +54,7 @@ const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(
  COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,''),a.submitted_at,a.completed_at
 ,p.id::text,p.title `
 const publicationJoins = ` JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
- JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
+ JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id AND c.unbound_at IS NULL
 `
 
 func (s *Service) readPublicationRecords(ctx context.Context, query string, args ...any) ([]PublicationRecord, error) {

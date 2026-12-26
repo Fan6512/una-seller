@@ -32,6 +32,7 @@ var ErrSellerOwned = errors.New("seller account already belongs to another user"
 var ErrStoreNotFound = errors.New("store not found")
 
 type Config struct {
+	StoreUnbindEnabled                bool // Off until archive cleanup and all consumer gates are approved.
 	ClientID                          string
 	ClientSecret                      string
 	RedirectURI                       string
@@ -78,6 +79,7 @@ type Service struct {
 }
 
 type Store struct {
+	CanUnbind                bool                 `json:"can_unbind,omitempty"`
 	ID                       string               `json:"id"`
 	SellerID                 string               `json:"seller_id"`
 	Nickname                 string               `json:"nickname"`
@@ -269,8 +271,9 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 	hash := sha256.Sum256([]byte(state))
 	var owner string
 	var pkceCipher []byte
+	var issued time.Time
 	err := s.db.QueryRow(ctx, `DELETE FROM app.meli_oauth_states WHERE state_hash=$1 AND expires_at>now()
- RETURNING owner_user_id::text,pkce_verifier_ciphertext`, hash[:]).Scan(&owner, &pkceCipher)
+ RETURNING owner_user_id::text,pkce_verifier_ciphertext,created_at`, hash[:]).Scan(&owner, &pkceCipher, &issued)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Store{}, ErrInvalidState
 	}
@@ -331,6 +334,9 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
 		return Store{}, err
 	}
 	defer tx.Rollback(ctx)
+	if err := prepareStoreBinding(ctx, tx, owner, sid, issued, s.cfg.StoreUnbindEnabled); err != nil {
+		return Store{}, err
+	}
 	// seller_id is globally unique: one seller cannot silently migrate to a second owner.
 	var out Store
 	err = tx.QueryRow(ctx, `INSERT INTO app.meli_store_connections
@@ -413,7 +419,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
  FROM app.meli_store_connections c
  LEFT JOIN app.meli_cbt_c0_evidence p ON p.store_id=c.id AND p.owner_user_id=c.owner_user_id
  LEFT JOIN app.meli_store_mode_checks m ON m.store_id=c.id AND m.owner_user_id=c.owner_user_id
- WHERE c.owner_user_id=$1::uuid ORDER BY c.updated_at DESC,c.id`, owner)
+ WHERE c.owner_user_id=$1::uuid AND c.unbound_at IS NULL ORDER BY c.updated_at DESC,c.id`, owner)
 	if err != nil {
 		return nil, err
 	}
@@ -448,6 +454,7 @@ func (s *Service) List(ctx context.Context, owner string) ([]Store, error) {
 		if st.Status == "connected" && st.TokenExpiresAt != nil && !st.TokenExpiresAt.After(time.Now()) {
 			st.Status = "token_expired"
 		}
+		st.CanUnbind = s.cfg.StoreUnbindEnabled
 		stores = append(stores, st)
 	}
 	return stores, rows.Err()
@@ -459,7 +466,7 @@ func (s *Service) Disconnect(ctx context.Context, owner, id string) error {
 	}
 	command, err := s.db.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected',access_token_ciphertext=NULL,
  refresh_token_ciphertext=NULL,access_token_expires_at=NULL,refresh_lock=NULL,refresh_lease_until=NULL,updated_at=now()
- WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND unbound_at IS NULL`, id, owner)
 	if err != nil {
 		return err
 	}

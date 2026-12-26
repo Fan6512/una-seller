@@ -50,7 +50,7 @@ func (s *Service) OperationsSummary(ctx context.Context, owner string) (Operatio
 	rows, err := s.db.Query(ctx, `WITH stores AS (
 		SELECT id,owner_user_id,seller_id,nickname,display_name,marketplaces,
 		       status='connected' AND marketplaces_status='verified' AS connected
-		FROM app.meli_store_connections WHERE owner_user_id=$1::uuid
+		FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND unbound_at IS NULL
 		ORDER BY id LIMIT 101
 	)
 	SELECT c.id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),COALESCE(c.nickname,''),c.connected,
