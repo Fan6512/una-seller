@@ -1414,9 +1414,12 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 logisticLabel(purchaseRowScope?.logistic ?? scope?.logistic)}
             </p>
             <p className="orders-muted">{trackingEnabled ? "单商品行可只填国内运单号和采购总价，不查询 1688 或物流。" : "手动保存采购关联，不自动推送货代仓。"}</p>
+            {purchase && <p className="orders-muted">{!purchase.purchase_order_id && !trackingEnabled
+              ? "当前订单不再符合单行运单录入条件，原采购信息只读，请核对订单明细。"
+              : "已保存的采购方式不能切换，避免重复计算成本。"}</p>}
             <div className="orders-purchase-form">
               <label>货代仓收货地址
-                <select aria-label="货代仓地址选择" disabled={!purchaseReady || purchaseBusy}
+                <select aria-label="货代仓地址选择" disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   value={warehouseOptions.includes(warehouseAddress) ? warehouseAddress : warehouseAddress ? "custom" : ""}
                   onChange={(event) => setWarehouseAddress(event.target.value === "custom" ? "" : event.target.value)}>
                   <option value="">不指定仓库</option>
@@ -1425,7 +1428,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 </select>
                 <input type="text" maxLength={300} aria-label="货代仓收货地址"
                   placeholder="填写仓库收货地址，保存后供下次选择"
-                  value={warehouseAddress} disabled={!purchaseReady || purchaseBusy}
+                  value={warehouseAddress} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setWarehouseAddress(event.target.value)} />
               </label>
               <label>1688 采购订单号{trackingEnabled && "（手填运单时留空）"}
@@ -1437,13 +1440,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               <label>采购总价 CNY{trackingEnabled && !purchaseNumber ? "（必填）" : "（可选）"}
                 <input type="text" inputMode="decimal" maxLength={20}
                   placeholder="例如 16.50" aria-label="人民币采购总金额"
-                  value={purchaseCost} disabled={!purchaseReady || purchaseBusy}
+                  value={purchaseCost} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setPurchaseCost(event.target.value)} />
               </label>
               <label>国内采购快递单号{trackingEnabled && !purchaseNumber ? "（必填）" : "（可选）"}
                 <input type="text" maxLength={80} aria-label="国内采购运单号"
                   placeholder="厂家发货后填写实际快递单号"
-                  value={purchaseTracking} disabled={!purchaseReady || purchaseBusy}
+                  value={purchaseTracking} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setPurchaseTracking(event.target.value)} />
               </label>
               {purchaseError && <p className="orders-alert" role="alert">{purchaseError}</p>}

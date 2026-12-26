@@ -99,6 +99,10 @@ func (p *volcengineTranslationProvider) translate(ctx context.Context, source st
 }
 
 func (p *volcengineTranslationProvider) translateBatch(ctx context.Context, source string, batch []string, indexes []int, out []string) bool {
+	return p.translateBatchTo(ctx, source, "zh", batch, indexes, out)
+}
+
+func (p *volcengineTranslationProvider) translateBatchTo(ctx context.Context, source, target string, batch []string, indexes []int, out []string) bool {
 	if time.Now().Before(p.retryAfter) {
 		return false
 	}
@@ -118,7 +122,7 @@ func (p *volcengineTranslationProvider) translateBatch(ctx context.Context, sour
 		Source string   `json:"SourceLanguage,omitempty"`
 		Target string   `json:"TargetLanguage"`
 		Texts  []string `json:"TextList"`
-	}{source, "zh", batch})
+	}{source, target, batch})
 	if err != nil {
 		return false
 	}

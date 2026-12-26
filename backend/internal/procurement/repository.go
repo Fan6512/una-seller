@@ -51,6 +51,7 @@ type MappingInput struct {
 	ExpectedMappingID string
 }
 type Lease struct {
+	Joined              bool // Completion only. No token or permission to publish a snapshot.
 	Token               string
 	Epoch, AuthRevision int64
 	Until               time.Time
@@ -204,7 +205,7 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	}
 	defer release()
 	var raw []byte
-	e = tx.QueryRow(ctx, `SELECT marketplaces FROM app.meli_store_connections WHERE id=$1::uuid AND operations_enabled AND procurement_generation::text=$4 AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified' AND access_token_expires_at>clock_timestamp() FOR UPDATE`, in.StoreID, owner, in.ParentSellerID, evidence.storeGeneration).Scan(&raw)
+	e = tx.QueryRow(ctx, `SELECT marketplaces FROM app.meli_store_connections WHERE id=$1::uuid AND refresh_lock IS NULL AND operations_enabled AND procurement_generation::text=$4 AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected' AND marketplaces_status='verified' AND access_token_expires_at>clock_timestamp() FOR UPDATE`, in.StoreID, owner, in.ParentSellerID, evidence.storeGeneration).Scan(&raw)
 	if errors.Is(e, pgx.ErrNoRows) {
 		return "", ErrNotFound
 	}
@@ -221,6 +222,9 @@ func (r *Repository) ConfirmMapping(ctx context.Context, owner, confirmedBy stri
 	}
 	ok := false
 	for _, m := range markets {
+		if m.UserID.String() == in.ChildSellerID && m.SiteID != in.SiteID {
+			return "", ErrConflict
+		}
 		if m.SiteID == in.SiteID && m.LogisticType == in.LogisticType {
 			if ok || m.UserID.String() != in.ChildSellerID {
 				return "", ErrConflict

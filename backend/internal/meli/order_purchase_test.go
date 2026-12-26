@@ -18,7 +18,7 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.SaveOrderPurchaseWithShipping(ctx, owner, store, scope, "401", "", "10", "", "SF001", nil); !errors.Is(err, ErrOrderPurchaseInvalid) {
+	if _, err := s.SaveOrderPurchaseWithShipping(ctx, owner, store, scope, "401", "", "10", "", "SF001", nil); !errors.Is(err, ErrTrackingUnavailable) {
 		t.Fatal("tracking requires a single line and schema", err)
 	}
 	missing, err := s.GetOrderPurchase(ctx, owner, store, scope, "401")
@@ -228,5 +228,49 @@ func TestOrderPurchaseManualLinkAndSellerIsolation(t *testing.T) {
 	}
 	if _, err = s.SaveOrderPurchase(ctx, owner, store, scope, "401", purchaseID, "99", &winner.UpdatedAt); !errors.Is(err, ErrOrderPurchaseConflict) {
 		t.Fatalf("previous seller version accepted after remapping: %v", err)
+	}
+}
+
+func TestManualTrackingPurchasePG17(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := OrderScope{Site: "MLB", Logistic: "remote"}
+	_, err := db.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+ VALUES($1::uuid,'MLB','remote','987654','555','paid','USD',12.34,now(),now(),'[{"item_id":"MLB1","quantity":2}]')`, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !s.TrackingPurchaseEnabled(ctx, owner, store, scope, "555") {
+		t.Fatal("missing capability")
+	}
+	save := func() (*OrderPurchase, error) {
+		return s.SaveOrderPurchaseWithShipping(ctx, owner, store, scope, "555", "", "39.00", "", "SF123", nil)
+	}
+	first, e := save()
+	if e != nil {
+		t.Fatal(e)
+	}
+	again, e := save()
+	if e != nil || !again.UpdatedAt.Equal(first.UpdatedAt) {
+		t.Fatal("duplicate", e)
+	}
+	r, e := s.GetOrderPurchase(ctx, owner, store, scope, "555")
+	if e != nil || r == nil || r.PurchaseOrderID != "" || r.CostCNY == nil || *r.CostCNY != "39" || r.PurchaseTrackingNumber != "SF123" {
+		t.Fatal(r, e)
+	}
+	for _, bad := range []string{"cost_cny=NULL", "purchase_tracking_number=''", "cost_source='extension'", "purchase_order_id='12'"} {
+		if _, err = db.Exec(ctx, "UPDATE app.meli_order_purchases SET "+bad+" WHERE store_id=$1 AND order_id='555'", store); err == nil {
+			t.Fatal("constraint accepted", bad)
+		}
+	}
+	if _, e = s.SaveOrderPurchase(ctx, owner, store, scope, "555", "12345678", "40", &first.UpdatedAt); !errors.Is(e, ErrOrderPurchaseConflict) {
+		t.Fatal("overwrote", e)
+	}
+	if _, e = db.Exec(ctx, `UPDATE app.meli_orders SET order_items='[{},{}]' WHERE store_id=$1 AND order_id='555'`, store); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = save(); !errors.Is(e, ErrTrackingUnavailable) {
+		t.Fatal("multi", e)
 	}
 }

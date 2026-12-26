@@ -6,7 +6,7 @@ import (
 	"sync"
 )
 
-var errRefreshBusy = errors.New("warehouse refresh queue full")
+var errRefreshBusy = errors.New("warehouse refresh busy or queue full")
 var stockRounds = newRefreshGate()
 
 type refreshKey struct {
@@ -51,7 +51,7 @@ func (g *refreshGate) run(ctx context.Context, key refreshKey, work func() (Leas
 		case <-ctx.Done():
 			return Lease{}, ctx.Err()
 		case <-current.done:
-			return Lease{}, current.err
+			return Lease{Joined: true}, current.err
 		}
 	}
 	round := &refreshRound{key: key, done: make(chan struct{})}

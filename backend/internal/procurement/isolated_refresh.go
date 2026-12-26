@@ -33,7 +33,7 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 		return nil, ErrInvalid
 	}
 	const maxBytes = 2 << 20
-	buf := make([]byte, maxBytes+1)
+	buf := make([]byte, 32<<10)
 	remaining := maxBytes
 	total := 0
 	out := make([]StockRow, 0, 300)
@@ -48,12 +48,22 @@ func stageStockPages(ctx context.Context, read pageReader) ([]StockRow, error) {
 			}
 			return nil, ErrInvalid
 		}
-		n := 0
+		n, emptyReads := 0, 0
 		for n <= remaining {
+			if n == len(buf) {
+				larger := make([]byte, remaining+1)
+				copy(larger, buf)
+				buf = larger
+			}
 			var got int
-			got, err = body.Read(buf[n : remaining+1])
+			got, err = body.Read(buf[n:min(len(buf), remaining+1)])
 			n += got
-			if err != nil || got == 0 || req.Err() != nil {
+			if got == 0 {
+				emptyReads++
+			} else {
+				emptyReads = 0
+			}
+			if err != nil || emptyReads >= 8 || req.Err() != nil {
 				break
 			}
 		}

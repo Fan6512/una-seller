@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
-import { promisify } from "node:util";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createServer } from "vite";
@@ -38,7 +37,16 @@ import { displayOrderStatus, hasProcurement, orderMoney, orderStatusLabel, order
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, shipmentStatusLabel, orderDate, officialTrackingURL, orderUSD, orderFulfillmentStatus, orderBusinessStatus } from "/src/orders.ts";
 
 const assert = (value, message) => { if (!value) throw new Error(message); };
+// Bounded fixture progress only: no browser business state or test verdicts.
+const fixtureProgress = {stage:"module-loaded",atMs:Math.round(performance.now()),lastWaitStarted:null};
+window.fixtureProgressDiagnostic = () => ({...fixtureProgress});
+const stage = name => {
+  fixtureProgress.stage=name;
+  fixtureProgress.atMs=Math.round(performance.now());
+  fixtureProgress.lastWaitStarted=null;
+};
 const waitFor = async (check, message) => {
+  fixtureProgress.lastWaitStarted={message,atMs:Math.round(performance.now())};
   for (let i = 0; i < 100; i++) {
     if (check()) return;
     await new Promise((resolve) => setTimeout(resolve, 10));
@@ -394,6 +402,7 @@ const start = async () => {
 let active = 0;
 try {
   if(location.pathname==="/orders-scope-fixture"){
+  stage("request-contracts");
   // Exercise the actual request entry points: one dispatch per explicit action,
   // precise UNKNOWN response, no broad status-code reinterpretation.
   const originalRequest=window.fetch;
@@ -401,6 +410,14 @@ try {
     const scope={storeId:"two",site:"MLB",logistic:"remote"};
     const signal=new AbortController().signal;
     const config={provider:"fixture",api_key:"fixture"};
+    const receipt={order_id:"102",purchase_order_id:"",purchase_tracking_number:"SF123",cost_cny:"39"};
+    window.fetch=async()=>Response.json({purchase:receipt});
+    const manual=()=>savePurchase(scope,"102","","39.00",null,signal,"","SF123");
+    assert((await manual()).cost_cny==="39","normalized CNY amount rejected");
+    receipt.cost_cny="39.01";
+    let mismatch;
+    try{await manual();}catch(error){mismatch=error;}
+    assert(mismatch?.message.includes("无法确认"),"wrong CNY receipt accepted");
     const actions=[
       ()=>savePurchase(scope,"102","12345678","1",null,signal),
       ()=>saveAccountService("ai",config,signal),
@@ -494,20 +511,57 @@ try {
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
   await waitFor(() => document.querySelector(".orders-product-title")?.title?.includes("Color:Red"), "original title missing official variation");
   assert(getComputedStyle(document.querySelector(".orders-product-title")).cursor === "default", "title retained help/question cursor");
+  stage("original-image-copy");
   // Exercise the actual menu and PNG transformation without external traffic.
   const clipboardDescriptor=Object.getOwnPropertyDescriptor(navigator,"clipboard");
   const nativeImage=window.Image;
   const originalURL="https://http2.mlstatic.com/fixture-original.jpg";
   let dimensions=[120,90],copiedSizes=[],copiedText=[];
   const imageSource=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+  const nativeToBlob=HTMLCanvasElement.prototype.toBlob;
+  const copyTrace=[];
+  // Stage evidence only. The original 100×10ms wait, browser image loader,
+  // encoder, ClipboardItem promise and bitmap decode remain unchanged.
+  const trace=(stage,detail="")=>{
+    copyTrace.push({stage,detail,atMs:Math.round(performance.now())});
+    if(copyTrace.length>60)copyTrace.shift();
+  };
+  const copyDiagnostic=()=>({
+    events:copyTrace.slice(),copiedSizes:copiedSizes.slice(),copiedLinks:copiedText.length,
+    menu:!!document.querySelector(".orders-image-menu"),
+    manual:!!document.querySelector('input[aria-label="手动复制原图链接"]'),
+    notice:document.querySelector(".orders-notice")?.textContent?.slice(0,300)??"",
+  });
+  let finalCopyDiagnostic;
+  window.fixtureOriginalCopyDiagnostic=()=>finalCopyDiagnostic??copyDiagnostic();
+  HTMLCanvasElement.prototype.toBlob=function(callback,...args){
+    trace("canvas.toBlob:start",this.width+"x"+this.height);
+    return nativeToBlob.call(this,function(blob){
+      trace("canvas.toBlob:callback",blob?String(blob.size)+" bytes":"null");
+      try{return callback.call(this,blob);}
+      finally{trace("canvas.toBlob:callback-complete");}
+    },...args);
+  };
   window.Image=function(){
     const image=new nativeImage();
     Object.defineProperty(image,"src",{set(value){
-      if(!value){imageSource.set.call(image,"");return;}
+      if(!value){trace("image.src:cleared");imageSource.set.call(image,"");return;}
+      trace("image.src:set");
       assert(value===originalURL,"original-copy requested a thumbnail or unverified URL");
+      const load=image.onload,error=image.onerror;
+      if(load)image.onload=function(event){
+        trace("image.onload:start",this.naturalWidth+"x"+this.naturalHeight);
+        try{return load.call(this,event);}
+        finally{trace("image.onload:complete");}
+      };
+      if(error)image.onerror=function(event){
+        trace("image.onerror");
+        return error.call(this,event);
+      };
       const frame=document.createElement("canvas");frame.width=dimensions[0];frame.height=dimensions[1];
       frame.getContext("2d").fillRect(0,0,frame.width,frame.height);
       imageSource.set.call(image,frame.toDataURL("image/png"));
+      trace("image.src:assigned",dimensions.join("x"));
     },get(){return imageSource.get.call(image);}});
     return image;
   };
@@ -516,11 +570,26 @@ try {
   const menuAction=text=>[...document.querySelectorAll(".orders-image-menu button")].find(btn=>btn.textContent===text);
   try{
     installClipboard({write:async items=>{
-      const blob=await items[0].getType("image/png"),bitmap=await createImageBitmap(blob);
-      copiedSizes.push(bitmap.width+"x"+bitmap.height);bitmap.close();
+      trace("clipboard.write:start");
+      try{
+        trace("clipboard.getType:start");
+        const blob=await items[0].getType("image/png");
+        trace("clipboard.getType:complete",String(blob.size)+" bytes");
+        trace("createImageBitmap:start");
+        const bitmap=await createImageBitmap(blob);
+        trace("createImageBitmap:complete",bitmap.width+"x"+bitmap.height);
+        copiedSizes.push(bitmap.width+"x"+bitmap.height);bitmap.close();
+        trace("clipboard.write:mock-body-complete");
+      }catch(error){
+        trace("clipboard.write:rejected",error?.name??"Error");
+        throw error;
+      }
     },writeText:async value=>copiedText.push(value)});
-    openImageMenu();flushSync(()=>menuAction("复制主图原图").click());
+    openImageMenu();trace("original-copy:click",menuAction("复制主图原图").disabled?"disabled":"enabled");
+    flushSync(()=>menuAction("复制主图原图").click());
+    trace("original-copy:dispatched");
     await waitFor(()=>copiedSizes.length===1&&!document.querySelector(".orders-image-menu"),"verified original not copied");
+    trace("original-copy:verified");
     assert(copiedSizes[0]==="120x90","copied image lost decoding resolution");
     openImageMenu();flushSync(()=>menuAction("复制原图链接").click());
     await waitFor(()=>copiedText.length===1&&!document.querySelector(".orders-image-menu"),"verified original link not copied");
@@ -539,9 +608,12 @@ try {
     flushSync(()=>document.querySelector(".orders-image-menu").dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true})));
     await waitFor(()=>!document.querySelector(".orders-image-menu"),"image menu ESC did not close");
   }finally{
+    finalCopyDiagnostic=copyDiagnostic();
     window.Image=nativeImage;
+    HTMLCanvasElement.prototype.toBlob=nativeToBlob;
     if(clipboardDescriptor)Object.defineProperty(navigator,"clipboard",clipboardDescriptor);else delete navigator.clipboard;
   }
+  stage("purchase-product-details");
   flushSync(()=>document.querySelector(".order-product-open").click());
   await waitFor(()=>document.querySelector(".order-purchase-dialog-host dialog[open]")&&document.querySelector(".order-purchase-facts"),"purchase evidence popup failed");
   assert(document.querySelector(".order-purchase-dialog-host").textContent.includes("MLB101")&&document.querySelector(".order-purchase-dialog-host").textContent.includes("Color:Red"),"purchase product did not show exact order line");
@@ -655,6 +727,7 @@ try {
   await waitFor(() => document.querySelector(".orders-review")?.textContent.includes("102"), "current Review missing");
   assert(document.querySelector(".orders-notice")?.textContent.includes("本轮已保存 7 笔"), "review progress counted twice");
 
+  stage("purchase-cas");
   const staleRead = await openPurchase();
   select("订单店铺", "one");
   const currentRead = await openPurchase();
@@ -834,6 +907,7 @@ try {
     document.querySelector(".orders-dispatch")?.textContent.includes("剩余"),
     "manual SLA refresh did not update list");
   assert(shipmentFetchCount === 0, "opening/listing must not trigger logistics refresh");
+  stage("order-logistics");
   // Even a zero-new-order sync must refresh the server-selected stale shipment.
   dueShipmentIDs=["102"]; order.shipment={shipment_id:order.shipment_id,status:"ready_to_ship",substatus:"printed",checked_at:"2026-11-24T00:00:00Z"};
   const beforeDue=dueReads;
@@ -1011,6 +1085,7 @@ try {
   assert(billingFetches===2&&profit().querySelector("button").disabled,"reopening triggered an upstream call");
   billingRateLimited = false;
 
+  stage("order-search");
   // Issue #53: numeric Order ID crosses sites; title searches respect selected site.
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
   await waitFor(() => !document.querySelector("dialog.orders-modal:not(.orders-purchase-modal)")?.open,
@@ -1137,6 +1212,7 @@ try {
     "same-shop orders for one item did not share the image");
   assert([...document.querySelectorAll(".orders-product-preview img")].every(img => img.src === testingThumbnail) &&
     imageRequests.length === 0, "late image update or repeat item request escaped its scope");
+  stage("order-image-backfill");
   // A user operation interrupts automatic images without changing the view.
   distinctImageItems = true;
   order.order_items[0] = { ...order.order_items[0], item_id: "MLB701" };
@@ -1226,10 +1302,30 @@ try {
   await waitFor(() => document.querySelector('.desktop-toolbar-scope select[aria-label="订单店铺"]'), "order scope did not recover");
   assert(document.querySelector('select[aria-label="订单店铺"]').value === previousStore &&
     document.querySelector('select[aria-label="站点和物流模式"]').value === previousScope, "order choice changed after settings");
+  stage("toolbar-focus");
   // Actual sticky header and focus correction, not a mocked portal or CSS regex.
   const focusTarget = document.querySelector("#toolbar-focus-target");
-  window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
   const header = document.querySelector(".desktop-toolbar");
+  const focusGeometry = () => {
+    const bounds = element => {
+      const rect = element.getBoundingClientRect();
+      return {top:rect.top,bottom:rect.bottom,left:rect.left,right:rect.right,width:rect.width,height:rect.height};
+    };
+    return {active:document.activeElement?.id || document.activeElement?.tagName,
+      target:bounds(focusTarget),header:bounds(header),scrollY:window.scrollY,
+      hasFocus:document.hasFocus(),modal:!!document.querySelector("dialog[open]")};
+  };
+  const focusTrace = [];
+  const noteFocus = stage => focusTrace.push({stage,...focusGeometry()});
+  window.fixtureToolbarFocusDiagnostic = () => focusTrace.slice();
+  noteFocus("initial");
+  // React's onFocusCapture only runs on a new focus transition. A previous
+  // dialog can restore focus, so never rely on the fixture's current focus.
+  if (document.activeElement === focusTarget) focusTarget.blur();
+  noteFocus("before-scroll");
+  assert(document.activeElement !== focusTarget, "focus fixture target already active");
+  window.scrollTo(0, focusTarget.getBoundingClientRect().top + window.scrollY - 24);
+  noteFocus("occluded");
   const assertToolbarHeight = () => {
     const bounds = header.getBoundingClientRect();
     const safeTop = parseFloat(getComputedStyle(document.documentElement).scrollPaddingTop);
@@ -1240,9 +1336,30 @@ try {
   };
   assertToolbarHeight();
   assert(focusTarget.getBoundingClientRect().top < header.getBoundingClientRect().bottom, "focus fixture not occluded");
-  focusTarget.focus({preventScroll: true});
+  assert(document.hasFocus(), "orders fixture document is not focused");
+  // Native document capture precedes React's focusin capture; document
+  // bubbling follows it. Observe both without intercepting the real handler.
+  let focusEntered = false;
+  const captureFocus = event => {
+    if (event.target === focusTarget && event.isTrusted) {focusEntered = true; noteFocus("focusin-capture");}
+  };
+  const bubbleFocus = event => {
+    if (event.target === focusTarget) noteFocus("focusin-bubble");
+  };
+  document.addEventListener("focusin", captureFocus, true);
+  document.addEventListener("focusin", bubbleFocus);
+  try {
+    focusTarget.focus({preventScroll: true});
+    noteFocus("after-focus");
+  } finally {
+    document.removeEventListener("focusin", captureFocus, true);
+    document.removeEventListener("focusin", bubbleFocus);
+  }
+  assert(focusEntered, "focus fixture did not deliver a new native focusin");
+  assert(document.hasFocus(), "orders fixture lost document focus during transition");
   assert(document.activeElement === focusTarget && focusTarget.getBoundingClientRect().top >= header.getBoundingClientRect().bottom,
     "focused business control hidden under toolbar: active=" + document.activeElement?.id + ", target=" + focusTarget.getBoundingClientRect().top + ", header=" + header.getBoundingClientRect().bottom);
+  stage("toolbar-layout-and-task");
   window.scrollTo(0, 0);
   const shell = document.querySelector(".desktop-shell");
   const capsule = () => document.querySelector(".desktop-toolbar-scope").getBoundingClientRect();
@@ -1323,6 +1440,7 @@ try {
   flushSync(()=>nav.click());
   assert(listingNav===1&&!document.querySelector(".background-task-popover"),"listing navigation contract");
   renderShell("orders", true, false);
+  stage("listing-sync-and-pagination");
   // Real listing editor and real draft guard: cancel must restore the
   // controlled store and site selectors without dropping dirty data.
   for (const item of stores) { item.status = "connected"; item.token_expires_at = new Date(Date.now() + 86400000).toISOString(); }
@@ -1409,6 +1527,7 @@ try {
   catalogPaginationFixture=false;
   flushSync(()=>catalogButton("首页").click());
   await waitFor(()=>document.querySelector(".product-pagination")?.textContent.includes("总页数待核实"),"omitted old API total fabricated");
+  stage("listing-search");
   // Search submits to the selected server scope, not just the loaded gallery.
   const listingSearchInput=()=>document.querySelector('input[aria-label="搜索本站点全部商品"]');
   const searchFor=async q=>{
@@ -1462,6 +1581,7 @@ try {
   flushSync(()=>catalogButton("清空搜索").click());
   await waitFor(()=>document.querySelector(".published-cover-button:not(:disabled)")&&!listingSearchInput().value,"clear pending search");
   assert(catalogInitPosts===0,"search dispatched unexpected sync");
+  stage("listing-editor-and-import");
   // Resume regular legacy fixture for the remaining interaction regressions.
 
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
@@ -1541,6 +1661,7 @@ try {
     return control?.options.length > 0 && ![...control.options].some(option => option.value === initialSite);
   }, "restart and explicit retry did not apply the cloud snapshot");
   assert(cloudSiteReads === 3, "startup retry must read the snapshot once");
+  stage("store-preferences");
   // All hidden must explain the empty choice without removing history.
   cloudHiddenSites = [...new Set(markets.map(m => m.site_id))].map(site_id => ({ store_id: initialStore, site_id }));
   siteSession++;
@@ -1643,6 +1764,7 @@ try {
   } else {
   document.documentElement.classList.add("una-desktop-toolbar-document");
   window.scrollTo(0,0);
+  stage("monitor-and-ding");
   // Actual Monitor + existing renderer + toolbar in a separate authenticated
   // workspace. Only network replies and poll scheduling are controlled.
   const monitorRoot=createRoot(document.querySelector("main"));
@@ -1760,6 +1882,7 @@ try {
     monitorRoot.unmount();window.fetch=oldFetch;window.setTimeout=oldSetTimeout;window.clearTimeout=oldClearTimeout;
   }
   }
+  stage("managed-image-wall");
   // Use the actual managed image wall, real File bytes and request adapter.
   {
     const host=document.createElement("div");document.body.append(host);
@@ -1824,6 +1947,7 @@ try {
       assert(edits.length===3&&host.querySelector('input[type="file"]').disabled,"unknown CAS allowed automatic replay");
     }finally{imageRoot.unmount();host.remove();window.fetch=originalFetch;}
   }
+  stage("complete");
   document.body.dataset.result = "pass";
 } catch (error) {
   document.body.dataset.result = "fail"; document.body.dataset.error = error.message;
@@ -1831,7 +1955,80 @@ try {
 }
 `;
 
-test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 120_000 }, async () => {
+// This is a test-only process observer: a Chrome child that dies by signal
+// has a null exitCode. Register before any asynchronous CDP discovery.
+function observeChrome(browser) {
+  let launchError=null,exit=null,stdout="",stderr="";
+  const exited=new Promise(resolve=>browser.once("exit",(code,signal)=>{
+    exit={code,signal};resolve();
+  }));
+  browser.on("error",error=>{launchError={name:error.name,code:error.code??null};});
+  browser.stdout.on("data",chunk=>{stdout=(stdout+chunk).slice(-6000);});
+  browser.stderr.on("data",chunk=>{stderr=(stderr+chunk).slice(-6000);});
+  const finished=()=>exit!==null||browser.exitCode!==null||browser.signalCode!==null||(!browser.pid&&launchError!==null);
+  // Profile is fresh and the fixture is loopback-only; never print DevTools
+  // URLs, full launch arguments, environment or port-file contents.
+  const safeOutput=value=>value
+    .replace(/(?:https?|wss?|file):\/\/[^\s"'<>]+/gi,"[url]")
+    .replace(/(?:authorization|token|api[_-]?key|password|secret)\s*[:=][^\r\n]*/gi,"[redacted]");
+  const snapshot=()=>({
+    pid:browser.pid??null,launchError,exit:exit??{code:browser.exitCode,signal:browser.signalCode},
+    stdout:safeOutput(stdout),stderr:safeOutput(stderr),
+  });
+  return {exited,finished,snapshot,failed:()=>launchError!==null||finished()};
+}
+
+function parseDevToolsPort(contents) {
+  // Do not dispatch to a truncated first line, zero, invalid or out-of-range
+  // port. Poll only the same fresh profile within the original 10s budget.
+  const lf=contents.indexOf("\n");
+  if(lf<0)return {port:null,status:"incomplete_first_line"};
+  const first=contents.slice(0,lf).trim();
+  if(!/^\d{1,5}$/.test(first)||Number(first)<1||Number(first)>65535)return {port:null,status:"invalid_port"};
+  return {port:Number(first),status:"valid_port"};
+}
+
+test("Chrome startup diagnostics observe signal exit and validate a complete port line", {timeout:5000}, async()=>{
+  assert.deepEqual(parseDevToolsPort("12345"),{port:null,status:"incomplete_first_line"});
+  assert.deepEqual(parseDevToolsPort("0\n"),{port:null,status:"invalid_port"});
+  assert.deepEqual(parseDevToolsPort("65536\n"),{port:null,status:"invalid_port"});
+  assert.deepEqual(parseDevToolsPort("12345\n/devtools/browser/example"),{port:12345,status:"valid_port"});
+  const absent=await mkdtemp(join(tmpdir(),"una-missing-chrome-"));
+  try{
+    const missing=spawn(join(absent,"not-a-browser"),[],{stdio:["ignore","pipe","pipe"]});
+    const observer=observeChrome(missing);
+    await new Promise(resolve=>missing.once("error",resolve));
+    assert.equal(observer.failed(),true);
+    assert.equal(observer.finished(),true);
+    assert.equal(observer.snapshot().launchError.code,"ENOENT");
+  }finally{await rm(absent,{recursive:true,force:true});}
+  const child=spawn(process.execPath,["-e","process.stdout.write('ws://127.0.0.1:1234/private token=example');process.stderr.write('startup');setInterval(()=>{},1000)"],{stdio:["ignore","pipe","pipe"]});
+  const observer=observeChrome(child);
+  try{
+    await new Promise((resolve,reject)=>{
+      child.once("error",reject);
+      child.stdout.once("data",resolve);
+      child.once("exit",()=>reject(new Error("startup self-test child exited before output")));
+    });
+    child.kill("SIGTERM");
+    await observer.exited;
+    assert.equal(observer.finished(),true);
+    assert.equal(observer.failed(),true);
+    if(process.platform!=="win32"){
+      assert.equal(observer.snapshot().exit.signal,"SIGTERM");
+      assert.equal(observer.snapshot().exit.code,null);
+    }else{
+      assert.ok(observer.snapshot().exit.signal||observer.snapshot().exit.code!==null);
+    }
+    assert.match(observer.snapshot().stdout,/\[url\]/);
+    assert.match(observer.snapshot().stdout,/\[redacted\]/);
+    assert.doesNotMatch(observer.snapshot().stdout,/private|example/);
+  }finally{
+    if(!observer.finished())child.kill("SIGKILL");
+  }
+});
+
+test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 150_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
     server: { port: 0 },
@@ -1868,77 +2065,121 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const { port } = server.httpServer.address();
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
-    // Preserve the original order and listing fixture clock and viewport.
-    // Run actual monitor + Ding in a separate browser with real compositor frames.
+    const runFixture=async (path,browserProfile,viewport,fixtureBudget,processBudget)=>{
+      const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+        "--disable-background-timer-throttling","--disable-renderer-backgrounding",
+        ...viewport,"--remote-debugging-port=0",`--user-data-dir=${browserProfile}`,"about:blank"],{stdio:["ignore","pipe","pipe"]});
+      const process=observeChrome(browser);
+      let diagnostics="",socket,portRead={status:"not_read"},startupStage="waiting_for_port";
+      const browserDiagnostic=()=>JSON.stringify({fixture:path,executable:basename(chrome),
+        stage:startupStage,portFile:portRead,...process.snapshot()})+"\n"+diagnostics;
+      // The orders watchdog covers Chrome startup, CDP and the entire suite;
+      // reaching it never converts an incomplete fixture into a pass.
+      const processTimer=processBudget===undefined?undefined:setTimeout(()=>{
+        diagnostics=(diagnostics+"\n"+path+" exceeded browser process budget").slice(-6000);
+        if(!process.finished())browser.kill();
+      },processBudget);
+      const until=async(fn,limit,message)=>{
+        const end=Date.now()+limit;
+        while(Date.now()<end){
+          if(process.failed())throw new Error("Chrome process failed: "+browserDiagnostic());
+          const value=await fn();
+          if(process.failed())throw new Error("Chrome process failed: "+browserDiagnostic());
+          if(value&&Date.now()<=end)return value;
+          await sleep(50);
+        }
+        throw new Error(message+"\n"+browserDiagnostic());
+      };
+      try{
+        const debugPort=await until(async()=>{
+          try{
+            portRead=parseDevToolsPort(await readFile(join(browserProfile,"DevToolsActivePort"),"utf8"));
+            return portRead.port;
+          }catch(error){portRead={status:"read_error",code:error.code??null};return null;}
+        },10_000,"Chrome CDP endpoint missing");
+        startupStage="waiting_for_target";
+        const target=await until(async()=>{
+          try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
+          catch{return null;}
+        },5000,"Chrome page target missing");
+        startupStage="connecting_cdp";
+        socket=new WebSocket(target.webSocketDebuggerUrl);
+        await new Promise((resolve,reject)=>{
+          socket.addEventListener("open",resolve,{once:true});
+          socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed: "+browserDiagnostic())),{once:true});
+          socket.addEventListener("close",()=>reject(new Error("Chrome CDP socket closed before open: "+browserDiagnostic())),{once:true});
+        });
+        let seq=0;const pending=new Map();
+        socket.addEventListener("close",()=>{
+          for(const {reject} of pending.values())reject(new Error("Chrome CDP socket closed: "+browserDiagnostic()));
+          pending.clear();
+        },{once:true});
+        socket.addEventListener("message",event=>{
+          const msg=JSON.parse(String(event.data));
+          if(msg.id&&pending.has(msg.id)){
+            const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
+            if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
+          }else if(msg.method==="Runtime.exceptionThrown"){
+            diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-6000);
+          }
+        });
+        const call=(method,params={})=>new Promise((resolve,reject)=>{
+          const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
+        });
+        await call("Runtime.enable");await call("Page.enable");
+        if(path==="orders-scope-fixture"){
+          // Headless CDP can report activeElement without a focused document,
+          // suppressing native focusin. Activate this isolated target and have
+          // Chrome emulate a focused/active page before the fixture executes.
+          // Keep the real DOM focus event and geometry assertions below.
+          await call("Page.bringToFront");
+          await call("Emulation.setFocusEmulationEnabled",{enabled:true});
+        }
+        startupStage="fixture_running";
+        await call("Page.navigate",{url:`http://127.0.0.1:${port}/${path}`});
+        let lastState;
+        const result=await until(async()=>{
+          // Poll only actual terminal page state. A partial DOM, elapsed
+          // budget or browser exit is never evidence of a pass.
+          const response=await call("Runtime.evaluate",{expression:`(() => {
+            const status=document.body?.dataset.result;
+            return {status,error:document.body?.dataset.error??"",
+              text:status==="pass"||status==="fail"?document.body.innerText.slice(-1600):"",
+              copy:window.fixtureOriginalCopyDiagnostic?.()??null,
+              focus:window.fixtureToolbarFocusDiagnostic?.()??null,
+              progress:window.fixtureProgressDiagnostic?.()??null};
+          })()`,returnByValue:true});
+          lastState=response.result?.value;
+          return lastState?.status==="pass"||lastState?.status==="fail"?lastState:null;
+        },fixtureBudget,path+" did not complete").catch(error=>{
+          throw new Error(error.message+"\nLast fixture state:\n"+JSON.stringify(lastState));
+        });
+        assert.equal(result.status,"pass",path+": "+result.error+"\n"+result.text+
+          "\nOriginal-copy diagnostics:\n"+JSON.stringify(result.copy)+"\nToolbar-focus diagnostics:\n"+JSON.stringify(result.focus)+
+          "\nFixture progress:\n"+JSON.stringify(result.progress)+"\nChrome diagnostics:\n"+browserDiagnostic());
+      }finally{
+        clearTimeout(processTimer);
+        socket?.close();
+        if(!process.finished()){
+          browser.kill();
+          await Promise.race([process.exited,sleep(3000)]);
+          if(!process.finished())browser.kill("SIGKILL");
+        }
+      }
+    };
+    // The old 15s virtual-time budget is not a real-wall-clock suite limit.
+    // Orders alone have 8.1s of explicit fixed sleeps, plus native image,
+    // React, debounce and polling work; keep each 100×10ms wait unchanged.
+    // Give the entire orders suite 40s real time and Chrome 50s including
+    // startup/CDP. Overall 150s = 50s orders + 10s monitor port + 5s monitor
+    // target + 65s monitor fixture + 6s browser shutdown + 14s setup/cleanup.
+    // Both fixtures retain independent profiles and all business assertions.
     const orderProfile=await mkdtemp(join(tmpdir(),"una-order-legacy-"));
     try{
-      const {stdout,stderr}=await promisify(execFile)(chrome,[
-        "--headless","--no-sandbox","--disable-background-networking",`--user-data-dir=${orderProfile}`,
-        "--enable-logging=stderr","--dump-dom","--virtual-time-budget=15000",`http://127.0.0.1:${port}/orders-scope-fixture`,
-      ],{timeout:30_000});
-      assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-1600)+"\nChrome diagnostics:\n"+stderr.slice(-3000));
+      await runFixture("orders-scope-fixture",orderProfile,["--enable-logging=stderr"],40_000,50_000);
     }finally{await rm(orderProfile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
-    // Ding's real spring uses requestAnimationFrame. The dump-dom virtual
-    // clock advances timers without compositor frames, so use CDP on normal time.
-    const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
-      "--disable-background-timer-throttling","--disable-renderer-backgrounding",
-      "--window-size=1440,900","--remote-debugging-port=0",`--user-data-dir=${profile}`,"about:blank"],{stdio:["ignore","ignore","pipe"]});
-    let diagnostics="", launchError, socket;
-    browser.stderr.on("data",chunk=>{diagnostics=(diagnostics+chunk).slice(-6000);});
-    browser.on("error",error=>{launchError=error;});
-    const until=async(fn,limit,message)=>{
-      const end=Date.now()+limit;
-      while(Date.now()<end){
-        if(launchError)throw launchError;
-        if(browser.exitCode!==null)throw new Error("Chrome exited: "+diagnostics);
-        const value=await fn();if(value)return value;
-        await sleep(50);
-      }
-      throw new Error(message+"\n"+diagnostics);
-    };
-    try{
-      const debugPort=await until(async()=>{
-        try{return (await readFile(join(profile,"DevToolsActivePort"),"utf8")).split("\n")[0];}
-        catch{return null;}
-      },10_000,"Chrome CDP endpoint missing");
-      const target=await until(async()=>{
-        try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
-        catch{return null;}
-      },5000,"Chrome page target missing");
-      socket=new WebSocket(target.webSocketDebuggerUrl);
-      await new Promise((resolve,reject)=>{
-        socket.addEventListener("open",resolve,{once:true});
-        socket.addEventListener("error",()=>reject(new Error("Chrome CDP socket failed")),{once:true});
-      });
-      let seq=0;const pending=new Map();
-      socket.addEventListener("message",event=>{
-        const msg=JSON.parse(String(event.data));
-        if(msg.id&&pending.has(msg.id)){
-          const {resolve,reject}=pending.get(msg.id);pending.delete(msg.id);
-          if(msg.error)reject(new Error(JSON.stringify(msg.error)));else resolve(msg.result);
-        }else if(msg.method==="Runtime.exceptionThrown"){
-          diagnostics=(diagnostics+"\n"+JSON.stringify(msg.params.exceptionDetails)).slice(-6000);
-        }
-      });
-      const call=(method,params={})=>new Promise((resolve,reject)=>{
-        const id=++seq;pending.set(id,{resolve,reject});socket.send(JSON.stringify({id,method,params}));
-      });
-      await call("Runtime.enable");await call("Page.enable");
-      await call("Page.navigate",{url:`http://127.0.0.1:${port}/monitor-scope-fixture`});
-      const result=await until(async()=>{
-        const response=await call("Runtime.evaluate",{expression:"document.body?.dataset.result ? ({status:document.body.dataset.result,text:document.body.innerText.slice(-1600)}) : null",returnByValue:true});
-        return response.result?.value;
-      },65_000,"Chrome fixture did not complete");
-      assert.equal(result.status,"pass",result.text+"\nChrome diagnostics:\n"+diagnostics);
-    }finally{
-      socket?.close();
-      if(browser.exitCode===null){
-        const exited=new Promise(resolve=>browser.once("exit",resolve));
-        browser.kill();
-        await Promise.race([exited,sleep(3000)]);
-        if(browser.exitCode===null)browser.kill("SIGKILL");
-      }
-    }
+    // Monitor + Ding retain their original real compositor viewport/budget.
+    await runFixture("monitor-scope-fixture",profile,["--window-size=1440,900"],65_000);
   } finally {
     await server.close();
     await rm(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

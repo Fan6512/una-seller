@@ -1,6 +1,7 @@
 package meli
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/base64"
@@ -52,7 +53,7 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 
 	var challenge, sellerSite atomic.Value
 	var autoTagCalls, mappingCalls, selfCalls atomic.Int32
-	var failAuto atomic.Bool
+	var failAuto, addAfterGrant atomic.Bool
 	var modeFailure atomic.Int32
 	var afterSelf atomic.Pointer[func()]
 	sellerSite.Store("CBT")
@@ -116,13 +117,17 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 				http.Error(w, "invalid marketplace token", http.StatusUnauthorized)
 				return
 			}
+			markets := []map[string]any{
+				{"user_id": 123456, "site_id": "MLM", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true},
+				{"user_id": 345678, "site_id": "MLM", "logistic_type": "fulfillment", "business_model": "CBT CN Fulfillment", "user_product": true},
+			}
+			if addAfterGrant.Load() {
+				markets = append(markets, map[string]any{"user_id": 567890, "site_id": "MLB", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true})
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"user_id": json.Number(sellerID),
-				"site_id": "CBT",
-				"marketplaces": []map[string]any{
-					{"user_id": 123456, "site_id": "MLM", "logistic_type": "remote", "business_model": "CBT CN International Drop Shipping", "user_product": true},
-					{"user_id": 345678, "site_id": "MLM", "logistic_type": "fulfillment", "business_model": "CBT CN Fulfillment", "user_product": true},
-				},
+				"user_id":      json.Number(sellerID),
+				"site_id":      "CBT",
+				"marketplaces": markets,
 			})
 		default:
 			http.NotFound(w, r)
@@ -184,9 +189,62 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	if err != nil || len(baselineStores) != 1 || baselineStores[0].PublicationModeCheckedAt == nil {
 		t.Fatalf("missing persisted publication baseline: %+v %v", baselineStores, err)
 	}
-	if _, err := db.Exec(ctx, "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid", store.ID); err != nil {
+	// The exact post-grant path sees a newly added official site after the
+	// authorization mapping was saved. It must not manufacture C0 evidence
+	// or spend a display-mode retry; verified prior evidence stays intact.
+	addAfterGrant.Store(true)
+	grantAuth, err := service.RequireStoreConnection(ctx, owner1, store.ID)
+	if err != nil {
 		t.Fatal(err)
 	}
+	equalTime := func(a, b *time.Time) bool {
+		return a == nil && b == nil || a != nil && b != nil && a.Equal(*b)
+	}
+	for _, fixture := range []struct {
+		name, change string
+	}{
+		{"v2_verified", ""},
+		{"v1_verified", "UPDATE app.meli_store_mode_checks SET evidence_version=1 WHERE store_id=$1::uuid"},
+		{"v1_failed", "UPDATE app.meli_store_mode_checks SET state='failed',attempt_count=3,retry_at=now()+interval '15 minutes',checked_at=NULL,sites=NULL WHERE store_id=$1::uuid"},
+		{"v1_paused", "UPDATE app.meli_store_mode_checks SET state='paused',attempt_count=5,retry_at=NULL WHERE store_id=$1::uuid"},
+		{"no_prior", "DELETE FROM app.meli_store_mode_checks WHERE store_id=$1::uuid"},
+	} {
+		if fixture.change != "" {
+			if _, err := db.Exec(ctx, fixture.change, store.ID); err != nil {
+				t.Fatal(err)
+			}
+		}
+		prior, err := readStoreModeRecord(ctx, db, owner1, store.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		selfBefore, tagsBefore, mappingBefore := selfCalls.Load(), autoTagCalls.Load(), mappingCalls.Load()
+		proof, err := service.probeAfterAuthorization(ctx, owner1, store.ID, grantAuth)
+		if !errors.Is(err, ErrCBTMarketplaceAdditions) || len(proof.Sites) != 0 ||
+			selfCalls.Load() != selfBefore+1 || autoTagCalls.Load() != tagsBefore+1 || mappingCalls.Load() != mappingBefore+1 {
+			t.Fatalf("additive grant did not retain strict C0: %v", err)
+		}
+		rec, err := readStoreModeRecord(ctx, db, owner1, store.ID)
+		if err != nil || rec.scopeKey != prior.scopeKey || rec.version != prior.version ||
+			rec.state != prior.state || rec.attemptCount != prior.attemptCount ||
+			!bytes.Equal(rec.sitesJSON, prior.sitesJSON) || !equalTime(rec.checkedAt, prior.checkedAt) ||
+			!equalTime(rec.retryAt, prior.retryAt) || rec.leaseUntil != nil {
+			t.Fatalf("%s additive grant changed predecessor mode evidence or budget: %v prior=%+v got=%+v", fixture.name, err, prior, rec)
+		}
+		unchanged, err := service.List(ctx, owner1)
+		if err != nil || len(unchanged) != 1 || unchanged[0].PublicationModeCheckedAt == nil ||
+			!unchanged[0].PublicationModeCheckedAt.Equal(*baselineStores[0].PublicationModeCheckedAt) || len(unchanged[0].Marketplaces) != 2 ||
+			(prior.state == "verified" && (unchanged[0].OperationModeStatus != "verified" || !equalTime(unchanged[0].OperationModeCheckedAt, prior.checkedAt))) {
+			t.Fatal("additive grant altered C0 evidence or authorized mapping")
+		}
+		if _, err := service.probeAfterAuthorization(ctx, owner1, store.ID, grantAuth); !errors.Is(err, ErrCBTProbeCooldown) || mappingCalls.Load() != mappingBefore+1 {
+			t.Fatalf("additive grant bypassed shared read lease: %v", err)
+		}
+		if _, err := db.Exec(ctx, "UPDATE app.meli_cbt_read_leases SET lease_until=now()-interval '1 second' WHERE store_id=$1::uuid", store.ID); err != nil {
+			t.Fatal(err)
+		}
+	}
+	addAfterGrant.Store(false)
 	before := mappingCalls.Load()
 	beforeTags, beforeSelf := autoTagCalls.Load(), selfCalls.Load()
 	failAuto.Store(true)

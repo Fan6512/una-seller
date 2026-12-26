@@ -61,6 +61,8 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 		writeJSON(w, http.StatusForbidden, map[string]string{"error": "store_read_only"})
 	case errors.Is(err, meli.ErrOrderPurchaseConflict):
 		writeJSON(w, http.StatusConflict, map[string]string{"error": "order_purchase_conflict"})
+	case errors.Is(err, meli.ErrTrackingUnavailable):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "tracking_purchase_unavailable"})
 	case errors.Is(err, meli.ErrOrderPurchaseInvalid):
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
 	case errors.Is(err, meli.ErrStoreNotFound), errors.Is(err, meli.ErrOrderNotFound):

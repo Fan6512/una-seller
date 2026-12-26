@@ -13,6 +13,7 @@ import (
 )
 
 var (
+	ErrTrackingUnavailable   = errors.New("tracking purchase needs single line and schema")
 	ErrOrderPurchaseInvalid  = errors.New("invalid order purchase details")
 	ErrOrderPurchaseConflict = errors.New("order purchase version changed")
 )
@@ -114,8 +115,11 @@ func (s *Service) SaveOrderPurchaseWithShipping(ctx context.Context, owner, stor
 		}
 		if purchaseID == "" {
 			var enabled bool
-			if !single || tx.QueryRow(ctx, trackingSchema).Scan(&enabled) != nil || !enabled {
-				return ErrOrderPurchaseInvalid
+			if err := tx.QueryRow(ctx, trackingSchema).Scan(&enabled); err != nil {
+				return err
+			}
+			if !single || !enabled {
+				return ErrTrackingUnavailable
 			}
 		}
 		err = tx.QueryRow(ctx, `WITH supplied AS (
@@ -191,6 +195,7 @@ func (s *Service) ListPurchaseWarehouses(ctx context.Context, owner, store strin
 	return values, rows.Err()
 }
 
+// 0059 guarantees empty IDs have a manual tracking number and a non-null CNY amount.
 const trackingSchema = `SELECT EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='app.meli_order_purchases'::regclass AND conname='purchase_manual_tracking_v2' AND convalidated AND contype='c')`
 
 func (s *Service) TrackingPurchaseEnabled(ctx context.Context, owner, store string, scope OrderScope, id string) bool {

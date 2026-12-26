@@ -14,6 +14,11 @@ export type OrderPurchase = {
   updated_at: string;
 };
 
+function cents(value:string) {
+  const [whole,fraction=""] = value.split(".");
+  return whole + fraction.padEnd(2,"0");
+}
+
 function purchasePath(scope: OrderScope, orderId: string) {
   if (!/^\d{1,30}$/.test(orderId)) throw new Error("美客多订单号不正确");
   return "/api/v1/stores/" + encodeURIComponent(scope.storeId) +
@@ -80,6 +85,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
     diagnostic?.("failed", response, result?.error);
     if (isUnknownWriteOutcome(result)) throw new OrderRequestError(unknownWriteOutcomeCode, response.status);
     if (result?.error==="store_operations_paused" || result?.error==="store_read_only") throw new OrderRequestError(result.error,response.status);
+    if (result?.error==="tracking_purchase_unavailable") throw new OrderRequestError("tracking_purchase_unavailable",409);
     if (response.status === 409) throw new OrderRequestError("order_purchase_conflict", 409);
     if (response.status === 401) {
       await getAccessToken(true);
@@ -90,7 +96,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
     throw new Error("保存采购信息失败（HTTP " + response.status + "）");
   }
   if (!result?.purchase || result.purchase.order_id!==orderId || result.purchase.purchase_order_id!==purchaseId ||
-      (!purchaseId && (result.purchase.purchase_tracking_number!==tracking || result.purchase.cost_cny==null))) {
+      (!purchaseId && (result.purchase.purchase_tracking_number!==tracking || typeof result.purchase.cost_cny!=="string" || !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(result.purchase.cost_cny) || cents(result.purchase.cost_cny)!==cents(costCNY)))) {
     diagnostic?.("failed", response, "invalid_body");
     throw new Error("采购保存结果无法确认，请重新读取订单后核对");
   }

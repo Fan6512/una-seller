@@ -326,6 +326,12 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if b := balances["sku-2"]; len(balances) != 1 || b.required != 5 || b.available == nil || *b.available != 0 {
 		t.Fatal("order demand or zero stock lost")
 	}
+	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET refresh_lock=gen_random_uuid() WHERE id=$1", storeID)
+	must(err)
+	_, err = repo.readOrderStock(ctx, owner, scope)
+	expect(err, ErrNotFound)
+	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET refresh_lock=NULL WHERE id=$1", storeID)
+	must(err)
 	_, err = repo.readOrderStock(ctx, other, scope)
 	expect(err, ErrNotFound)
 	for _, bad := range []orderStockScope{

@@ -16,10 +16,11 @@ func TestPUR01B1ARefreshBound(t *testing.T) {
 	defer cancel()
 	release := make(chan struct{})
 	started := make(chan bool, 2)
+	joined := make(chan Lease, 10)
 	done := make(chan error, 10)
 	launch := func(i int) {
 		go func() {
-			_, e := g.run(ctx, refreshKey{account: fmt.Sprint(i)}, func() (Lease, error) {
+			result, e := g.run(ctx, refreshKey{account: fmt.Sprint(i)}, func() (Lease, error) {
 				select {
 				case started <- true:
 				default:
@@ -31,6 +32,9 @@ func TestPUR01B1ARefreshBound(t *testing.T) {
 				}
 				return Lease{}, nil
 			})
+			if result.Joined {
+				joined <- result
+			}
 			done <- e
 		}()
 	}
@@ -69,6 +73,9 @@ func TestPUR01B1ARefreshBound(t *testing.T) {
 		if e := <-done; e != nil {
 			t.Fatal(e)
 		}
+	}
+	if len(joined) != 1 || <-joined != (Lease{Joined: true}) {
+		t.Fatal("joined caller must receive only completion")
 	}
 	if len(g.accounts) != 0 || g.queued != 0 || len(g.slots) != 0 || len(started) != 2 {
 		t.Fatal("gate leaked")

@@ -25,7 +25,7 @@ func (r *Repository) readOrderStock(ctx context.Context, owner string, s orderSt
  (a.lease_token IS NULL AND c.auth_revision=a.auth_revision AND c.warehouse_revision=w.revision)
  FROM app.meli_orders o
  JOIN app.meli_store_connections t ON t.id=o.store_id AND t.owner_user_id=$1::uuid
- AND t.operations_enabled AND t.status='connected' AND t.marketplaces_status='verified'
+ AND t.refresh_lock IS NULL AND t.operations_enabled AND t.status='connected' AND t.marketplaces_status='verified'
  AND t.access_token_expires_at>clock_timestamp()
  JOIN app.procurement_accounts a ON a.owner_user_id=t.owner_user_id AND a.id=$7::uuid AND a.status='active'
  JOIN app.procurement_warehouses w ON w.account_id=a.id AND w.warehouse_id=$8 AND w.status='active' AND w.auth_revision=a.auth_revision
@@ -41,7 +41,8 @@ func (r *Repository) readOrderStock(ctx context.Context, owner string, s orderSt
  AND jsonb_typeof(line->'element_id')='string' AND jsonb_typeof(line->'variation_id')='string'
  AND jsonb_typeof(line->'quantity')='number' AND line->>'quantity' ~ '^[1-9][0-9]{0,17}$'
  AND COALESCE(line->'variation_attributes_conflict','false'::jsonb)='false'::jsonb
- AND (SELECT count(*)=1 AND min(x->>'user_id')=o.seller_id FROM jsonb_array_elements(t.marketplaces) x
+ AND NOT EXISTS (SELECT 1 FROM jsonb_array_elements(t.marketplaces) x WHERE x->>'user_id'=o.seller_id AND x->>'site_id' IS DISTINCT FROM o.site_id)
+AND (SELECT count(*)=1 AND min(x->>'user_id')=o.seller_id FROM jsonb_array_elements(t.marketplaces) x
  WHERE x->>'site_id'=o.site_id AND x->>'logistic_type'=o.logistic_type)
  LIMIT 501`, owner, s.store, s.site, s.logistic, s.seller, s.order, s.account, s.warehouse)
 	if err != nil {
