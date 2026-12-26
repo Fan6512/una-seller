@@ -311,6 +311,31 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if len(mapped) != 1 || !mapped[0].UsableNow || mapped[0].GoodsSKUID != "sku-2" {
 		t.Fatal("mapping projection did not return exact current stock")
 	}
+	scope := orderStockScope{storeID, "MLM", "remote", child, "101", account.ID, "0007"}
+	_, err = db.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+ VALUES($1,'MLM','remote',$2,'101','paid','USD',10,now(),now(),
+ '[{"element_id":"1","item_id":"MLM123","variation_id":"98765","quantity":2},{"element_id":"2","item_id":"MLM123","variation_id":"98765","quantity":3}]')`, storeID, child)
+	must(err)
+	balances, err := repo.readOrderStock(ctx, owner, scope)
+	must(err)
+	if b := balances["sku-2"]; len(balances) != 1 || b.required != 5 || b.available == nil || *b.available != 0 {
+		t.Fatal("order demand or zero stock lost")
+	}
+	_, err = repo.readOrderStock(ctx, other, scope)
+	expect(err, ErrNotFound)
+	for _, bad := range []orderStockScope{
+		{storeID, "MLM", "remote", child, "101", account.ID, "7"},
+		{storeID, "MLM", "remote", child, "101", second.ID, "0007"},
+		{storeID, "MLM", "remote", seller, "101", account.ID, "0007"},
+	} {
+		_, err = repo.readOrderStock(ctx, owner, bad)
+		expect(err, ErrNotFound)
+	}
+	_, err = db.Exec(ctx, `UPDATE app.meli_orders SET order_items=order_items #- '{1,variation_id}' WHERE store_id=$1 AND order_id='101'`, storeID)
+	must(err)
+	_, err = repo.readOrderStock(ctx, owner, scope)
+	expect(err, ErrNotFound)
+	t.Log("order-to-stock exact scope and incomplete mapping rejection PASS")
 	crossRows, err := repo.ListMappedStock(ctx, owner, account.ID, crossSiteID)
 	must(err)
 	if len(crossRows) != 1 || !crossRows[0].UsableNow || crossRows[0].GoodsSKUID != "sku-2" {
