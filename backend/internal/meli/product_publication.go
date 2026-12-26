@@ -315,6 +315,10 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 
+	if err := checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, scope); err != nil {
+		return publicationAttempt{}, err
+	}
+
 	// Imported drafts are intentionally blocked until the asset/review
 	// handoff has been verified. This guard cannot be bypassed by edits or
 	// manually supplying a target Picture ID.

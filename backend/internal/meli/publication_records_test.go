@@ -4,6 +4,8 @@ import (
 	"context"
 	"testing"
 	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 )
 
 func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
@@ -38,7 +40,24 @@ func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
 	}
 	insert("MLB", "987654", "pending_verify", "body.invalid_fields", 400, true, 10)
 	newest := insert("MLB", "987654", "pending_verify", "body.required_fields", 400, true, 5)
+	// Released history belongs only to that exact target. An active row
+	// still fences every sibling site of the same product/store.
+	check := func(site, child string, want error) {
+		t.Helper()
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		scope := publication.ReadbackScope{ParentSellerID: parent, SiteSellerID: child, Site: site, Logistic: "remote"}
+		if got := checkPublicationRetry(ctx, tx, owner, product, store, revision+1, scope); got != want {
+			t.Fatalf("%s guard got %v want %v", site, got, want)
+		}
+	}
+	check("MLB", "987654", ErrPublicationConflict)
+	check("MLM", "987999", nil)
 	unknown := insert("MLM", "987999", "submitting", "private_payload_not_for_display", 503, false, 1)
+	check("MLC", "987000", ErrPublicationConflict)
 	records, err := s.PublicationRecords(ctx, owner, product)
 	if err != nil || len(records) != 2 {
 		t.Fatalf("records: %+v %v", records, err)

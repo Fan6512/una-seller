@@ -650,6 +650,20 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err != nil || len(approved) != 1 || approved[0].State != "" {
 					t.Fatalf("new approval shadowed by released attempt: %+v %v", approved, err)
 				}
+				// Even a new approval cannot override an incomplete receipt.
+				var receipt []byte
+				if err := db.QueryRow(ctx, `SELECT recovery_audit FROM app.cbt_publication_attempts WHERE request_id=$1`, duplicate.RequestID).Scan(&receipt); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET recovery_audit=recovery_audit #- '{0,response_sha256}' WHERE request_id=$1`, duplicate.RequestID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.SubmitPublication(ctx, owner, next, in); !errors.Is(err, ErrPublicationConflict) || posts.Load() != 1 {
+					t.Fatalf("missing receipt permitted retry: %v posts=%d", err, posts.Load())
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET recovery_audit=$2::jsonb WHERE request_id=$1`, duplicate.RequestID, string(receipt)); err != nil {
+					t.Fatal(err)
+				}
 				retryApproved.Store(true)
 				retried, err := s.SubmitPublication(ctx, owner, next, in)
 				if err != nil || retried.State != "success" || retried.RequestID == duplicate.RequestID || len(retried.Variants) != len(pictures) || posts.Load() != 2 {
