@@ -77,7 +77,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // DS-03A: keep one visual contract; verify static colors and selectors without
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
-  "publishedListings.css", "operations.css", "accountSettings.css",
+  "publicationHistory.css", "publishedListings.css", "operations.css", "accountSettings.css",
   "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css", "afterSales.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));
@@ -235,7 +235,7 @@ test("DS-03B existing shell and editor icons share one renderer and keep accessi
       assert.ok([14, 16, 18, 20, 24].includes(Number(size)), file + ": " + size);
     }
   }
-  assert.match(read("DesktopSidebar.tsx"), /aria-label=\{item\.label\}[\s\S]*?<Icon name=\{item\.id === "published" \? "box" : item\.id\}/);
+  assert.match(read("DesktopSidebar.tsx"), /aria-label=\{item\.label\}[\s\S]*?<Icon name=\{item\.id === "history" \? "orders" : item\.id === "published" \? "box" : item\.id\}/);
   assert.match(read("OrdersPage.tsx"), /aria-label="关闭订单详情" onClick=\{closeOrder\}><Icon name="close"/);
   assert.match(read("OrdersPage.tsx"), /aria-label="关闭采购关联"[^>]*onClick=\{closePurchase\}><Icon name="close"/);
   const gallery=read("ListingGalleryWall.tsx");
