@@ -52,7 +52,7 @@ export function shouldEnsureStoreMode(store: StoreConnection, now = Date.now()):
 export function storeModeStatusLabel(store: StoreConnection, checking = false): string {
   if (checking || store.operation_mode_status === "verifying") return "正在核实经营模式";
   if (store.operation_mode_status === "failed") return "核实失败（尚未取得完整经营证据，不代表授权失效），系统退避后自动重试";
-  if (store.operation_mode_status === "paused") return "连续核实失败，已暂停自动重试；重新授权后可恢复";
+  if (store.operation_mode_status === "paused") return "连续核实失败，已暂停自动重试；请先检查或同步站点，必要时重新授权";
   if (store.operation_mode_status === "verified") return "已取得官方只读证据";
   if (store.operation_mode_status === "unavailable") return "暂不可核实";
   return store.operation_mode_status === "pending" ? "经营模式待自动核实" : "当前服务尚未提供独立经营证据";

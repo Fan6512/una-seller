@@ -212,49 +212,17 @@ func (s *Service) readCBTAccountSelf(ctx context.Context, auth AuthorizedStore) 
 	return self, nil
 }
 
-// Both probes use exactly the same parent/child identity and site mapping checks.
+// C0 requires the exact set. An independently verified additive change is
+// actionable only via explicit marketplace synchronization, never a C0 grant.
 func (s *Service) readCBTMarketplaceSites(ctx context.Context, auth AuthorizedStore) ([]PublicationSiteEvidence, error) {
-	sellerPath := url.PathEscape(auth.SellerID)
-	var mapping struct {
-		UserID       json.Number `json:"user_id"`
-		SiteID       string      `json:"site_id"`
-		Marketplaces []struct {
-			UserID        json.Number `json:"user_id"`
-			SiteID        string      `json:"site_id"`
-			LogisticType  string      `json:"logistic_type"`
-			BusinessModel string      `json:"business_model"`
-			PricingModel  string      `json:"pricing_model"`
-			UserProduct   *bool       `json:"user_product"`
-		} `json:"marketplaces"`
+	mapping, err := s.readCBTMarketplaceMapping(ctx, auth)
+	if err != nil {
+		return nil, err
 	}
-	if err := s.readC0JSON(ctx, "/marketplace/users/"+sellerPath, auth.AccessToken, &mapping); err != nil {
-		return nil, fmt.Errorf("CBT marketplace mapping: %w", err)
+	if len(mapping.additions) != 0 {
+		return nil, ErrCBTMarketplaceAdditions
 	}
-	if mapping.UserID.String() != auth.SellerID || mapping.SiteID != "CBT" || mapping.Marketplaces == nil || len(mapping.Marketplaces) != len(auth.Markets) || len(mapping.Marketplaces) > 32 {
-		return nil, cbtReadFailure{"CBT marketplace identity or mapping changed: verify store authorization", "identity_mismatch", 0}
-	}
-	expected := make(map[string]string, len(auth.Markets))
-	for _, m := range auth.Markets {
-		expected[m.SiteID+"|"+m.LogisticType] = m.UserID.String()
-	}
-	seen := make(map[string]bool, len(mapping.Marketplaces))
-	sites := make([]PublicationSiteEvidence, 0, len(mapping.Marketplaces))
-	for _, m := range mapping.Marketplaces {
-		key := m.SiteID + "|" + m.LogisticType
-		child, ok := expected[key]
-		if !ok || seen[key] || child != m.UserID.String() {
-			return nil, cbtReadFailure{"CBT marketplace mapping differs from authorized store", "identity_mismatch", 0}
-		}
-		seen[key] = true
-		sites = append(sites, PublicationSiteEvidence{
-			SiteID: m.SiteID, LogisticType: m.LogisticType,
-			BusinessModel:         publicationBusinessModel(m.BusinessModel),
-			OfficialBusinessModel: officialBusinessModel(m.BusinessModel),
-			PricingModel:          publicationPricingModel(m.PricingModel),
-			UserProduct:           publicationCapability(m.UserProduct),
-		})
-	}
-	return sites, nil
+	return mapping.existingSites, nil
 }
 
 // Keep the existing C0 error messages while providing bounded, non-secret
@@ -267,6 +235,9 @@ type cbtReadFailure struct {
 func (e cbtReadFailure) Error() string { return e.message }
 
 func cbtReadCategory(err error) string {
+	if errors.Is(err, ErrCBTMarketplaceAdditions) {
+		return "marketplace_additions_pending"
+	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return "deadline"
 	}
@@ -291,13 +262,20 @@ func cbtReadCategory(err error) string {
 }
 
 func (s *Service) readC0JSON(ctx context.Context, path, token string, out any) error {
+	return s.readC0JSONWithPermit(ctx, path, token, out, s.checkStoreReadPermit)
+}
+
+// A specialized permit may check more than the generic store operations
+// setting, but must include that same operations gate. It runs immediately
+// before dispatch; a later persistence CAS is not a substitute.
+func (s *Service) readC0JSONWithPermit(ctx context.Context, path, token string, out any, permit func(context.Context) error) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.apiURL+path, nil)
 	if err != nil {
 		return cbtReadFailure{"invalid CBT read request", "invalid_request", 0}
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Accept", "application/json")
-	if err := s.checkStoreReadPermit(ctx); err != nil {
+	if err := permit(ctx); err != nil {
 		return err
 	}
 	res, err := s.client.Do(req)
