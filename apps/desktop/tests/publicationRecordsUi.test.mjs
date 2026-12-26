@@ -18,11 +18,17 @@ const assert=(ok,msg)=>{if(!ok)throw Error(msg)};
 const wait=async(check,msg)=>{for(let i=0;i<100;i++){if(check())return;await new Promise(r=>setTimeout(r,10))}throw Error(msg)};
 const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
 const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"MLB",logistic_type:"remote",state:"confirmed_not_created",scope_current:true,submitted_at:"2026-11-21T00:00:00Z",platform_http_status:400,platform_error_code:"body.required_fields"}];
+let historyCalls=[], failHistory=false;
 let posts=0,reads=0,pending=false,manualExercise=false;
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
- if(String(url).includes("/api/v1/products/publication-records?") && opt.method==="GET")
-  return Response.json({records:records.map(r=>({...r,product_id:"p",product_title:"Sample",product_revision:2})),more:false});
+ if(String(url).includes("/api/v1/products/publication-records?") && opt.method==="GET"){
+  const params=new URL(url,location.href).searchParams;
+  historyCalls.push(params);
+  if(failHistory){failHistory=false;return Response.json({error:"unavailable"},{status:503})}
+  const second=params.get("offset")==="50";
+  return Response.json({records:params.get("q")?[]:records.map(r=>({...r,product_id:"p",product_title:second?"Next":"Sample",product_revision:2,...(second?{platform_http_status:429,state:"pending_verify"}:{})})),more:!second});
+ }
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST"){posts++;const body=JSON.parse(opt.body);assert(body.site_id==="MLM"&&!body.verify,"unexpected create");
   assert(body.title_mode===(manualExercise?"localized":"platform_auto"),"publication did not use explicit or confirmed mode");
@@ -121,7 +127,24 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  await wait(()=>button("Sample"),"history missing");
  assert(document.body.textContent.includes("平台确认缺少请求必填字段"),"reason missing");
  button("Sample").click();
- assert(opened==="p" && button("下一页").disabled,"history navigation");
+ assert(opened==="p" && !button("下一页").disabled,"history navigation");
+ button("下一页").click();
+ await wait(()=>button("Next"),"second page");
+ assert(button("下一页").disabled && document.body.textContent.includes("平台限流") && !document.body.textContent.includes("必填字段"),"429");
+ const field=document.querySelector('input[aria-label="搜索刊登记录"]');
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"missing");
+ field.dispatchEvent(new Event("input",{bubbles:true}));
+ const status=document.querySelector('select[aria-label="提交状态"]');
+ status.value="pending_verify";status.dispatchEvent(new Event("change",{bubbles:true}));
+ await wait(()=>button("Sample"),"state change");
+ assert(historyCalls.at(-1).get("q")==="" && historyCalls.at(-1).get("state")==="pending_verify","draft query applied");
+ button("搜索").click();
+ await wait(()=>document.body.textContent.includes("没有匹配"),"filtered empty");
+ failHistory=true;button("重置筛选").click();
+ await wait(()=>button("重试读取"),"read error");
+ button("重试读取").click();
+ await wait(()=>button("Sample"),"retry");
+ assert(historyCalls.at(-1).get("state")==="" && posts===1,"reset read only");
  document.body.dataset.result="pass";
 })().catch(e=>{document.body.dataset.result="fail";document.body.append(String(e.stack||e))});
 `;

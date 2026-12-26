@@ -4,7 +4,7 @@ import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSiteP
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, storeOperationFields, completeStoreOperationSettings, type StoreOperationSetting, type StoreConnection } from "./stores";
+import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, syncStoreMarketplaces, invalidateListingPages, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, storeOperationFields, completeStoreOperationSettings, type StoreOperationSetting, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode, historicalPublicationEvidence } from "./storeModes";
@@ -225,6 +225,40 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
     }
   }
 
+  const mappingSyncActive = useRef(false);
+
+  async function syncMarketplaces(item: StoreConnection) {
+    if (mappingSyncActive.current || busy || item.operations_enabled === false ||
+      item.status !== "connected" || item.marketplaces_status !== "verified") return;
+    if (!window.confirm("同步官方新增站点？仅保留原授权映射不变时更新本地站点。新增站点不代表获准刊登，不会修改凭据或店铺开关。")) return;
+    const life = authLifetime();
+    mappingSyncActive.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      const added = await syncStoreMarketplaces(item.id);
+      if (life.aborted) return;
+      invalidateListingPages(item.id, life);
+      const refreshed = await listStores(true);
+      if (life.aborted) return;
+      setItems(refreshed);
+      setNotice(added ? "已同步 " + added + " 个新增站点；经营与刊登模式将在原有核实流程确认。"
+        : "官方站点与当前映射一致，无新增站点。");
+    } catch (e) {
+      if (life.aborted) return;
+      // Never repeat the mutation after an uncertain result. Read current
+      // mapping on the owner-scoped local list, without starting more probes.
+      invalidateListingPages(item.id, life);
+      try { const refreshed = await listStores(true); if (!life.aborted) setItems(refreshed); }
+      catch { /* Preserve current local snapshot for diagnosis. */ }
+      if (!life.aborted) setError(readableStoreError(e, "同步结果待核实，请刷新店铺列表；本次未自动重试"));
+    } finally {
+      mappingSyncActive.current = false;
+      if (!life.aborted) setBusy(false);
+    }
+  }
+
   async function recoverPublicationMode(item: StoreConnection) {
     if (!canRecoverPublicationMode(item) || busy || savingAliasId !== null) return;
     setBusy(true);
@@ -434,6 +468,9 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                             </button>;
                           })}
                         </div>}
+                  {item.status === "connected" && item.marketplaces_status === "verified" &&
+                    <button type="button" className="refresh-button" disabled={busy || checking || savingAliasId !== null || item.operations_enabled === false}
+                      title="仅同步官方确认的新增站点，不修改令牌或授予刊登权限" onClick={() => void syncMarketplaces(item)}>同步站点</button>}
                   {siteError && <div className="store-actions">
                     <p className="store-row-feedback store-error" role="alert">{
                       siteError.result === "busy" ? "另一项站点操作正在进行，本次未发送。"
@@ -463,7 +500,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                   <summary>高级诊断</summary>
                   <p className="store-note">
                     {item.marketplaces_status === "verified"
-                      ? "绑定时核实的子账号：" + item.marketplaces.map((site) => site.site_id + "（" + site.user_id + " · " + site.logistic_type + "）").join("、")
+                      ? "已核实的子账号：" + item.marketplaces.map((site) => site.site_id + "（" + site.user_id + " · " + site.logistic_type + "）").join("、")
                       : "当前没有可用的站点映射证据。"}
                   </p>
                   <p className="store-note">

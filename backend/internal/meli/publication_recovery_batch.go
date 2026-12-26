@@ -26,9 +26,20 @@ func (s *Service) recoveryBatch(ctx context.Context, owner string, now, start, e
 	}
 	out := make([]recoveryOutcome, len(jobs))
 	inputs := make([]recoveryPreviewInput, len(jobs))
+	cache := make(map[string][]PublicationRecord)
 	for i, j := range jobs {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		c := j.confirmation
-		records, err := s.PublicationRecords(ctx, owner, j.product)
+		records, ok := cache[j.product]
+		var err error
+		if !ok {
+			records, err = s.PublicationRecords(ctx, owner, j.product)
+			if len(cache) < 32 && len(records) <= 100 {
+				cache[j.product] = records
+			}
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -68,5 +79,8 @@ func (s *Service) recoveryBatch(ctx context.Context, owner string, now, start, e
 	for i, d := range previewRecovery(now, inputs) {
 		out[i].decision = d
 	}
-	return out, ctx.Err()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }

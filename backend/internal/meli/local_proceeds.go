@@ -56,14 +56,21 @@ func (s *Service) observeLocalProceeds(ctx context.Context, owner, store string,
 	if priceEditBlocker(item, check, started, time.Now()) != "update_contract_unverified" {
 		return empty, ErrPublicationNotReady
 	}
-	stillCurrent := func() bool {
+	stillCurrent := func() error {
 		current, seller, err := s.listingScope(ctx, owner, store, scope)
-		return err == nil && seller == child && priceAutomationAuthorization(current) == priceAutomationAuthorization(row) &&
-			row.expires != nil && row.expires.After(time.Now()) && time.Since(started) <= 9*time.Second &&
+		valid := err == nil && seller == child && priceAutomationAuthorization(current) == priceAutomationAuthorization(row) &&
+			row.expires != nil && row.expires.After(time.Now()) &&
 			s.requireStoreAction(ctx, owner, store, storePublish, false) == nil
+		if !valid {
+			return ErrListingAuthorizationChanged
+		}
+		if time.Since(started) > 9*time.Second {
+			return ErrPublicationNotReady
+		}
+		return nil
 	}
-	if !stillCurrent() {
-		return empty, ErrListingAuthorizationChanged
+	if err := stillCurrent(); err != nil {
+		return empty, err
 	}
 	auth, err := s.accessFromSnapshot(owner, row)
 	if err != nil {
@@ -88,8 +95,8 @@ func (s *Service) observeLocalProceeds(ctx context.Context, owner, store string,
 	if matches != 1 {
 		return empty, ErrPublicationNotReady
 	}
-	if !stillCurrent() {
-		return empty, ErrListingAuthorizationChanged
+	if err := stillCurrent(); err != nil {
+		return empty, err
 	}
 	var v localProceedsItem
 	status, err := s.listingGET(ctx, auth.AccessToken, "/marketplace/items/"+item, &v, nil)
@@ -99,8 +106,8 @@ func (s *Service) observeLocalProceeds(ctx context.Context, owner, store string,
 	if status != http.StatusOK || v.ID != item || v.Seller.String() != child || v.Site != scope.Site || v.Status != "active" || !slices.Contains(v.Tags, "net_proceeds_prices") || slices.Contains(v.Tags, "dynamic_standard_price") || v.Net.Currency != "USD" || !orderAmountPattern.MatchString(v.Net.Amount.String()) {
 		return empty, ErrPublicationNotReady
 	}
-	if !stillCurrent() {
-		return empty, ErrListingAuthorizationChanged
+	if err := stillCurrent(); err != nil {
+		return empty, err
 	}
 	return proceedsObservation{priceAutomationAuthorization(row), owner, store, item, child, scope, v.Net.Amount}, nil
 }

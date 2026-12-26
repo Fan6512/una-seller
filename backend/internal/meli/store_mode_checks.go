@@ -67,6 +67,13 @@ func claimStoreMode(ctx context.Context, db storeModeQueryRower, owner, storeID 
 // Automatic admission snapshots the exact preclaim record under the same store
 // lock used by claim/finish/reauthorization. No transaction survives dispatch.
 func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID string, auth AuthorizedStore) (string, storeModeRecord, error) {
+	return s.claimStoreModeWithPrior(ctx, owner, storeID, auth, true)
+}
+
+// Capture the predecessor with the lease under the same lock. Explicit
+// post-authorization probes retain their original claim rule, while automatic
+// reads additionally require a pending display state.
+func (s *Service) claimStoreModeWithPrior(ctx context.Context, owner, storeID string, auth AuthorizedStore, automatic bool) (string, storeModeRecord, error) {
 	var prior storeModeRecord
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -81,7 +88,7 @@ func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID st
 	if err = tx.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, storeID, owner).Scan(&enabled); err != nil {
 		return "", prior, err
 	}
-	if !enabled {
+	if automatic && !enabled {
 		return "", prior, ErrStoreOperationsPaused
 	}
 	prior, err = readStoreModeRecord(ctx, tx, owner, storeID)
@@ -90,11 +97,11 @@ func (s *Service) claimAutomaticStoreMode(ctx context.Context, owner, storeID st
 	}
 	current := Store{ID: storeID, SellerID: auth.SellerID, Status: "connected", MarketsStatus: "verified", Marketplaces: auth.Markets}
 	applyStoreModes(&current, owner, prior)
-	if current.OperationModeStatus != "pending" {
+	if automatic && current.OperationModeStatus != "pending" {
 		return "", prior, nil
 	}
 	var invalidAt *time.Time
-	if prior.state == "verified" {
+	if automatic && prior.state == "verified" {
 		invalidAt = prior.checkedAt
 	}
 	lease, err := claimStoreMode(ctx, tx, owner, storeID, auth, invalidAt)
@@ -141,6 +148,65 @@ func (s *Service) abandonStoreMode(ctx context.Context, owner, storeID string, a
 	}
 	if affected != 1 {
 		return ErrCBTProbeStale
+	}
+	return nil
+}
+
+// A post-grant C0 read can reserve a version-2 lease over a version-1
+// observation. A strictly additive mapping is neutral, not grounds to delete
+// that older verified scope or its historical retry budget.
+func (s *Service) abandonPostGrantStoreMode(ctx context.Context, owner, storeID string, auth AuthorizedStore, lease string, prior storeModeRecord) error {
+	scope := storeModeScope(owner, storeID, auth.SellerID, auth.Markets)
+	if prior.version != 1 || prior.scopeKey != scope {
+		return s.abandonStoreMode(ctx, owner, storeID, auth, lease, prior)
+	}
+	state := prior.state
+	var sites *string
+	if state == "verified" {
+		// Reuse the existing display validity contract. Restoring the old
+		// row is not a new verification and must not promote its version.
+		store := Store{ID: storeID, SellerID: auth.SellerID, Status: "connected", MarketsStatus: "verified", Marketplaces: auth.Markets}
+		applyStoreModes(&store, owner, prior)
+		if store.OperationModeStatus != "verified" {
+			return s.abandonStoreMode(ctx, owner, storeID, auth, lease, prior)
+		}
+		raw := string(prior.sitesJSON)
+		sites = &raw
+	} else if state == "verifying" {
+		// An expired predecessor may have dispatched. Never revive its
+		// lease; keep the old attempt count and its conservative retry tier.
+		if prior.attemptCount >= 5 {
+			state = "paused"
+		} else {
+			state = "failed"
+		}
+	} else if state != "failed" && state != "paused" {
+		return s.abandonStoreMode(ctx, owner, storeID, auth, lease, prior)
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+	defer cancel()
+	command, err := s.db.Exec(cleanup, `WITH current_store AS (
+ SELECT id,owner_user_id FROM app.meli_store_connections
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$11 AND status='connected'
+ AND marketplaces_status='verified' AND marketplaces=$12::jsonb FOR UPDATE
+ )
+ UPDATE app.meli_store_mode_checks m
+ SET evidence_version=1,state=$6,attempt_count=$7,lease_id=NULL,lease_until=NULL,
+ retry_at=CASE WHEN $6='failed' THEN COALESCE($8::timestamptz,clock_timestamp()+
+    CASE $7::integer WHEN 1 THEN interval '5 minutes' WHEN 2 THEN interval '15 minutes'
+         WHEN 3 THEN interval '30 minutes' ELSE interval '60 minutes' END) ELSE NULL END,
+ checked_at=$9,sites=$10::jsonb
+ FROM current_store c WHERE m.store_id=c.id AND m.owner_user_id=c.owner_user_id AND m.lease_id=$3::uuid
+ AND m.scope_key=$4 AND m.evidence_version=$5 AND m.state='verifying'`,
+		storeID, owner, lease, scope, storeModeEvidenceVersion, state, prior.attemptCount,
+		prior.retryAt, prior.checkedAt, sites, auth.SellerID, string(auth.marketsJSON))
+	if err != nil {
+		return errors.New("could not restore pre-grant independent store mode observation")
+	}
+	if command.RowsAffected() != 1 {
+		// Changed scope or lease cannot authorize restoration. The ordinary
+		// exact cleanup can only clear our still-current abandoned claim.
+		return s.abandonStoreMode(ctx, owner, storeID, auth, lease, prior)
 	}
 	return nil
 }
@@ -392,9 +458,9 @@ func (s *Service) collectStoreModeEvidence(ctx context.Context, auth AuthorizedS
 	if err := verify(); err != nil {
 		return failed("marketplace_mapping", err)
 	}
-	sites, err := s.readCBTMarketplaceSites(ctx, auth)
+	mapping, err := s.readCBTMarketplaceMapping(ctx, auth)
 	if err != nil {
 		return failed("marketplace_mapping", err)
 	}
-	return PublicationEvidence{Mode: publicationUnverified, Sites: sites, CheckedAt: time.Now().UTC()}, nil
+	return PublicationEvidence{Mode: publicationUnverified, Sites: mapping.existingSites, CheckedAt: time.Now().UTC()}, nil
 }

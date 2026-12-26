@@ -42,8 +42,10 @@ export type StoreConnection = {
 
 export type AfterSalesConversation = { storeId: string; siteId: string; sellerId: string; packId: string };
 export type AfterSalesKind = "question" | "message" | "claim";
-export type AfterSalesItem = {
+export type AfterSalesProduct = { order_id?: string; item_id?: string; product_title?: string; product_image_url?: string };
+export type AfterSalesItem = AfterSalesProduct & {
   can_read_claim?: boolean;
+  can_read_claim_evidence?: boolean;
   can_claim_actions?: boolean;
   can_reply?: boolean;
   reply_state?: "reserved" | "verifying" | "unknown" | "accepted" | "rejected";
@@ -71,7 +73,7 @@ export type AfterSalesItem = {
   claim_evidence: string;
   evidence_current: boolean;
 };
-export type AfterSalesUnreadHint = { store_id: string; site_id: string; seller_id: string; pack_id: string; unread_count: number; observed_at: string };
+export type AfterSalesUnreadHint = AfterSalesProduct & { store_id: string; site_id: string; seller_id: string; pack_id: string; unread_count: number; observed_at: string };
 export type AfterSalesPage = { items: AfterSalesItem[]; next_cursor?: string; can_refresh?: boolean; can_open?: boolean; unread_hints?: AfterSalesUnreadHint[] };
 
 export type PublicationEvidence = {
@@ -540,6 +542,69 @@ export async function refreshAfterSalesConversation(
     });
 }
 
+export type AfterSalesTranslationLanguage = "zh" | "es" | "pt";
+export function translateAfterSalesText(text:string, target:AfterSalesTranslationLanguage,signal:AbortSignal) {
+  return storeRequest<{text:string}>("/api/v1/stores/after-sales/translate", "POST", signal, false,
+    JSON.stringify({text,target_language:target,confirmed_provider:true}),
+    (code, status) => {
+      switch (code) {
+        case "after_sales_translation_method": return "此接口仅支持用户主动发起翻译。";
+        case "after_sales_translation_invalid": return "请确认将本次文字提交给已配置的翻译服务，输入 1–500 字符并选择中文、西语或葡语。";
+        case "after_sales_translation_sensitive": return "请先去除订单号、联系方式、链接或凭据等敏感内容，再翻译所需文字。";
+        case "after_sales_translation_paragraphs": return "当前翻译服务不支持含空行的文字，请调整后手动重试。";
+        case "after_sales_translation_limited": return "本次翻译频率或字符额度已达上限，请稍后手动重试。";
+        case "after_sales_translation_busy": return "翻译服务正在处理或冷却，请稍后手动重试。";
+        case "after_sales_translation_rebind": return "账号翻译 Key 已失效，请进入账号管理重新绑定。";
+        case "after_sales_translation_unconfigured": return "请先在账号管理绑定个人翻译服务。";
+        case "after_sales_translation_config_unavailable": return "暂时无法读取当前账号翻译配置，请稍后手动重试。";
+        case "after_sales_translation_unavailable": return "翻译暂未成功，原文不变；未发送任何回复。";
+        default:
+          // Older servers may return human-readable error strings. Never
+          // surface arbitrary upstream content or automatically replay a POST.
+          if (status === 429) return "翻译服务限流，请稍后手动重试。";
+          if (status === 422 || status === 400) return "翻译输入未通过校验，请检查文字、语言及敏感内容。";
+          return "翻译未完成，原文与草稿保持不变。请核对翻译服务配置。";
+      }
+    });
+}
+
+export type AfterSalesClaimEvidence = {
+  claim_checked_at:string; checked_at:string; reason_id?:string; reason_detail?:string;
+  affects_reputation?:"affected"|"not_affected"|"not_applies";
+  has_incentive?:boolean; reputation_due_date?:string
+};
+export type TimedAfterSalesClaimEvidence = AfterSalesClaimEvidence & { expiresMono:number; expiresWall:number };
+export function claimEvidenceRemaining(proof:TimedAfterSalesClaimEvidence) {
+  return Math.min(proof.expiresMono-performance.now(),proof.expiresWall-Date.now());
+}
+export async function readAfterSalesClaimEvidence(item:AfterSalesItem,signal:AbortSignal):Promise<TimedAfterSalesClaimEvidence> {
+  // Use server-relative TTL, conservatively counting the entire request
+  // against it. Client wall-clock offset is not a server timestamp check.
+  const startMono=performance.now(),startWall=Date.now();
+  const proof=await storeRequest<AfterSalesClaimEvidence & {valid_for_ms:number}>("/api/v1/stores/after-sales/claim-evidence","POST",signal,false,
+    JSON.stringify({store_id:item.store_id,site_id:item.site_id,seller_id:item.seller_id,resource_id:item.resource_id}),
+    code=>code==="after_sales_limited"?"平台限流，请稍后手动重试":"未能核实平台原因或绩效；保持未知");
+  const ttl=proof.valid_for_ms;
+  if(!Number.isSafeInteger(ttl)||ttl<=0||ttl>300000||!Number.isFinite(Date.parse(proof.checked_at))) throw Error("索赔核验证据的有效期无法确认，请重新核实。");
+  const timed={...proof,expiresMono:startMono+ttl,expiresWall:startWall+ttl};
+  if(claimEvidenceRemaining(timed)<=0) throw Error("索赔核验证据已过期，请重新核实。");
+  return timed;
+}
+
+export function discoverAfterSalesUnread(storeId: string, signal: AbortSignal) {
+  return storeRequest<{status: "empty" | "unmatched" | "observed"}>(
+    "/api/v1/stores/after-sales/discover-unread", "POST", signal, false,
+    JSON.stringify({store_id: storeId}),
+    code => code === "after_sales_limited" ? "平台限流，请稍后手动重试" : "无法检查未读索引，请核对店铺授权和消息开关");
+}
+
+export function resolveAfterSalesOrder(storeId: string, orderId: string, signal: AbortSignal) {
+  return storeRequest<{store_id: string; site_id: string; seller_id: string; pack_id: string}>(
+    "/api/v1/stores/after-sales/resolve-order", "POST", signal, false,
+    JSON.stringify({store_id: storeId, order_id: orderId}),
+    () => "没有唯一已核实的本地订单会话；请核对订单号及店铺");
+}
+
 export async function listAfterSales(options: {
   storeId?: string;
   siteId?: string;
@@ -687,11 +752,40 @@ export async function ensureStoreOperatingMode(id: string, signal: AbortSignal) 
   );
 }
 
+export async function syncStoreMarketplaces(id: string): Promise<number> {
+  const lifetime = authLifetime();
+  const result = await storeRequest<{ added: number }>(
+    "/api/v1/stores/" + encodeURIComponent(id) + "/marketplaces/sync",
+    "POST", AbortSignal.any([lifetime, AbortSignal.timeout(18_000)]), false,
+    JSON.stringify({ confirmed: true }), (code, status) => {
+      if (code === "marketplace_mapping_mismatch") return "官方站点存在减少、子账号变化或无效映射；未同步，请核实授权。";
+      if (code === "marketplace_sync_unknown") return "同步结果待核实，请先刷新店铺列表。";
+      if (code === "marketplace_sync_stale") return "当前授权或站点已变化，请刷新店铺列表。";
+      if (code === "store_operations_paused") return "店铺已停用，本次未同步。";
+      if (status === 429) return "近期已核实站点，请稍后再操作。";
+      if (status === 404) return "店铺不存在或无权限。";
+      if (status === 403) return "店铺授权已失效，请检查授权。";
+      return "同步未能确认，请刷新店铺列表后处理。";
+    },
+  );
+  lifetime.throwIfAborted();
+  if (!Number.isSafeInteger(result?.added) || result.added < 0 || result.added > 32) {
+    throw new Error("同步结果待核实，请先刷新店铺列表。");
+  }
+  return result.added;
+}
+
 export async function probeStorePublicationMode(id: string): Promise<PublicationEvidence> {
   const lifetime = authLifetime();
   return storeRequest<PublicationEvidence>(
     "/api/v1/stores/" + encodeURIComponent(id) + "/publication-mode/probe",
-    "POST", AbortSignal.any([lifetime, AbortSignal.timeout(55_000)]),
+    "POST", AbortSignal.any([lifetime, AbortSignal.timeout(55_000)]), false, undefined,
+    (code, status) => code === "marketplace_additions_pending" ? "官方有新增站点，请先同步站点，再核实刊登模式。"
+      : code === "store_operations_paused" ? "店铺已停用，本次未核实。"
+      : status === 429 ? "其他核实正在进行，请稍后操作。"
+      : status === 404 ? "店铺不存在或无权限。"
+      : status === 403 ? "此店铺需要检查授权。"
+      : "刊登模式核实失败，请刷新店铺列表后处理。",
   );
 }
 

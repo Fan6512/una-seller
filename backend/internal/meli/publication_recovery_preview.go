@@ -54,8 +54,15 @@ func previewRecovery(now time.Time, batch []recoveryPreviewInput) []string {
 		case "pending_verify", "unknown":
 			result[i] = "verify_only"
 		case "confirmed_not_created":
-			result[i] = "new_approval_required"
-			if x.absenceRequest != r.RequestID || r.PlatformHTTPStatus != 429 && r.PlatformHTTPStatus != 500 || x.retries < 0 || x.retries >= 3 || r.CompletedAt == nil || r.CompletedAt.IsZero() || r.SubmittedAt.IsZero() || r.CompletedAt.Before(r.SubmittedAt) {
+			if x.retries >= 3 {
+				result[i] = "retry_exhausted"
+				continue
+			}
+			if x.absenceRequest == "" {
+				result[i] = "new_approval_required"
+				continue
+			}
+			if x.absenceRequest != r.RequestID || r.PlatformHTTPStatus != 429 && r.PlatformHTTPStatus != 500 || x.retries < 0 || r.CompletedAt == nil || r.CompletedAt.IsZero() || r.SubmittedAt.IsZero() || r.CompletedAt.Before(r.SubmittedAt) {
 				continue
 			}
 			if x.idleStart.IsZero() || now.Before(x.idleStart) || !now.Before(x.idleEnd) || now.Before(x.retryAfter) || now.Before(x.sharedCooldown) || now.Before(r.CompletedAt.Add(time.Minute<<x.retries)) {

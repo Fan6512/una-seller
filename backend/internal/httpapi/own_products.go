@@ -358,9 +358,7 @@ func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFun
 			writeError(w, 405, "method not allowed")
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
-		defer cancel()
-		owner, ok := a.owner(w, r.WithContext(ctx))
+		owner, ok := a.owner(w, r)
 		if !ok {
 			return
 		}
@@ -374,6 +372,8 @@ func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFun
 			writeError(w, 503, "publication history unavailable")
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
 		records, err := service.PublicationHistory(ctx, owner, strings.TrimSpace(q.Get("q")), q.Get("state"), offset)
 		if err != nil {
 			writeError(w, 503, "publication history unavailable")

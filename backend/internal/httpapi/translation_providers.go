@@ -65,6 +65,10 @@ func NewAzureTranslationService(key, region string) *TranslationService {
 }
 
 func (p *azureTranslationProvider) translate(ctx context.Context, source string, texts []string) []string {
+	return p.translateTo(ctx, source, translationTarget, texts)
+}
+
+func (p *azureTranslationProvider) translateTo(ctx context.Context, source, target string, texts []string) []string {
 	if time.Now().Before(p.retryAfter) {
 		return nil
 	}
@@ -91,7 +95,7 @@ func (p *azureTranslationProvider) translate(ctx context.Context, source string,
 	if err != nil {
 		return nil
 	}
-	query := url.Values{"api-version": {"3.0"}, "to": {translationTarget}}
+	query := url.Values{"api-version": {"3.0"}, "to": {target}}
 	if source != "" {
 		query.Set("from", source)
 	}
@@ -130,7 +134,7 @@ func (p *azureTranslationProvider) translate(ctx context.Context, source string,
 	}
 	out := make([]string, len(texts))
 	for i, item := range result {
-		if len(item.Translations) == 1 && item.Translations[0].To == translationTarget && validTranslatedText(item.Translations[0].Text) {
+		if len(item.Translations) == 1 && item.Translations[0].To == target && validTranslatedText(item.Translations[0].Text) {
 			out[indexes[i]] = item.Translations[0].Text
 		}
 	}
@@ -349,6 +353,10 @@ func (p *baiduTranslationProvider) sendBatch(ctx context.Context, source string,
 }
 
 func (p *baiduTranslationProvider) attemptBatch(ctx context.Context, source string, batch []string, indexes []int, out []string, text string) (bool, bool) {
+	return p.attemptBatchTo(ctx, source, "zh", batch, indexes, out, text)
+}
+
+func (p *baiduTranslationProvider) attemptBatchTo(ctx context.Context, source, target string, batch []string, indexes []int, out []string, text string) (bool, bool) {
 	if delay := time.Until(p.nextRequest); delay > 0 {
 		timer := time.NewTimer(delay)
 		defer timer.Stop()
@@ -365,7 +373,7 @@ func (p *baiduTranslationProvider) attemptBatch(ctx context.Context, source stri
 	salt := rand.Text()
 	// The Baidu protocol requires MD5 of raw UTF-8 before form encoding.
 	sum := md5.Sum([]byte(p.appID + text + salt + p.secret))
-	form := url.Values{"appid": {p.appID}, "q": {text}, "from": {source}, "to": {"zh"}, "salt": {salt}, "sign": {hex.EncodeToString(sum[:])}}
+	form := url.Values{"appid": {p.appID}, "q": {text}, "from": {source}, "to": {target}, "salt": {salt}, "sign": {hex.EncodeToString(sum[:])}}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.endpoint, strings.NewReader(form.Encode()))
 	if err != nil {
 		return false, false
@@ -419,7 +427,7 @@ func (p *baiduTranslationProvider) attemptBatch(ctx context.Context, source stri
 	default:
 		return false, false
 	}
-	if result.To != "zh" || result.From == "" || source != "auto" && result.From != source || len(result.Results) != len(batch) {
+	if result.To != target || result.From == "" || source != "auto" && result.From != source || len(result.Results) != len(batch) {
 		return true, false
 	}
 	for i, row := range result.Results {

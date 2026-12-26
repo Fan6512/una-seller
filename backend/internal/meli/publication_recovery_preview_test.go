@@ -9,6 +9,11 @@ func TestSpecialRecovery(t *testing.T) {
 	now := time.Now()
 	done := now.Add(-time.Hour)
 	a := recoveryPreviewInput{owner: "o", product: "p", revision: 1, absenceRequest: "r", idleStart: done, idleEnd: now.Add(time.Hour), record: PublicationRecord{RequestID: "r", StoreID: "s", ParentSeller: "1", SiteSeller: "2", Site: "MLM", Logistic: "remote", ScopeCurrent: true, Revision: 1, State: "confirmed_not_created", PlatformHTTPStatus: 429, SubmittedAt: done.Add(-time.Minute), CompletedAt: &done}}
+	exhausted := a
+	exhausted.retries = 3
+	if previewRecovery(now, []recoveryPreviewInput{exhausted})[0] != "retry_exhausted" {
+		t.Fatal("exhausted")
+	}
 	b := a
 	b.record.StoreID = "other"
 	b.record.RequestID = "b"

@@ -18,7 +18,8 @@ func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store
  a.product_revision,a.state,
  COALESCE(a.released_at IS NOT NULL AND a.completed_at IS NOT NULL AND a.state='pending_verify'
  AND a.recovery_audit->-1->>'action'='confirmed_not_created'
- AND (a.recovery_audit->-1->>'at')::timestamptz=a.released_at
+ AND CASE WHEN pg_input_is_valid(a.recovery_audit->-1->>'at','timestamptz')
+ THEN (a.recovery_audit->-1->>'at')::timestamptz=a.released_at ELSE false END
  AND CASE WHEN a.recovery_audit->-1->>'operator'='service_global_rejection' THEN
    a.platform_http_status=400 AND a.platform_error_code IN ('body.required_fields','body.invalid_fields')
    AND a.recovery_audit->-1->>'error_code'=a.platform_error_code
