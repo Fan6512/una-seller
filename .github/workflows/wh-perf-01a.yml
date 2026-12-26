@@ -288,7 +288,7 @@ jobs:
           echo "WH-PERF U44 A/B 12/12 runs PASS; raw requests=2400"
       - name: Upload U4.4 A/B raw log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wh-perf-u44-ab-${{ github.sha }}
           path: ${{ runner.temp }}/wh-perf-u44-ab.log
@@ -320,7 +320,7 @@ jobs:
           echo "WH-PERF U45 A/B 12/12 diagnostic runs complete; raw requests=12000"
       - name: Upload U4.5 open_r500 raw log
         if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: wh-perf-u45-r500-${{ github.sha }}
           path: ${{ runner.temp }}/wh-perf-u45-r500.log
