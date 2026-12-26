@@ -179,6 +179,47 @@ func (a storeAPI) refreshAfterSales(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	if r.URL.Path == "/api/v1/stores/after-sales/discover-unread" || r.URL.Path == "/api/v1/stores/after-sales/resolve-order" {
+		var input struct {
+			Store string `json:"store_id"`
+			Order string `json:"order_id,omitempty"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&input) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		if r.URL.Path == "/api/v1/stores/after-sales/discover-unread" {
+			if input.Order != "" {
+				writeError(w, http.StatusBadRequest, "after_sales_invalid")
+				return
+			}
+			status, err := a.service.DiscoverAfterSalesUnread(r.Context(), owner, input.Store)
+			writeAfterSalesResult(w, map[string]string{"status": status}, err)
+		} else {
+			result, err := a.service.ResolveAfterSalesOrderConversation(r.Context(), owner, input.Store, input.Order)
+			writeAfterSalesResult(w, result, err)
+		}
+		return
+	}
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-evidence" {
+		var target meli.AfterSalesTarget
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&target) != nil || decoder.Decode(&struct{}{}) != io.EOF {
+			writeError(w, http.StatusBadRequest, "after_sales_invalid")
+			return
+		}
+		result, err := a.service.ReadAfterSalesClaimEvidence(r.Context(), owner, target)
+		// Compute remaining validity on the server clock. A delayed or old
+		// receipt must never receive a fresh five-minute client lease.
+		writeAfterSalesResult(w, struct {
+			meli.AfterSalesClaimEvidence
+			ValidForMS int64 `json:"valid_for_ms"`
+		}{result, claimEvidenceValidForMS(result.CheckedAt, time.Now())}, err)
+		return
+	}
 	if r.URL.Path == "/api/v1/stores/after-sales/recheck" {
 		var input struct {
 			meli.AfterSalesTarget
@@ -364,6 +405,17 @@ func writeAfterSalesOpenResult(w http.ResponseWriter, result meli.AfterSalesRefr
 	writeError(w, status, code)
 }
 
+func claimEvidenceValidForMS(checked, now time.Time) int64 {
+	if checked.IsZero() || checked.After(now) {
+		return 0
+	}
+	remaining := 5*time.Minute - now.Sub(checked)
+	if remaining <= 0 {
+		return 0
+	}
+	return remaining.Milliseconds()
+}
+
 func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 	var limited *meli.OrderRateLimitError
 	switch {
@@ -424,7 +476,7 @@ func writeAfterSalesResult(w http.ResponseWriter, result any, err error) {
 // storeAction is a reusable ownership/status gate for store-scoped operations.
 // The platform Access Token never leaves Go, including on a successful check.
 func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
+	if r.URL.Path == "/api/v1/stores/after-sales/claim-evidence" || r.URL.Path == "/api/v1/stores/after-sales/discover-unread" || r.URL.Path == "/api/v1/stores/after-sales/resolve-order" || r.URL.Path == "/api/v1/stores/after-sales/recheck" || r.URL.Path == "/api/v1/stores/after-sales/reply" || r.URL.Path == "/api/v1/stores/after-sales/refresh" || r.URL.Path == "/api/v1/stores/after-sales/open" || r.URL.Path == "/api/v1/stores/after-sales/claim-messages" ||
 		r.URL.Path == "/api/v1/stores/after-sales/claim-actions/options" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recheck" || r.URL.Path == "/api/v1/stores/after-sales/claim-actions/recover" {
 		a.refreshAfterSales(w, r)
 		return
@@ -538,6 +590,10 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/marketplaces/sync"); matched && storeID != "" && !strings.Contains(storeID, "/") {
+		a.syncStoreMarketplaces(w, r, storeID)
+		return
+	}
 	if storeID, matched := strings.CutSuffix(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/operating-mode/ensure"); matched && storeID != "" && !strings.Contains(storeID, "/") {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -591,6 +647,8 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		case errors.Is(err, meli.ErrCBTProbeCooldown):
 			w.Header().Set("Retry-After", "10")
 			writeError(w, http.StatusTooManyRequests, "CBT account probe recently checked; retry later")
+		case errors.Is(err, meli.ErrCBTMarketplaceAdditions):
+			writeError(w, http.StatusConflict, "marketplace_additions_pending")
 		case errors.Is(err, meli.ErrCBTProbeStale):
 			writeError(w, http.StatusConflict, "CBT probe superseded by changed authorization or newer evidence; refresh the store list")
 		case err != nil:

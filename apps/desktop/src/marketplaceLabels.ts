@@ -4,6 +4,7 @@ export const SITE_NAMES: Readonly<Record<string, string>> = {
   MLA: "阿根廷",
   MLC: "智利",
   MCO: "哥伦比亚",
+  MPE: "秘鲁",
 };
 
 // Source-platform labels use the same regional names, with a site suffix.
@@ -19,7 +20,11 @@ export function logisticLabel(value?: string | null): string {
   return value || "—";
 }
 
+export function marketplaceSiteLabel(site: string): string {
+  return Object.hasOwn(SITE_NAMES, site) ? SITE_NAMES[site] : site;
+}
+
 export function marketplaceScopeLabel(site: string, logistic?: string | null): string {
-  const siteName = Object.hasOwn(SITE_NAMES, site) ? SITE_NAMES[site] : (site || "站点未确认");
+  const siteName = marketplaceSiteLabel(site) || "站点未确认";
   return siteName + " · " + logisticLabel(logistic);
 }
