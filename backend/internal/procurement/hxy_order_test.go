@@ -51,7 +51,7 @@ func TestHXYOrderPlanAndProjection(t *testing.T) {
 	raw := string(pages[2].body)
 	pages[2].body = []byte(strings.NewReplacer(`"stage": "wait_process"`, `"stage": "future_stage"`, `"isAlibbServiceOrder": 0`, `"isAlibbServiceOrder": null`, `"packages": null`, `"packages": [{"items":[{"purchaseOrderList":[{"purchasePlatform":"1688","purchaseOrderSn":"BUY-TEST"}]}]}]`).Replace(raw))
 	p, e = projectHXYOrder(s, s, hxyOrderReferences{"UNKNOWN", "BUY-TEST"}, pages)
-	if e != nil || p.stage != "future_stage" || p.warehouseMeaning != "unknown" || p.alibbService != "unknown" || p.domesticTracking != "different" || p.purchase1688Reference != "match" || p.officialShipment != "not_provided" {
+	if e != nil || p.stage != "unknown" || p.warehouseMeaning != "unknown" || p.alibbService != "unknown" || p.domesticTracking != "different" || p.purchase1688Reference != "match" || p.officialShipment != "not_provided" {
 		t.Fatalf("%+v %v", p, e)
 	}
 	pages[2].body = []byte(strings.NewReplacer(`"trackingNo": "DOM-TEST"`, `"trackingNo": null`, `"purchaseOrderList": null`, `"purchaseOrderList": [{"purchasePlatform":"other","purchaseOrderSn":"BUY-TEST"}]`).Replace(raw))
@@ -65,6 +65,31 @@ func TestHXYOrderPlanAndProjection(t *testing.T) {
 		t.Fatal("ambiguous references")
 	}
 }
+func TestHXYOrderStageProjectionDoesNotEchoIDs(t *testing.T) {
+	for _, c := range []struct{ name, input, want string }{
+		{"known", `"wait_process"`, "wait_process"},
+		{"undefined", "null", ""},
+		{"future", `"future_stage"`, "unknown"},
+		{"numericString", `"9007199254740993001"`, "unknown"},
+		{"numeric", "9007199254740993001", "unknown"},
+		{"tracking", `"DOM-TEST"`, "unknown"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s, pages := hxyExample(t)
+			raw := string(pages[2].body)
+			pages[2].body = []byte(strings.NewReplacer(`"stage": "wait_process"`, `"stage": `+c.input, `"processStatus": "wait_process"`, `"processStatus": `+c.input).Replace(raw))
+			p, err := projectHXYOrder(s, s, hxyOrderReferences{}, pages)
+			meaning := "unknown"
+			if c.name == "known" {
+				meaning = "pending_processing"
+			}
+			if err != nil || p.stage != c.want || p.process != c.want || p.warehouseMeaning != meaning {
+				t.Fatal("status projection not restricted", err)
+			}
+		})
+	}
+}
+
 func TestHXYOrderRejectsUntrustedResponse(t *testing.T) {
 	cases := []struct{ name, from, to string }{
 		{"order", "0009007199254740993001", "9007199254740993001"}, {"shop", "SHOP-TEST", "OTHER"}, {"customer", `"customerId": 9007199254740993001`, `"customerId": 9007199254740993002`},

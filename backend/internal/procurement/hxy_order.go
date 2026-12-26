@@ -144,17 +144,22 @@ func hxyScalarID(v any) string {
 	return ""
 }
 
+// Only an evidenced stage/process enum may leave the parser. A status field
+// can carry arbitrary vendor data (including IDs). Never echo an unknown value.
+func hxyWarehouseCode(v any) string {
+	if v == nil {
+		return ""
+	}
+	if v == "wait_process" {
+		return "wait_process"
+	}
+	return "unknown"
+}
+
 func hxyRowProjection(row map[string]any, refs hxyOrderReferences, tab string) (hxyOrderProjection, error) {
 	out := hxyOrderProjection{warehouseMeaning: "unknown", alibbService: "unknown", officialShipment: "not_provided"}
-	for name, dst := range map[string]*string{"stage": &out.stage, "processStatus": &out.process} {
-		if v := row[name]; v != nil {
-			code, ok := v.(string)
-			if !ok || !hxyIdentifier.MatchString(code) || len(code) > 40 {
-				return hxyOrderProjection{}, ErrInvalid
-			}
-			*dst = code
-		}
-	}
+	out.stage = hxyWarehouseCode(row["stage"])
+	out.process = hxyWarehouseCode(row["processStatus"])
 	if tab == "wait_process" && out.stage == tab && out.process == tab {
 		out.warehouseMeaning = "pending_processing"
 	}
