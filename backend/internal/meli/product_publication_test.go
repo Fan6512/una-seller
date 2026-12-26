@@ -160,8 +160,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		family, partial, lost   bool
 		rejectedRetry, timedOut bool
 		globalRejected          bool
+		transient               int
 	}{
 		{name: "single_auto", mode: publication.PlatformAuto},
+		{name: "night_429", mode: publication.PlatformAuto, lost: true, rejectedRetry: true, transient: 429},
+		{name: "night_500", mode: publication.PlatformAuto, lost: true, rejectedRetry: true, transient: 500},
 		{name: "published_snapshot_import", mode: publication.PlatformAuto},
 		{name: "single_rejected_then_retry", mode: publication.PlatformAuto, lost: true, rejectedRetry: true},
 		{name: "single_global_rejected_then_retry", mode: publication.PlatformAuto, globalRejected: true, rejectedRetry: true},
@@ -342,6 +345,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						<-r.Context().Done()
 						return
 					}
+					if post == 1 && scenario.transient != 0 {
+						w.Header().Set("Retry-After", "120")
+						w.WriteHeader(scenario.transient)
+						fmt.Fprint(w, `{"error":"validation_error"}`)
+						return
+					}
 					if post == 1 && scenario.globalRejected {
 						w.Header().Set("Content-Type", "application/json")
 						w.WriteHeader(http.StatusBadRequest)
@@ -461,6 +470,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}))
 			defer server.Close()
 			s.apiURL, s.client = server.URL, server.Client()
+			receipt := &mockRetryReceipt{RoundTripper: s.client.Transport}
+			if scenario.transient != 0 {
+				s.client.Transport = receipt
+			}
 			if scenario.timedOut {
 				s.client.Timeout = 2 * time.Second
 			}
@@ -650,6 +663,20 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err != nil || len(approved) != 1 || approved[0].State != "" {
 					t.Fatalf("new approval shadowed by released attempt: %+v %v", approved, err)
 				}
+				// Even a new approval cannot override an incomplete receipt.
+				var receipt []byte
+				if err := db.QueryRow(ctx, `SELECT recovery_audit FROM app.cbt_publication_attempts WHERE request_id=$1`, duplicate.RequestID).Scan(&receipt); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET recovery_audit=recovery_audit #- '{0,response_sha256}' WHERE request_id=$1`, duplicate.RequestID); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := s.SubmitPublication(ctx, owner, next, in); !errors.Is(err, ErrPublicationConflict) || posts.Load() != 1 {
+					t.Fatalf("missing receipt permitted retry: %v posts=%d", err, posts.Load())
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET recovery_audit=$2::jsonb WHERE request_id=$1`, duplicate.RequestID, string(receipt)); err != nil {
+					t.Fatal(err)
+				}
 				retryApproved.Store(true)
 				retried, err := s.SubmitPublication(ctx, owner, next, in)
 				if err != nil || retried.State != "success" || retried.RequestID == duplicate.RequestID || len(retried.Variants) != len(pictures) || posts.Load() != 2 {
@@ -724,12 +751,16 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					return
 				}
 				if scenario.name == "confirmed_absent" || scenario.rejectedRetry {
+					expected := 400
+					if scenario.transient != 0 {
+						expected = scenario.transient
+					}
 					var status int
 					var code string
-					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != 400 || code != "validation_error" {
+					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != expected || code != "validation_error" {
 						t.Fatalf("official error evidence: %d %q %v", status, code, err)
 					}
-					if read.PlatformHTTPStatus != 400 || read.PlatformErrorCode != "validation_error" {
+					if read.PlatformHTTPStatus != expected || read.PlatformErrorCode != "validation_error" {
 						t.Fatalf("readback lost rejection evidence: %+v", read)
 					}
 					// Even an explicit 400 does not independently prove no creation.
@@ -783,7 +814,53 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal(err)
 					}
 					retryApproved.Store(true)
-					retried, err := s.SubmitPublication(ctx, owner, next, in)
+					var retried PublicationResult
+					if scenario.transient == 0 {
+						retried, err = s.SubmitPublication(ctx, owner, next, in)
+					} else {
+						now := time.Now()
+						job := recoveryJob{product: product, request: read.RequestID, logistic: "remote", originalRevision: 1, confirmation: in, retryAfter: receipt.deadline}
+						if receipt.id != read.RequestID || !receipt.deadline.After(now.Add(90*time.Second)) {
+							t.Fatal("Retry-After lost or wrong original request")
+						}
+						sibling, e := s.addMockSibling(ctx, owner, product, "MLM", "success")
+						if e != nil {
+							t.Fatal(e)
+						}
+						unknown, e := s.addMockSibling(ctx, owner, product, "MLC", "pending_verify")
+						if e != nil {
+							t.Fatal(e)
+						}
+						run := func(at time.Time, j recoveryJob, want string) PublicationResult {
+							t.Helper()
+							out, e := s.runMockRecovery(ctx, server, owner, at, now.Add(-time.Minute), now.Add(time.Hour), []recoveryJob{sibling, j, unknown})
+							if e != nil || len(out) != 3 || out[0].decision != "do_not_resend" || out[2].decision != "verify_only" || out[1].decision != want {
+								t.Fatalf("night pass %+v %v want %s", out, e, want)
+							}
+							return out[1].result
+						}
+						run(now.Add(90*time.Second), job, "wait")
+						run(now.Add(time.Hour), job, "wait")
+						bad := job
+						bad.confirmation.Revision++
+						run(now.Add(3*time.Minute), bad, "new_approval_required")
+						if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET publication_enabled=false WHERE id=$1", store); err != nil {
+							t.Fatal(err)
+						}
+						run(now.Add(3*time.Minute), job, "new_approval_required")
+						if _, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET publication_enabled=true WHERE id=$1", store); err != nil {
+							t.Fatal(err)
+						}
+						s.listingWorkerRequests.cooldownFor(time.Minute)
+						run(now.Add(3*time.Minute), job, "wait")
+						// Advance the isolated gate clock without sleeping a minute.
+						s.listingWorkerRequests.mu.Lock()
+						s.listingWorkerRequests.cooldownUntil = time.Now().Add(-time.Second)
+						s.listingWorkerRequests.mu.Unlock()
+						retried = run(now.Add(3*time.Minute), job, "success")
+						run(now.Add(4*time.Minute), job, "do_not_resend")
+					}
+
 					if err != nil || retried.RequestID == read.RequestID || retried.Site != "MLB" || retried.State != "success" ||
 						len(retried.Variants) != 1 || retried.Variants[0].Listing.ItemID != "MLB1" || len(retried.Pending) != 0 || posts.Load() != 2 {
 						t.Fatalf("new approval did not produce one verified retry: %+v, %v; posts=%d", retried, err, posts.Load())
