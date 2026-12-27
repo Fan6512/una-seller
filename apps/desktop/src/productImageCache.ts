@@ -76,6 +76,9 @@ export class ProductThumbnailCache {
 
 export function publicThumbnailDeadline(headers:Headers,startedAt:number,receivedAt:number,receivedWall:number):number|null{
   const policy=headers.get("cache-control")??"";
+  // Only ordinary unquoted directives are recognized; quoted extensions or
+  // escapes can contain commas and misleading directive-like text.
+  if(/["\\]/.test(policy))return null;
   // Do not keep responses explicitly private, uncacheable, or requiring revalidation.
   if(!/(?:^|,)\s*public\s*(?:,|$)/i.test(policy)||/(?:^|,)\s*(?:private|no-store|no-cache)\b/i.test(policy))return null;
   const maxAges=policy.split(",").filter(v=>/^\s*max-age\b/i.test(v));

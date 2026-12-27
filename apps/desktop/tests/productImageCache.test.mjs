@@ -70,7 +70,9 @@ test("freshness requires exposed valid Age and Date and fixes the monotonic dead
   for(const headers of [missingAge,missingDate,h({Age:"0.5"}),h({Age:"-1"}),h({Age:"2, 2"}),
     h({Age:"9999999999999999999999"}),h({Date:"garbage"}),h({Date:"Mon, 27 Dec 2026 04:00:00 GMT"}),
     h({Date:"Sun, 27 Dec 2026 04:00:01 GMT"}),h({"Cache-Control":"public, max-age=2"}),
-    h({"Cache-Control":"public, max-age=10, max-age=0"}),h({"Cache-Control":"private, max-age=10"})])
+    h({"Cache-Control":"public, max-age=10, max-age=0"}),h({"Cache-Control":"private, max-age=10"}),
+    h({"Cache-Control":'foo="x,public,max-age=300,y"'}),h({"Cache-Control":'public, max-age=10, foo="x"'}),
+    h({"Cache-Control":"public, max-age=10, foo=x\\y"})])
     assert.equal(publicThumbnailDeadline(headers,100,400,wall),null);
   assert.equal(publicThumbnailDeadline(h({"Cache-Control":"public, max-age=31536000"}),100,400,wall),400+thumbnailLimits.ttlMs);
   assert.equal(publicThumbnailDeadline(h(),400,100,wall),null);
