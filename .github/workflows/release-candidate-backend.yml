@@ -152,7 +152,7 @@ jobs:
           }
           migrate() {
             local db="$1"
-            case "$db" in fresh_test|synthetic_0036|synthetic_0039|synthetic_0046|synthetic_0049|synthetic_0050|synthetic_0052|synthetic_0056|synthetic_0057|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
+            case "$db" in fresh_test|synthetic_0036|synthetic_0039|synthetic_0046|synthetic_0049|synthetic_0050|synthetic_0052|synthetic_0056|synthetic_0057|synthetic_0059|restore_test|lock_test) ;; *) echo "refusing unsafe database name: $db" >&2; return 1 ;; esac
             local start end rc
             start="$(date +%s%N)"
             set +e
@@ -483,6 +483,15 @@ jobs:
             verify_migration_0055 fresh_test
             verify_migration_0057 fresh_test
             printf 'Fresh/replay schema identical sha256=%s\n' "$first_hash"
+
+            # The committed fixtures predate both store unbind and product numbering.
+            pg -d postgres -q -c 'CREATE DATABASE synthetic_0059'
+            apply_through synthetic_0059 59 0059_tracking_purchase.sql
+            pg -d synthetic_0059 -q < backend/internal/meli/testdata/joint_0059_seed.sql
+            migrate synthetic_0059
+            (cd backend && JOINT_UPGRADE_DATABASE_URL='postgresql://postgres:postgres@127.0.0.1:5432/synthetic_0059?sslmode=disable' \
+              go test -v -count=1 -tags joint_upgrade_rehearsal -run '^TestJointStoreAndProductUpgrade$' ./internal/meli)
+            printf 'Joint 0059 -> 0060 -> 0061 commerce and archive replay passed\n'
 
             pg -d postgres -q -c 'CREATE DATABASE synthetic_0036'
             apply_through synthetic_0036 36 0036_finance_image_evidence.sql

@@ -215,7 +215,7 @@ func (s *Service) FinanceReport(ctx context.Context, owner, store, site, fromDay
 	}()
 	err = tx.QueryRow(ctx, dashboardMarketsSQL+`, selected_stores AS (
  SELECT id,status,marketplaces_status FROM app.meli_store_connections
- WHERE owner_user_id=$1::uuid AND ($2='' OR id::text=$2) ORDER BY id LIMIT 101
+ WHERE owner_user_id=$1::uuid AND unbound_at IS NULL AND ($2='' OR id::text=$2) ORDER BY id LIMIT 101
  )
  SELECT COALESCE((SELECT ok FROM valid_scope) AND EXISTS(SELECT 1 FROM selected_stores)
  AND (SELECT count(*) FROM selected_stores)<=100
