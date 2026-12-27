@@ -126,7 +126,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   },[trash,query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
-    if(!selected){setProduct(null);store.reset(BLANK);setDetailError("");return;}
+    if(!selected){setProduct(null);store.reset(BLANK);setDetailError("");setDetailLoading(false);return;}
     const c=new AbortController();setDetailLoading(true);setDetailError("");setStatus("");setUnknown(false);
     void getOwnProduct(selected,c.signal).then(p=>{
       if(c.signal.aborted)return;

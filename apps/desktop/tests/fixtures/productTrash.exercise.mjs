@@ -8,6 +8,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   window.addEventListener("error",e=>document.body.append(" fixture window error: "+(e.error?.stack??e.message)));
   let archived=false,revision=1;
   const writes=[];
+  let delayDetail=false,completeDetail,detailSignal;
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -19,7 +20,10 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
       listReads++;const visible=(u.searchParams.get("view")==="trash")===archived;
       return Response.json({items:visible?[row()]:[],total:visible?1:0});
     }
-    if(u.pathname==="/api/v1/products/"+id && options.method==="GET")return Response.json(row());
+    if(u.pathname==="/api/v1/products/"+id && options.method==="GET"){
+      if(delayDetail)return new Promise(resolve=>{detailSignal=options.signal;completeDetail=()=>resolve(Response.json(row()));});
+      return Response.json(row());
+    }
     if(u.pathname==="/api/v1/products/lifecycle" && options.method==="POST"){
       const b=JSON.parse(options.body);
       assert(b.products.length===1&&b.products[0].id===id&&b.products[0].expected_revision===revision,"wrong product or revision");
@@ -89,4 +93,23 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   flushSync(()=>button("恢复原商品").click());
   await wait(()=>!tile()&&document.body.textContent.includes("已恢复：1 件"),"restore failed");
   assert(!archived && writes.join(",")==="archive,archive,restore","unexpected repeated or missing write");
+  // A slow detail read is cancelled when changing library view. With no
+  // selected product, it must not leave the entire batch toolbar disabled.
+  const selectView=value=>flushSync(()=>{view.value=value;view.dispatchEvent(new Event("change",{bubbles:true}))});
+  selectView("active");
+  const checkbox=()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]');
+  await wait(()=>tile()&&checkbox()&&!checkbox().disabled,"restored row unavailable");
+  delayDetail=true;flushSync(()=>tile().click());
+  await wait(()=>completeDetail&&checkbox()?.disabled,"pending detail did not block archive");
+  selectView("trash");
+  await wait(()=>detailSignal?.aborted&&!tile(),"view change did not cancel old detail");
+  selectView("active");
+  await wait(()=>tile()&&checkbox()&&!checkbox().disabled,"cancelled detail kept archive busy");
+  completeDetail();
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert(!notes()&&!checkbox().disabled,"stale detail revived selection or archive lock");
+  flushSync(()=>checkbox().click());
+  await wait(()=>button("移入回收站（1）")&&!button("移入回收站（1）").disabled,"batch operation did not re-open");
+  assert(writes.join(",")==="archive,archive,restore","cancelled read triggered an unexpected write");
+
 }
