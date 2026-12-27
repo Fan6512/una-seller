@@ -2,6 +2,7 @@ name: Windows isolated WebView2 QA
 on:
   push:
     branches: [qa/windows-webview2-d446ce30]
+    paths: [.github/workflows/windows-isolated-qa.yml, scripts/ci/packaged-webview2.mjs]
 permissions:
   actions: read
   contents: read
