@@ -18,11 +18,11 @@ function Attach {
 function Controls {
   $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
 }
-function Need($pattern) {
+function Need($pattern,$button=$false) {
   for ($i=0;$i -lt 24;$i++) {
     $all=Controls
     foreach($c in $all){
-      if ($c.Current.Name -match $pattern -and $c.Current.IsEnabled -and ($pattern -ne '^查看' -or $c.Current.ControlType.ProgrammaticName -eq 'ControlType.ComboBox')) {Write-Host "PASS $pattern";return $c}
+      if ((!$button -or $c.Current.ControlType.ProgrammaticName -eq "ControlType.Button") -and $c.Current.Name -match $pattern -and $c.Current.IsEnabled -and ($pattern -ne '^查看' -or $c.Current.ControlType.ProgrammaticName -eq 'ControlType.ComboBox')) {Write-Host "PASS $pattern";return $c}
     }
     Start-Sleep -Milliseconds 300
   }
@@ -31,7 +31,7 @@ function Need($pattern) {
 }
 function Keys($s){[System.Windows.Forms.SendKeys]::SendWait($s);Start-Sleep -Milliseconds 600}
 function Hit($pattern){
-  $c=Need $pattern
+  $c=Need $pattern $true
   $c.SetFocus()
   Keys '{ENTER}'
 }

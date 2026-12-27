@@ -57,7 +57,7 @@ const api=createServer(async(req,res)=>{
     assert(events.includes('receipt-404')&&!events.includes('confirmed-reuse'));
     record('confirmed-reuse');return reply(task);
   }
-  if(req.method!=='GET'){record('unexpected-write');return reply({},405)}
+  if(req.method!=='GET'){console.log('FIXTURE blocked',req.method,path);record('unexpected-write');return reply({},405)}
   if(path===base)return reply({items:[shop]});
   if(path.endsWith('/orders/search')||path===shopPath+'/orders'){
     record('orders');return reply({items:[order],has_more:false,query:q.q,store_filter:path.split('/')[4],site_filter:q.site,purchase_filter:q.purchase});
