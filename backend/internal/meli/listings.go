@@ -377,6 +377,7 @@ func (s *Service) fetchListingDetail(ctx context.Context, token, seller string, 
 	if json.Unmarshal(body, &item) != nil || !validDetailFieldShapes(item) {
 		return listingDetail{}, "detail_field_format", ErrListingResponse
 	}
+	item.NetProceeds = confirmedHistoryProceeds(item, status)
 	item.Partial = status == http.StatusPartialContent
 	item.CatalogEvidence = cachedCatalogEvidence(status, scope, id, seller, body)
 	if item.CatalogEvidence != "unknown" {
@@ -436,6 +437,10 @@ type listingDetail struct {
 	Attributes json.RawMessage `json:"attributes,omitempty"`
 	Variations json.RawMessage `json:"variations,omitempty"`
 	Markets    json.RawMessage `json:"marketplace_items,omitempty"`
+	// Auxiliary facts from the same authorized item GET; malformed values
+	// are ignored rather than aborting an otherwise valid synchronization.
+	SoldQuantity publicationHistoryCount     `json:"sold_quantity,omitempty"`
+	NetProceeds  *publicationHistoryProceeds `json:"net_proceeds,omitempty"`
 }
 
 // listingTags accepts only affirmative strings from malformed arrays. A mixed

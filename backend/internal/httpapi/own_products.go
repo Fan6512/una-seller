@@ -395,7 +395,7 @@ func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFun
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		records, err := service.PublicationHistory(ctx, owner, strings.TrimSpace(q.Get("q")), q.Get("state"), offset)
+		records, err := service.PublicationHistoryWithItems(ctx, owner, strings.TrimSpace(q.Get("q")), q.Get("state"), offset)
 		if err != nil {
 			writeError(w, 503, "publication history unavailable")
 			return
