@@ -10,6 +10,7 @@ import { buildVariantCombinationPreview } from "./variantCombinationPreview";
 import { toggleVariantImage, renameVariantAttribute, planSecondaryImageReuse, planVariantBatch, type VariantBatchKind, type VariantSkuMode } from "./editorUx";
 import { Tooltip } from "./uiInteractions";
 import ListingGalleryWall from "./ListingGalleryWall";
+import LocalBackgroundEditor from "./LocalBackgroundEditor";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useTitlePreference } from "./titleModePreference";
 import "./listingEditorTabs.css";
@@ -850,6 +851,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
+      {activeTab==="images"&&<LocalBackgroundEditor/>}
       {renderManagedImages?renderManagedImages(activeTab==="images"):
         <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
           active={activeTab==="images"}/>}
