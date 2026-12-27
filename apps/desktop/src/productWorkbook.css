@@ -1,0 +1,8 @@
+.product-excel-panel{display:grid;gap:12px;max-width:100%;overflow-wrap:anywhere}
+.product-excel-panel form,.product-excel-panel section[aria-label="导出"]{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.product-excel-panel fieldset,.product-excel-diff{max-height:27vh;overflow:auto;border:1px solid var(--ui-control-border);padding:8px}
+.product-excel-item,.product-excel-panel small{display:block}
+.product-excel-panel label,.product-excel-panel a{margin-inline-end:6px}
+.product-excel-panel table{border-collapse:collapse;width:100%;font-size:.875rem}
+.product-excel-panel td,.product-excel-panel th{text-align:start;vertical-align:top;border-bottom:1px solid var(--ui-control-border);padding:4px;white-space:pre-wrap}
+.product-excel-panel p{margin:0}

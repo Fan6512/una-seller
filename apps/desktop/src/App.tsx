@@ -40,6 +40,7 @@ import OperationsPage from "./OperationsPage";
 import AfterSalesPage from "./AfterSalesPage";
 import WorkingDraftEditor from "./WorkingDraftEditor";
 import OwnProductsPage from "./OwnProductsPage";
+import { ProductWorkbookAction } from "./ProductWorkbookAction";
 import ProductGroupsPage from "./ProductGroupsPage";
 import { approveCollection } from "./ownProducts";
 import { approvalBlockReason, closeRequestDecision, countApprovalOutcomes, createLeaveGuard, WINDOW_DESTROY_TIMEOUT_MS, type ApprovalOutcome } from "./workbenchRules";
@@ -820,6 +821,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             <button type="button" role="tab" aria-selected={workspaceTab==="groups"} onClick={()=>workspaceTab!=="groups"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("groups");})}>同款组</button>
             <button type="button" role="tab" aria-selected={workspaceTab==="products"} onClick={()=>workspaceTab!=="products"&&requestLeave(()=>{setChecked(new Set());setWorkspaceTab("products");})}>产品箱</button>
           </div>
+          {workspaceTab==="products" && <ProductWorkbookAction accountId={accountId} disabled={ownDirty} />}
           {workspaceTab==="groups" && <div className="workbench-header-actions" ref={setGroupHeaderActions} />}
           {workspaceTab==="inbox" && <>
             <WorkbenchViewControls view={inboxSplit.view} onChange={inboxSplit.setView} detailAvailable={detailAvailable} />

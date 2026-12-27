@@ -1105,6 +1105,9 @@ jobs:
       - name: Verify Chrome executable discovery
         run: node --test tests/chromeExecutable.test.mjs
 
+      - name: Verify offline Excel product workbook in Chrome
+        run: node --test tests/productWorkbook.test.mjs
+
       - name: Verify after-sales conversation and CS-05 in Chrome
         run: |
           set -euo pipefail
