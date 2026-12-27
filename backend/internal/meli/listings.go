@@ -378,6 +378,10 @@ func (s *Service) fetchListingDetail(ctx context.Context, token, seller string, 
 		return listingDetail{}, "detail_field_format", ErrListingResponse
 	}
 	item.Partial = status == http.StatusPartialContent
+	item.CatalogEvidence = cachedCatalogEvidence(status, scope, id, seller, body)
+	if item.CatalogEvidence != "unknown" {
+		item.CatalogObservedAt = catalogObservedAt(time.Now().UTC().Format(time.RFC3339))
+	}
 	return item, "", nil
 }
 
@@ -400,6 +404,9 @@ func validDetailFieldShapes(item listingDetail) bool {
 }
 
 type listingDetail struct {
+	CatalogEvidence   catalogEvidence   `json:"una_catalog_evidence,omitempty"`
+	CatalogObservedAt catalogObservedAt `json:"una_catalog_observed_at"`
+
 	Partial        bool            `json:"partial"`
 	SitelessID     *string         `json:"siteless_user_product_id,omitempty"`
 	SitelessFamily *json.Number    `json:"siteless_family_id,omitempty"`
