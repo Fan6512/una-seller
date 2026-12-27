@@ -2,6 +2,7 @@ name: Windows isolated business QA
 on:
   push:
     branches: [qa/windows-webview2-d446ce30]
+    paths: [.github/workflows/windows-business-qa.yml, scripts/ci/qa-loopback.mjs, scripts/ci/qa-ui.ps1]
 permissions:
   actions: read
   contents: read

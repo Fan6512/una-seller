@@ -1,0 +1,43 @@
+name: Windows recovery and procurement
+on:
+  push:
+    branches: [qa/windows-webview2-d446ce30]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  packaged:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify disposable pair and install candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$env:GITHUB_REPOSITORY/actions/artifacts/17988887758/zip > pair.zip
+          if ((Get-FileHash pair.zip).Hash -ne '36971e3ed40321bffaad52ceb4f6f1cea9678555d47e1384a1d0ef118929a4aa') { throw 'Archive mismatch' }
+          Expand-Archive pair.zip pair
+          7z x pair/Una-Seller_1.0.0-beta.6_x64-setup.exe -oextracted 'una-seller.exe' -y
+          if ($LASTEXITCODE -ne 0) { throw 'Missing NSIS payload' }
+          $dir = "$env:RUNNER_TEMP\UnaQA"
+          $p = Start-Process .\pair\Una-Seller_1.0.0-beta.6_x64-setup.exe -ArgumentList "/S /D=$dir" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Install failed' }
+      - name: Native UI and loopback services
+        run: |
+          $client = "$env:RUNNER_TEMP\UnaQA\una-seller.exe"
+          $runtimes = @(Get-ChildItem "${env:ProgramFiles(x86)}\Microsoft\EdgeWebView\Application\*\msedgewebview2.exe")
+          if (!$runtimes.Count) { throw 'Missing WebView2' }
+          foreach ($path in @($client) + $runtimes.FullName) {
+            New-NetFirewallRule -DisplayName QAOffline -Direction Outbound -Program $path -RemoteAddress Internet -Action Block | Out-Null
+          }
+          node scripts/ci/qa-recovery.mjs
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-recovery-evidence
+          path: evidence/
+          retention-days: 7
+          if-no-files-found: error
