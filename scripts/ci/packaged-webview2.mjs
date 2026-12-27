@@ -51,10 +51,11 @@ async function click(selector){
 try{
   let count=0;
   const page=await until('WebView2 target',async()=>{
-    const list=await fetch('http://127.0.0.1:9322/json/list').then(r=>r.json()).catch(()=>[]);
+    const list=await fetch('http://127.0.0.1:9322/json').then(r=>r.json()).catch(e=>{if(count%20===18)console.log(e.message,e.cause?.code);return []});
     if(++count%20===0){
+      console.log('Version',await fetch('http://127.0.0.1:9322/json/version').then(r=>r.json()).then(v=>v.Browser).catch(e=>e.message));
       console.log('Targets',list.map(t=>[t.type,t.url.split('?')[0].slice(0,90)]));
-      console.log(spawnSync('powershell',['-NoProfile','-Command','Get-Process msedgewebview2,una-seller -EA SilentlyContinue | select Id,ProcessName,MainWindowTitle | Format-Table'],{encoding:'utf8'}).stdout);
+      console.log(spawnSync('powershell',['-NoProfile','-Command',`Get-CimInstance Win32_Process -Filter "Name=\'msedgewebview2.exe\'" | % { [regex]::Matches($_.CommandLine,"--(remote-debugging-port|proxy-server|webview-exe-name|type)=[^ ]+").Value }; netstat -ano | Select-String 9322`],{encoding:'utf8'}).stdout);
     }
     return list.find(t=>/^https?:\/\/tauri\.localhost\//.test(t.url));
   });
