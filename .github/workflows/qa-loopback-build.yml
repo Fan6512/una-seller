@@ -1,0 +1,98 @@
+name: QA synthetic signed pair
+on:
+  push:
+    branches: [qa/windows-webview2-d446ce30]
+    paths: [.github/workflows/qa-loopback-build.yml]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d446ce307d5b405bfe80ff50183a7aff04c79a4e
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.x'
+      - run: npm ci
+      - name: Synthetic baseline and candidate with disposable key
+        env:
+          VITE_API_BASE_URL: http://127.0.0.1:8787
+          VITE_SUPABASE_URL: http://127.0.0.1:8787
+          VITE_SUPABASE_PUBLISHABLE_KEY: fixture-only
+        run: |
+          $version = '1.0.0-beta.6'
+          $smoke = $true
+          $key = Join-Path $env:RUNNER_TEMP 'desktop-smoke.key'
+          $config = Join-Path $env:RUNNER_TEMP 'desktop-release.json'
+          try {
+            if ($smoke) {
+              $endpoint = 'http://127.0.0.1:14218/latest.json'
+              $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = [guid]::NewGuid().ToString('N')
+              npm exec -- tauri signer generate --ci -w $key -p $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD *> $null
+              if ($LASTEXITCODE -ne 0) { throw 'Could not generate ephemeral updater key.' }
+              $env:TAURI_SIGNING_PRIVATE_KEY = $key
+              $env:UPDATER_PUBLIC_KEY = Get-Content -LiteralPath "$key.pub" -Raw
+            }
+            if ([string]::IsNullOrWhiteSpace($env:UPDATER_PUBLIC_KEY) -or [string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+              throw 'Missing test key'
+            }
+            $publicKey = $env:UPDATER_PUBLIC_KEY.Trim()
+            $releaseConfig = @{
+              bundle = @{ createUpdaterArtifacts = $true }
+              plugins = @{ updater = @{
+                pubkey = $publicKey
+                requireSignedVersion = $true
+                endpoints = @($endpoint)
+                dangerousInsecureTransportProtocol = $smoke
+              }}
+            }
+            if ($smoke) {
+              Write-Output 'Isolated workflow_dispatch signed smoke loopback API QA CSP override'
+              $releaseConfig.app = (Get-Content src-tauri/tauri.loopback-qa.conf.json -Raw | ConvertFrom-Json).app
+            }
+            $releaseConfig.version = '1.0.0-beta.5'
+            $releaseConfig | ConvertTo-Json -Depth 6 | Set-Content $config
+            npm run tauri:build -- --bundles nsis --config $config -- --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Synthetic baseline build failed' }
+            $out = "$env:RUNNER_TEMP/desktop-release"
+            New-Item -ItemType Directory -Path $out | Out-Null
+            Move-Item src-tauri/target/release/bundle/nsis/*_x64-setup.exe "$out/baseline.exe"
+            $releaseConfig.version = $version
+            $releaseConfig | ConvertTo-Json -Depth 6 | Set-Content $config
+            npm run tauri:build -- --bundles nsis --config $config -- --locked
+            if ($LASTEXITCODE -ne 0) { throw 'Signed NSIS build failed.' }
+          } finally {
+            if ($smoke) {
+              foreach ($file in @($key, "$key.pub")) {
+                if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+              }
+            }
+          }
+          $installer = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*_x64-setup.exe)
+          if ($installer.Count -ne 1 -or !(Test-Path -LiteralPath ($installer[0].FullName + '.sig') -PathType Leaf)) {
+            throw 'Expected exactly one signed x64 NSIS installer.'
+          }
+          $payload = Join-Path $env:RUNNER_TEMP 'desktop-release'
+
+          $asset = Join-Path $payload "Una-Seller_${version}_x64-setup.exe"
+          Copy-Item -LiteralPath $installer[0].FullName -Destination $asset
+          Copy-Item -LiteralPath ($installer[0].FullName + '.sig') -Destination ($asset + '.sig')
+          Set-Content -Path (Join-Path $payload 'updater.pub.b64') -Value $publicKey -NoNewline
+          if ($smoke) {
+            Copy-Item src-tauri/target/release/una-seller.exe -Destination $payload
+          }
+
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: synthetic-qa-only
+          path: ${{ runner.temp }}/desktop-release/
+          retention-days: 1
+          if-no-files-found: error
