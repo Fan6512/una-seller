@@ -86,15 +86,7 @@ try {
   $combo.SetFocus();Keys '{HOME}'
   Hit '^打开产品箱商品 QA Orange$'
   Set-Clipboard -Value 'reset'
-  Hit '^复制编号
-  Capture restored
-} catch {
-  if($root){try{Capture failure}catch{}}
-  throw
-} finally {
-  Get-Process una-seller -ErrorAction SilentlyContinue | Stop-Process -Force
-}
-
+  Hit '^复制编号$'
   if((Get-Clipboard -Raw).Trim() -ne '96001234'){throw 'Restored number mismatch'}
   Write-Host 'PASS original product number retained'
   Capture restored
