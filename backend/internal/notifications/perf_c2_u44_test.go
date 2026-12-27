@@ -119,7 +119,7 @@ type perfC2U44CombinedSink struct {
 	minCommitBudgetNS       atomic.Int64
 	nextAttempt             atomic.Int32
 
-	issued, acquireFailed, beginFailed, begun atomic.Int64
+	issued, acquireFailed, acquiredNoBegin, beginFailed, begun atomic.Int64
 
 	mu      sync.Mutex
 	ledger  []perfC2U44AttemptRecord
@@ -178,12 +178,13 @@ func (s *perfC2U44CombinedSink) enqueue(ctx context.Context, e Event) error {
 		return errC2PrecommitBudget
 	}
 	defer func() { <-s.gate }()
+	beginBefore := cutoff
 	for {
-		if prep.Err() != nil || !time.Now().Before(cutoff) {
+		if prep.Err() != nil || !time.Now().Before(beginBefore) {
 			s.recordTiming(timing)
 			return errC2PrecommitBudget
 		}
-		retry, err, at := s.attempt(ctx, prep, cutoff, e, scope)
+		retry, err, at := s.attempt(ctx, prep, cutoff, beginBefore, e, scope)
 		timing.Acquire += at.Acquire
 		timing.Admission += at.Admission
 		timing.ReceiptSQL += at.ReceiptSQL
@@ -195,6 +196,8 @@ func (s *perfC2U44CombinedSink) enqueue(ctx context.Context, e Event) error {
 			return err
 		}
 		// A busy probe has explicitly rolled back and returned its connection.
+		// Match U4.2: no new BEGIN in the final partial probe interval.
+		beginBefore = cutoff.Add(-perfC2ProbeBackoff)
 		// This bounded backoff never holds a transaction or a pool connection.
 		timer := time.NewTimer(perfC2ProbeBackoff)
 		select {
@@ -215,7 +218,7 @@ func (s *perfC2U44CombinedSink) recordUnconfirmedRollback(attemptID int32, scope
 	})
 }
 
-func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.Time, e Event, scope perfIdentity) (bool, error, perfC2U44AttemptTiming) {
+func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff, beginBefore time.Time, e Event, scope perfIdentity) (bool, error, perfC2U44AttemptTiming) {
 	var timing perfC2U44AttemptTiming
 	attemptID := s.nextAttempt.Add(1)
 	s.issued.Add(1)
@@ -233,6 +236,13 @@ func (s *perfC2U44CombinedSink) attempt(ctx, prep context.Context, cutoff time.T
 	perfC2Max(&s.peakActive, s.active.Add(1))
 	defer s.active.Add(-1)
 	defer conn.Release()
+	// Checkout is not a dispatched BEGIN. Account for this attempt separately
+	// from failed checkout and from an invoked but unconfirmed BEGIN.
+	if prep.Err() != nil || !time.Now().Before(beginBefore) {
+		s.acquiredNoBegin.Add(1)
+		s.record(perfC2U44AttemptRecord{Attempt: attemptID, Identity: scope, Epoch: s.epoch, Kind: "acquired_no_begin"})
+		return false, errC2PrecommitBudget, timing
+	}
 	tx, err := conn.Begin(prep)
 	if err != nil {
 		s.beginFailed.Add(1)
@@ -464,7 +474,7 @@ func (s *perfC2U44CombinedSink) assertEvidence(t *testing.T, name string) {
 	}
 	ledger := s.snapshotLedger()
 	seen := make(map[int32]bool, len(ledger))
-	var acquiredFailed, beginFailed, begun, committed, commitUnknown, credentialWritten int64
+	var acquiredFailed, acquiredNoBegin, beginFailed, begun, committed, commitUnknown, credentialWritten int64
 	for _, rec := range ledger {
 		if seen[rec.Attempt] {
 			t.Fatalf("duplicate attempt terminal: %d", rec.Attempt)
@@ -473,6 +483,11 @@ func (s *perfC2U44CombinedSink) assertEvidence(t *testing.T, name string) {
 		switch rec.Kind {
 		case "acquire_no_connection":
 			acquiredFailed++
+		case "acquired_no_begin":
+			acquiredNoBegin++
+			if rec.CredentialWritten || rec.Outcome != "" || rec.CredentialOutcome != "" {
+				t.Fatal("attempt without BEGIN recorded a credential or outcome")
+			}
 		case "begin_unconfirmed_unknown":
 			beginFailed++
 		case "committed":
@@ -492,15 +507,15 @@ func (s *perfC2U44CombinedSink) assertEvidence(t *testing.T, name string) {
 		}
 	}
 	if int64(len(ledger)) != s.issued.Load() || acquiredFailed != s.acquireFailed.Load() ||
-		beginFailed != s.beginFailed.Load() || begun != s.begun.Load() ||
-		acquiredFailed+beginFailed+begun != s.issued.Load() ||
+		acquiredNoBegin != s.acquiredNoBegin.Load() || beginFailed != s.beginFailed.Load() || begun != s.begun.Load() ||
+		acquiredFailed+acquiredNoBegin+beginFailed+begun != s.issued.Load() ||
 		committed != s.commitOK.Load() || commitUnknown != s.commitErrors.Load() ||
 		committed+commitUnknown != s.commitStarted.Load() || credentialWritten != s.credentialInserted.Load() {
-		t.Fatalf("attempt ledger conservation: issued=%d rows=%d acquire_failed=%d begin_failed=%d begun=%d committed=%d commit_unknown=%d credential_written=%d",
-			s.issued.Load(), len(ledger), acquiredFailed, beginFailed, begun, committed, commitUnknown, credentialWritten)
+		t.Fatalf("attempt ledger conservation: issued=%d rows=%d acquire_failed=%d acquired_no_begin=%d begin_failed=%d begun=%d committed=%d commit_unknown=%d credential_written=%d",
+			s.issued.Load(), len(ledger), acquiredFailed, acquiredNoBegin, beginFailed, begun, committed, commitUnknown, credentialWritten)
 	}
-	t.Logf("C2 P1 attempt conservation issued=%d acquire_failed=%d begin_failed=%d begun=%d committed=%d commit_unknown=%d credential_written=%d",
-		s.issued.Load(), acquiredFailed, beginFailed, begun, committed, commitUnknown, credentialWritten)
+	t.Logf("C2 P1 attempt conservation issued=%d acquire_failed=%d acquired_no_begin=%d begin_failed=%d begun=%d committed=%d commit_unknown=%d credential_written=%d",
+		s.issued.Load(), acquiredFailed, acquiredNoBegin, beginFailed, begun, committed, commitUnknown, credentialWritten)
 	minBudget := time.Duration(s.minCommitBudgetNS.Load())
 	if s.commitStarted.Load() > 0 && minBudget < perfC2CommitReserve {
 		t.Fatalf("U4.4 commit reserve violated: %s", minBudget)
@@ -603,6 +618,8 @@ func perfC2U44Combined(t *testing.T) {
 	defer cleanStores(t, ctx, p)
 	mustExec(t, ctx, p, perfC2U44CredentialTable)
 	defer mustExec(t, ctx, p, "DROP TABLE public.perf_c2_u44_attempt")
+
+	t.Run("begin_boundary", func(t *testing.T) { perfC2U44BeginBoundary(t, ctx, p) })
 
 	// A failed ROLLBACK must retain a complete attempt record and remain
 	// distinct from a confirmed rollback in downstream evidence classification.
@@ -759,7 +776,7 @@ func perfC2U44Combined(t *testing.T) {
 						if state != "accepted_new" {
 							t.Fatalf("committed attempt credential=%s", state)
 						}
-					case "busy_rollback", "precommit_budget_rollback", "rollback_unconfirmed_unknown", "acquire_no_connection", "begin_unconfirmed_unknown", "error_rollback_confirmed":
+					case "busy_rollback", "precommit_budget_rollback", "rollback_unconfirmed_unknown", "acquire_no_connection", "acquired_no_begin", "begin_unconfirmed_unknown", "error_rollback_confirmed":
 						if state != "absent_unknown" {
 							t.Fatalf("rolled back attempt left credential: %s", state)
 						}

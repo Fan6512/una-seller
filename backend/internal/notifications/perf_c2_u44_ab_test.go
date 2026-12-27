@@ -67,6 +67,10 @@ func perfC2U44CredentialEvidenceClass(kind, expected, state string) string {
 		if state == "absent_unknown" {
 			return "no_transaction_absent"
 		}
+	case "acquired_no_begin":
+		if expected == "" && state == "absent_unknown" {
+			return "no_transaction_absent"
+		}
 	case "rollback_unconfirmed_unknown", "commit_unknown", "server_error_client_deadline_unknown", "begin_unconfirmed_unknown":
 		if expected != "" && state == expected {
 			return "unknown_present"
@@ -103,6 +107,9 @@ func TestPERFC2U44CredentialEvidenceClassification(t *testing.T) {
 	}{
 		{"committed", "accepted_new", "accepted_new", "committed"},
 		{"acquire_no_connection", "", "absent_unknown", "no_transaction_absent"},
+		{"acquired_no_begin", "", "absent_unknown", "no_transaction_absent"},
+		{"acquired_no_begin", "", "inflight_unknown", "invalid"},
+		{"acquired_no_begin", "accepted_new", "accepted_new", "invalid"},
 		{"begin_unconfirmed_unknown", "", "absent_unknown", "unknown_absent"},
 		{"error_rollback_confirmed", "", "absent_unknown", "confirmed_rollback_absent"},
 		{"busy_rollback", "", "absent_unknown", "confirmed_rollback_absent"},
