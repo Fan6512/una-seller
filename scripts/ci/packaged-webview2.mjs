@@ -3,6 +3,14 @@ import {mkdirSync,writeFileSync} from 'node:fs';
 import {setTimeout as sleep} from 'node:timers/promises';
 import assert from 'node:assert/strict';
 
+const fs=await import('node:fs');
+const installed=fs.readFileSync(process.argv[2]);
+const original=fs.readFileSync(process.argv[3] || 'candidate/una-seller.exe');
+const offset=10066808;
+assert.equal(original.toString('ascii',offset,offset+3),'UNK');
+original.write('NSS',offset);
+assert(installed.equals(original),'unexpected standalone difference');
+console.log('PASS exact UNK to NSS delta');
 mkdirSync('evidence',{recursive:true});
 const app=spawn(process.argv[2],[],{stdio:'ignore',env:{...process.env,
   WEBVIEW2_USER_DATA_FOLDER:process.env.RUNNER_TEMP+'\\qa-profile',
@@ -41,9 +49,14 @@ async function click(selector){
     await send('Input.dispatchMouseEvent',{type,...point,button:'left',clickCount:1});
 }
 try{
+  let count=0;
   const page=await until('WebView2 target',async()=>{
     const list=await fetch('http://127.0.0.1:9322/json/list').then(r=>r.json()).catch(()=>[]);
-    return list.find(t=>t.type==='page'&&/^https?:\/\/tauri\.localhost\//.test(t.url));
+    if(++count%20===0){
+      console.log('Targets',list.map(t=>[t.type,t.url.split('?')[0].slice(0,90)]));
+      console.log(spawnSync('powershell',['-NoProfile','-Command','Get-Process msedgewebview2,una-seller -EA SilentlyContinue | select Id,ProcessName,MainWindowTitle | Format-Table'],{encoding:'utf8'}).stdout);
+    }
+    return list.find(t=>/^https?:\/\/tauri\.localhost\//.test(t.url));
   });
   ws=new WebSocket(page.webSocketDebuggerUrl);
   ws.onmessage=({data})=>{
@@ -74,6 +87,27 @@ try{
   await until('offline recovery',()=>evaluate('document.querySelector(".login-error")?.textContent.includes("无法连接") && !document.querySelector(".login-submit").disabled'));
   await shot('offline');
   console.log('PASS blocked network error and retry enabled');
+  // Disposable fixture profile only. No real auth provider or API is attached.
+  const fixture={access_token:'fixture',refresh_token:'fixture',expires_at:Math.floor(Date.now()/1000)+600,
+    user:{id:'00000000-0000-4000-8000-000000000001',email:'qa@example.invalid'}};
+  await evaluate('localStorage.setItem("una-seller.auth.v1",'+JSON.stringify(JSON.stringify(fixture))+')');
+  await send('Page.reload');
+  for(const [name,label] of Object.entries({orders:'订单管理',published:'已刊登商品',history:'刊登记录',workspace:'工作台'})){
+    const selector='button[aria-label="'+label+'"]';
+    await until(name,()=>evaluate('!!document.querySelector('+JSON.stringify(selector)+')'));
+    await click(selector);
+    await until(label,()=>evaluate('document.querySelector('+JSON.stringify(selector)+')?.getAttribute("aria-current")==="page"'));
+    await sleep(400);
+    await shot(name);
+    console.log('PASS offline navigation',name);
+  }
+  const tab=await evaluate(`Array.from(document.querySelectorAll('button[role=tab]')).findIndex(e=>e.textContent==='产品箱')`);
+  assert(tab>=0);
+  await evaluate('document.querySelectorAll("button[role=tab]")['+tab+'].click()');
+  await until('products',()=>evaluate(`[...document.querySelectorAll('button[aria-selected=true]')].some(b=>b.textContent==='产品箱')`));
+  await sleep(500);
+  await shot('products');
+  console.log('PASS offline products tab');
 }finally{
   ws?.close();
   if(app.pid)spawnSync('taskkill',['/pid',String(app.pid),'/t','/f']);
