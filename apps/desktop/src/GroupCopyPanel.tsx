@@ -1,8 +1,9 @@
+import GroupBatchCandidates from "./GroupBatchCandidates";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { authLifetime } from "./auth";
 import {
   getProductGroup, updateGroupCopy, type ProductGroup, type GroupCopyCandidates,
-  type GroupCopyCandidate, type GroupCopyStep, type GroupCopyRequest, type GroupCopyValue,
+  type GroupCopyCandidate, type GroupCopyStep, type GroupCopyRequest, type GroupCopyValue, type GroupCopyBatchTarget,
 } from "./collections";
 import type { WorkbenchSaveAction } from "./workbenchGuard";
 
@@ -72,22 +73,32 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
   }, [onBusyChange, onDirtyChange]);
   useLayoutEffect(() => { onDirtyChange(!!edit || readback); }, [edit, readback, onDirtyChange]);
 
-  async function request(operation: GroupCopyRequest["operation"], nextTarget: Target, value?: GroupCopyValue) {
-    if (disabled || active.current || readback || !members.length || (nextTarget.step === "titles" && !nextTarget.source)) return false;
+  async function request(operation: "generate" | "save" | "adopt", nextTarget: Target, value?: GroupCopyValue) {
+    return performRequest({
+      operation, step: nextTarget.step, expected_revision: group.revision,
+      ...(nextTarget.source ? { source_product_id: nextTarget.source } : {}),
+      ...(value ? { value } : {}),
+    });
+  }
+
+  function adoptBatch(targets: GroupCopyBatchTarget[]) {
+    if (edit || targets.length < 2 || targets.length > 7) return;
+    void performRequest({operation: "adopt_batch", step: "batch", expected_revision: group.revision, targets});
+  }
+
+  async function performRequest(input: GroupCopyRequest) {
+    const operation = input.operation;
+    if (disabled || active.current || readback || !members.length || (input.step === "titles" && !input.source_product_id)) return false;
     const controller = new AbortController();
     const session = authLifetime();
     active.current = controller;
     setBusy(true); onBusyChange(true); setWritePending(true); setCancelledWait(false); setFailure(""); setNotice("");
     try {
-      const result = await updateGroupCopy(group.id, {
-        operation, step: nextTarget.step, expected_revision: group.revision,
-        ...(nextTarget.source ? { source_product_id: nextTarget.source } : {}),
-        ...(value ? { value } : {}),
-      }, AbortSignal.any([controller.signal, session, AbortSignal.timeout(60_000)]));
+      const result = await updateGroupCopy(group.id, input, AbortSignal.any([controller.signal, session, AbortSignal.timeout(60_000)]));
       if (controller.signal.aborted || session.aborted) return false;
       onGroup(result.group);
       setEdit(null);
-      setNotice(operation === "adopt" ? "已在同款组采纳，并未修改来源或产品箱商品。"
+      setNotice(operation === "adopt" || operation === "adopt_batch" ? "已在同款组采纳，并未修改来源或产品箱商品。"
         : operation === "generate" ? "候选已生成并保存。" : "编辑已保存；可重新核对并采纳。");
       return true;
     } catch (error) {
@@ -241,6 +252,8 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
         {fields(reference, false)}
         <button type="button" className="refresh-button" disabled={busy} onClick={() => void copyText(reference, true)}>复制参考文案</button>
       </>}
+      {candidates && !edit && <GroupBatchCandidates key={[group.id,group.revision,group.input_digest,group.facts_version].join(":")}
+        group={group} candidates={candidates} locked={locked || !!edit} onAdopt={adoptBatch}/>}
       {edit && <fieldset className="product-group-procurement">
         <legend>本地候选编辑</legend>
         {!editFresh && <p role="alert">事实或英文版本已变化。当前编辑仅供手动复制，不可保存到新版候选。</p>}
