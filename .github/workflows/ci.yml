@@ -1127,6 +1127,9 @@ jobs:
       - name: Verify local image editing and PNG download in Chrome
         run: node --experimental-strip-types --test tests/localImageEdit.test.mjs tests/localImageEditorUi.test.mjs
 
+      - name: Verify local pure background removal and PNG download in Chrome
+        run: node --experimental-strip-types --test tests/localBackground.test.mjs tests/localBackgroundEditorUi.test.mjs
+
       - name: Verify operating reminder preferences and test dispatch in Chrome
         run: node --test tests/operatingReminderUi.test.mjs
 

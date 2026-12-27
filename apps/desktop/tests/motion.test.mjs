@@ -37,7 +37,7 @@ test("motion tokens and reduced motion are shared and loaded after workbench sty
   assert.match(css, /--motion-ease:\s*cubic-bezier/);
   assertReducedMotion(css);
   assert.ok(read("main.tsx").indexOf('import "./motion.css"') > read("main.tsx").indexOf('import "./workbench.css"'));
-  for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css", "operations.css", "operationsInformation.css", "localImageEditor.css", "productWorkbook.css"]) {
+  for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css", "operations.css", "operationsInformation.css", "localImageEditor.css", "productWorkbook.css", "localBackgroundEditor.css"]) {
     assert.doesNotMatch(read(file), /\b(?:animation|transition)\s*:/, file);
   }
 });
@@ -78,7 +78,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
   "publicationHistory.css", "publishedListings.css", "operations.css", "operationsInformation.css", "accountSettings.css",
-  "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css", "afterSales.css", "localImageEditor.css", "productWorkbook.css"];
+  "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css", "afterSales.css", "localImageEditor.css", "productWorkbook.css", "localBackgroundEditor.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));
 function luminance(hex) {
@@ -163,6 +163,20 @@ test("DS-08 local image editor uses the shared modal, bounded preview and access
   assert.match(editor, /e\.nativeEvent\.isComposing[^\n]*e\.target instanceof HTMLInputElement[^\n]*e\.target instanceof HTMLSelectElement/);
   assert.match(editor, /disabled=\{compare\|\|pending\|\|!!issue\|\|!!paintFault\|\|busy\}/);
   assert.match(editor, /role="status"/);
+});
+
+test("IMG-02 pure background tool uses local semantic styles and shared modal controls",()=>{
+  const css=read("localBackgroundEditor.css"),editor=read("LocalBackgroundEditor.tsx");
+  assert.match(css,/\.una-dialog:has\(\.background-editor\)\s*\{[^}]*width:\s*min\(940px,\s*calc\(100vw\s*-\s*32px\)\)/);
+  assert.match(css,/\.background-preview\s*\{[^}]*background-color:\s*var\(--ui-surface\)[^}]*background-image:\s*repeating-conic-gradient\(var\(--ui-outline\)/);
+  assert.match(css,/\.background-preview canvas\s*\{[^}]*max-width:\s*100%[^}]*max-height:\s*40vh[^}]*object-fit:\s*contain/);
+  assert.match(css,/@media\s*\(max-width:\s*680px\)\s*\{\s*\.background-previews,\.background-fields\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;?\s*\}/);
+  assert.doesNotMatch(css,/#[\da-f]{3,8}\b|\b(?:animation|transition|will-change|filter)\s*:|outline\s*:\s*(?:none|0\b)/i);
+  assert.match(editor,/import \{ Button, Field, NumberInput, Select \} from "\.\/ui"/);
+  assert.match(editor,/import \{ Dialog \} from "\.\/uiInteractions"/);
+  assert.match(editor,/<Dialog open title="本地背景去除（纯色）"[\s\S]*?returnFocusRef=\{trigger\}/);
+  assert.match(editor,/aria-label="原图预览"/);assert.match(editor,/aria-label="背景去除预览"/);
+  assert.match(editor,/disabled=\{busy\|\|!selection\?\.removed\|\|!selection\?\.remaining\|\|!!paintError\}/);
 });
 
 test("DS-02 tracked desktop inventory evidence in repository CI", { skip: process.env.GITHUB_ACTIONS !== "true" }, () => {
