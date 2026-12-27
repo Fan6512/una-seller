@@ -94,7 +94,7 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
     title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
     EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed'), published_listing_source,
     COALESCE((SELECT COALESCE(NULLIF(BTRIM(c.display_name),''),NULLIF(BTRIM(c.nickname),''),'')
-        FROM app.meli_store_connections c WHERE c.owner_user_id=$2::uuid
+        FROM app.meli_store_connections c WHERE c.owner_user_id=$2::uuid AND c.unbound_at IS NULL
         AND c.id::text=p.published_listing_source->>'store_id'
         AND c.seller_id=p.published_listing_source->>'merchant_id'),'')
     FROM app.own_products p WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).

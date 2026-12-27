@@ -814,12 +814,34 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 			t.Fatalf("purchase present=%v, want %v: %v", found, want, e)
 		}
 	}
+	// A configured allowlist is necessary but not sufficient. Both the
+	// ordinary and exclusive transactions must refuse an archived UUID.
+	policy, e := newCopyAccessPolicy(1, []copyAccessPair{{owner1, store.ID}})
+	if e != nil {
+		t.Fatal(e)
+	}
+	checkCopyStore := func(archived bool) {
+		t.Helper()
+		for _, exclusive := range []bool{false, true} {
+			tx, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = policy.lockStoresMode(ctx, tx, owner1, []string{store.ID}, ErrCopyTaskNotFound, exclusive)
+			_ = tx.Rollback(ctx)
+			if (archived && !errors.Is(err, ErrCopyTaskNotFound)) || (!archived && err != nil) {
+				t.Fatalf("copy membership archived=%v exclusive=%v: %v", archived, exclusive, err)
+			}
+		}
+	}
+	checkCopyStore(false) // Disconnected but not unbound: preserve existing semantics.
 	seedPurchase(store.ID)
 	lateGrant := startGrant(owner1)
 	staleGrant := startGrant(owner1)
 	if e := service.Unbind(ctx, owner1, store.ID, version); e != nil {
 		t.Fatal(e)
 	}
+	checkCopyStore(true)
 	if _, e := staleGrant(); !errors.Is(e, ErrInvalidState) {
 		t.Fatalf("old grant: %v", e)
 	}
@@ -858,6 +880,36 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	}
 	checkPurchase(newStore.ID, false)
 	seedPurchase(newStore.ID)
+	// Both owners now have history for this seller. After the second release,
+	// an older state is stale globally, but a new grant may restore only its
+	// own UUID, never the other owner's history or old operational flags.
+	oldGrant := startGrant(owner1)
+	if err := service.Unbind(ctx, owner2, newStore.ID, newStore.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := oldGrant(); !errors.Is(err, ErrInvalidState) {
+		t.Fatalf("callback predating another owner's release: %v", err)
+	}
+	checkRestore := func(owner, id string) Store {
+		t.Helper()
+		restored, err := startGrant(owner)()
+		if err != nil || restored.ID != id || restored.OperationsEnabled || restored.MessagesEnabled ||
+			restored.PublicationEnabled || !restored.ReadOnlyProtection || restored.Status != "connected" {
+			t.Fatalf("archived owner restoration did not preserve identity and restrictions: %v", err)
+		}
+		return restored
+	}
+	firstAgain := checkRestore(owner1, store.ID)
+	if foreign, err := service.List(ctx, owner2); err != nil || len(foreign) != 0 {
+		t.Fatalf("foreign restoration exposed other owner's archive: %v", err)
+	}
+	if _, err := startGrant(owner2)(); !errors.Is(err, ErrSellerOwned) {
+		t.Fatalf("historical owner displaced current owner: %v", err)
+	}
+	if err := service.Unbind(ctx, owner1, firstAgain.ID, firstAgain.UpdatedAt); err != nil {
+		t.Fatal(err)
+	}
+	checkRestore(owner2, newStore.ID)
 	var expired time.Time
 	if e := db.QueryRow(ctx, "UPDATE app.meli_store_connections SET unbound_at=now()-interval '721 hours' WHERE id=$1 RETURNING unbound_at", store.ID).Scan(&expired); e != nil {
 		t.Fatal(e)

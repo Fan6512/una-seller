@@ -37,7 +37,8 @@ func prepareStoreBinding(ctx context.Context, tx pgx.Tx, owner, seller string, i
 	if !enabled {
 		return ErrInvalidState
 	}
-	// Reclaim the original UUID only inside the OAuth transaction. Never revive
+	// No former owner has priority over another. With no live binding, a fresh
+	// grant can recover only the requesting owner's eligible archive. Never revive
 	// old credentials, worker permissions or an archive past its recovery window.
 	_, err = tx.Exec(ctx, `UPDATE app.meli_store_connections SET seller_id=$1,archived_seller_id=NULL,unbound_at=NULL
  WHERE owner_user_id=$2::uuid AND archived_seller_id=$1 AND unbound_at>clock_timestamp()-interval '720 hours'`, seller, owner)
