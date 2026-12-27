@@ -3,6 +3,7 @@ import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSiteP
 import { useEffect, useState, type ReactNode } from "react";
 import OperationsInformationPanel, { useOperationsInformation } from "./OperationsInformationPanel";
 import { authLifetime } from "./auth";
+import FinanceReportPanel from "./FinanceReportPanel";
 import { cachedStores, storeRequest, watchStoreList, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import "./operations.css";
@@ -147,6 +148,7 @@ export default function OperationsPage({ onNavigate, availableVersion = null }: 
   const [loading,setLoading]=useState(false);
   const [refresh,setRefresh]=useState(0);
   const [bigScreen,setBigScreen]=useState(false);
+  const [finance,setFinance]=useState(false);
   const [screenError,setScreenError]=useState("");
   const information=useOperationsInformation();
   const stores=summary?.stores??[];
@@ -166,7 +168,7 @@ export default function OperationsPage({ onNavigate, availableVersion = null }: 
   useEffect(()=>{
     const controller=new AbortController(), lifetime=authLifetime();
     const timeout=setTimeout(()=>controller.abort(),15000);
-    const retire=()=>{setSummary(null);setLoadedScope("");setStoreNames({});setBigScreen(false);};
+    const retire=()=>{setSummary(null);setLoadedScope("");setStoreNames({});setBigScreen(false);setFinance(false);};
     lifetime.addEventListener("abort",retire,{once:true});
     let stopped=false;
     setLoading(true);setError("");
@@ -195,6 +197,7 @@ export default function OperationsPage({ onNavigate, availableVersion = null }: 
         </DesktopToolbarScope>
         <div className="operations-range" role="group" aria-label="订单日期范围">{dashboardRanges.map(range=><button key={range} type="button" aria-pressed={days===range} onClick={()=>setDays(range)}>{range===1?"今日":range+" 天"}</button>)}</div>
         <Button variant="outline" size="compact" loading={loading} onClick={()=>setRefresh(n=>n+1)}>刷新</Button>
+        <Button size="compact" variant="secondary" onClick={()=>{setScreenError("");setFinance(true);}}>财务报表</Button>
         <Button size="compact" onClick={()=>{setScreenError("");setBigScreen(true);}}>运营大屏</Button>
       </div>
     </div>
@@ -208,6 +211,7 @@ export default function OperationsPage({ onNavigate, availableVersion = null }: 
     {/* Keep one network/data owner; the presentation mode renders the same
       locally read snapshot, never starts a second polling loop or provider read. */}
     <DashboardView data={current} stale={!!error} onNavigate={navigate} storeLabel={displayStoreName} information={informationPanel()}/>
+    {finance&&<FinanceReportPanel initialStore={scope} initialSite={activeSite} initialFrom={current?.from_day} initialTo={current?.to_day} stores={stores} storeLabel={displayStoreName} onClose={()=>setFinance(false)} onError={setScreenError}/>}
     {bigScreen&&<Dialog open title={screenTitle(current)} description={"本地缓存 · 摘要读取 "+date(current?.checked_at)}
       onRequestClose={()=>setBigScreen(false)} onUnavailable={()=>{setBigScreen(false);setScreenError("当前环境不支持运营大屏，已保留普通视图。");}}
       onCloseFailure={()=>setScreenError("暂时无法关闭大屏，请稍后重试。")}>
