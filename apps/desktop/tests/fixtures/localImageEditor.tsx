@@ -2,7 +2,7 @@ import React from "react";
 import {createRoot} from "react-dom/client";
 import {flushSync} from "react-dom";
 import ListingGalleryWall from "../../src/ListingGalleryWall";
-import {decodeLocal} from "../../src/localImageEdit";
+import {decodeLocal,exportPng,imageProcessing,original} from "../../src/localImageEdit";
 import "../../src/styles.css";
 
 const report=window.fetch.bind(window);
@@ -33,7 +33,11 @@ async function run(){
   const src=document.createElement("canvas");src.width=3;src.height=2;
   const ctx=src.getContext("2d")!;ctx.fillStyle="#f00";ctx.fillRect(1,0,1,1);ctx.fillStyle="#0f0";ctx.fillRect(2,0,1,1);
   const file=new File([await blob(src)],"original.png",{type:"image/png"}), immutable=new Uint8Array(await file.arrayBuffer());
-  const jpg=await decodeLocal(new File([await blob(src,"image/jpeg")],"photo.jpg"));assert(jpg.width===3&&jpg.height===2,"JPEG geometry");jpg.close();
+  const jpeg=await blob(src,"image/jpeg");
+  const jpg=await decodeLocal(new File([jpeg],"photo.jpg"));assert(jpg.width===3&&jpg.height===2,"JPEG geometry");jpg.close();
+  let rejected=false;
+  try{await decodeLocal(new File([jpeg,jpeg],"joined.jpg"));}catch{rejected=true;}
+  assert(rejected&&!imageProcessing(),"concatenated JPEG must not reach decoder or retain lock");
   choose(file);await wait(()=>preview(),"image not mounted");
   assert(rgba(preview(),0,0)==="0,0,0,0","transparent source");
   field("裁剪宽","5000");assert(button("生成 PNG 副本").disabled&&button("应用到预览").disabled,"invalid crop/export");
@@ -56,6 +60,50 @@ async function run(){
   const d=document.querySelector("dialog[open]")!;
   flushSync(()=>d.dispatchEvent(new Event("cancel",{cancelable:true})));assert(button("继续编辑"),"keyboard cancel must protect dirty edits");
   click("继续编辑");click("关闭");click("放弃并关闭");assert(!document.querySelector("dialog[open]")&&document.activeElement===launcher,"cancel/focus restore");
+  // Delayed native decode, then close/reopen. Resource ownership survives UI epochs.
+  const nativeDecode=window.createImageBitmap;
+  let decodeCalls=0,releaseDecode:(()=>void)|undefined,oldBitmap:ImageBitmap|undefined;
+  window.createImageBitmap=(async (src:ImageBitmapSource)=>{
+    decodeCalls++;oldBitmap=await nativeDecode(src);
+    return new Promise<ImageBitmap>(resolve=>{releaseDecode=()=>resolve(oldBitmap!);});
+  }) as typeof window.createImageBitmap;
+  click("本地图片编辑");choose(file);
+  await wait(()=>releaseDecode,"deferred decoder never started");
+  click("关闭");click("本地图片编辑");
+  assert(input().disabled&&imageProcessing(),"reopened dialog admitted an in-flight decode");
+  choose(file);
+  let locked=false;try{await decodeLocal(file);}catch{locked=true;}
+  assert(locked&&decodeCalls===1,"decode single-flight violated");
+  releaseDecode!();await wait(()=>!input().disabled&&oldBitmap!.width===0,"stale decoded bitmap was retained or lock not released");
+  assert(!preview(),"stale decoder populated new session");
+  window.createImageBitmap=nativeDecode;
+  choose(file);await wait(()=>preview(),"fresh image could not load after stale decode");
+  const nativeEncode=HTMLCanvasElement.prototype.toBlob;
+  let encodeCalls=0, releaseEncode:(()=>void)|undefined;
+  HTMLCanvasElement.prototype.toBlob=function(callback,type,quality) {
+    encodeCalls++;nativeEncode.call(this,b=>{releaseEncode=()=>{releaseEncode=undefined;callback(b);};},type,quality);
+  };
+  click("生成 PNG 副本");await wait(()=>releaseEncode,"deferred encoder never started");
+  field("输出宽","4");click("应用到预览");
+  assert(button("生成 PNG 副本").disabled&&imageProcessing(),"changed params unlocked encoder early");
+  locked=false;try{await exportPng(oldBitmap!,original({width:3,height:2}));}catch(e){locked=String(e).includes("尚未结束");}
+  assert(locked&&encodeCalls===1,"encode single-flight violated");
+  releaseEncode!();await wait(()=>!button("生成 PNG 副本").disabled,"encode lock not released after invalidation");
+  assert(!document.querySelector("a[download]"),"old encoded result survived parameter change");
+  click("生成 PNG 副本");await wait(()=>releaseEncode,"second encoder did not start");
+  click("关闭");click("放弃并关闭");click("本地图片编辑");
+  assert(input().disabled&&imageProcessing(),"reopened dialog admitted encoding overlap");
+  choose(file);assert(encodeCalls===2,"reopened UI started unexpected encoder");
+  releaseEncode!();await wait(()=>!input().disabled,"encode lock not released after close");
+  assert(!preview()&&!document.querySelector("a[download]"),"stale encoded result populated new session");
+  choose(file);await wait(()=>preview(),"decode locked after encode complete");
+  HTMLCanvasElement.prototype.toBlob=function(callback){callback(null);};
+  click("生成 PNG 副本");
+  await wait(()=>!button("生成 PNG 副本").disabled&&document.querySelector("dialog[open] [role=alert]"),"failed encoding retained the slot");
+  assert(!imageProcessing()&&!document.querySelector("a[download]"),"failed encoder exposed output");
+  HTMLCanvasElement.prototype.toBlob=nativeEncode;
+  click("生成 PNG 副本");await wait(()=>document.querySelector("a[download]"),"fresh encoding unavailable");
+  click("关闭");
   const after=new Uint8Array(await file.arrayBuffer());assert(immutable.every((v,i)=>v===after[i])&&immutable.length===after.length,"source mutated");
   assert(writes===0,"network or gallery mutation");
   return {name,bytes:png.size};

@@ -1,7 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Button, Field, NumberInput, Select } from "./ui";
 import { Dialog } from "./uiInteractions";
-import { decodeLocal, drawEdit, exportPng, invalidEdit, original, record, redo, sameEdit, undo, type Edit, type History } from "./localImageEdit";
+import { decodeLocal, drawEdit, exportPng, imageProcessing, subscribeImageProcessing, invalidEdit, original, record, redo, sameEdit, undo, type Edit, type History } from "./localImageEdit";
 import "./localImageEditor.css";
 
 const controls = [
@@ -29,9 +29,10 @@ function Editor({trigger,onClose,onUnavailable}:{trigger:RefObject<HTMLButtonEle
   const [source,setSource]=useState<ImageBitmap|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
   const [dirty,setDirty]=useState(false),[confirm,setConfirm]=useState(false);
   const alive=useRef(true), active=useRef<ImageBitmap|null>(null), reading=useRef(false);
-  useEffect(()=>{alive.current=true;return ()=>{alive.current=false;active.current?.close();active.current=null;};},[]);
+  const processing=useSyncExternalStore(subscribeImageProcessing,imageProcessing);
+  useLayoutEffect(()=>{alive.current=true;return ()=>{alive.current=false;active.current?.close();active.current=null;};},[]);
   async function select(file?:File) {
-    if(!file||reading.current||active.current)return;
+    if(!file||reading.current||active.current||imageProcessing())return;
     reading.current=true;setLoading(true);setError("");
     try {
       const image=await decodeLocal(file);
@@ -49,10 +50,10 @@ function Editor({trigger,onClose,onUnavailable}:{trigger:RefObject<HTMLButtonEle
         <Button size="compact" variant="secondary" autoFocus onClick={()=>setConfirm(false)}>继续编辑</Button>
         <Button size="compact" variant="destructive" onClick={onClose}>放弃并关闭</Button></div>}
       {!source?<Field label="选择本机 PNG / JPEG 原图" hint="最大 16 MiB，边长不超过 4096 像素，最多 1200 万像素。">
-        {bind=><input {...bind} type="file" accept="image/png,image/jpeg" disabled={loading} onChange={e=>{
+        {bind=><input {...bind} type="file" accept="image/png,image/jpeg" disabled={loading||processing} onChange={e=>{
           const f=e.currentTarget.files?.[0];e.currentTarget.value="";void select(f);
         }}/>}</Field>:<Studio bitmap={source} disabled={confirm} onDirty={setDirty}/>}
-      {loading&&<p role="status">正在读取本机文件…</p>}
+      {!source&&processing&&<p role="status">{loading?"正在读取本机文件…":"上一次图片处理尚未结束，请稍候。"}</p>}
       {error&&<p role="alert">{error}</p>}
     </section>
   </Dialog>;
@@ -63,7 +64,8 @@ function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;o
   const [h,setH]=useState<History>(()=>({past:[],current:base,future:[]}));
   const [form,setForm]=useState(()=>editForm(base));
   const [before,setBefore]=useState(false),[hold,setHold]=useState(false);
-  const [busy,setBusy]=useState(false),[fault,setFault]=useState(""),[paintFault,setPaintFault]=useState("");
+  const busy=useSyncExternalStore(subscribeImageProcessing,imageProcessing);
+  const [fault,setFault]=useState(""),[paintFault,setPaintFault]=useState("");
   const [candidate,setCandidate]=useState<{url:string;name:string}|null>(null);
   const encoded=useRef<string|null>(null), epoch=useRef(0), canvas=useRef<HTMLCanvasElement>(null);
   const draft=parseForm(form), pending=!sameEdit(draft,h.current), issue=invalidEdit(draft,bitmap);
@@ -73,8 +75,8 @@ function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;o
     ++epoch.current;
     if(encoded.current){URL.revokeObjectURL(encoded.current);encoded.current=null;}
   }
-  useEffect(()=>()=>release(),[]);
-  function clearCandidate(){release();setCandidate(null);setBusy(false);setFault("");}
+  useLayoutEffect(()=>()=>release(),[]);
+  function clearCandidate(){release();setCandidate(null);setFault("");}
   function update(next:History) {
     clearCandidate();setBefore(false);setHold(false);setH(next);setForm(editForm(next.current));
   }
@@ -88,15 +90,14 @@ function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;o
   useEffect(()=>{const up=()=>setHold(false);window.addEventListener("blur",up);window.addEventListener("keyup",up);
     return()=>{window.removeEventListener("blur",up);window.removeEventListener("keyup",up);};},[]);
   async function encode() {
-    if(disabled||compare||pending||issue||busy||paintFault)return;
-    const token=++epoch.current;setBusy(true);setFault("");
+    if(disabled||compare||pending||issue||imageProcessing()||paintFault)return;
+    const token=++epoch.current;setFault("");
     try {
       const blob=await exportPng(bitmap,h.current);
       if(epoch.current!==token)return;
       const url=URL.createObjectURL(blob);encoded.current=url;
       setCandidate({url,name:"una-edited-"+Date.now()+".png"});
     } catch(e){if(epoch.current===token)setFault(e instanceof Error?e.message:"无法生成 PNG 副本。");}
-    finally{if(epoch.current===token)setBusy(false);}
   }
   return <fieldset disabled={disabled} className="local-image-session" onKeyDown={e=>{
     if(disabled||e.nativeEvent.isComposing||e.altKey||e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;
@@ -135,7 +136,7 @@ function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;o
     <div className="local-image-toolbar">
       {!candidate||compare?<Button size="compact" disabled={compare||pending||!!issue||!!paintFault||busy} loading={busy} onClick={()=>void encode()}>生成 PNG 副本</Button>:
         <a href={candidate.url} download={candidate.name} onClick={e=>{if(disabled)e.preventDefault();}}>下载 PNG 副本</a>}
-      <small role="status">{compare?"当前查看原图；切回编辑结果后可导出。":pending?"参数尚未应用到预览。":candidate?"副本已生成，由系统处理下载；请确认文件已保存。":"仅导出本地副本，不替换图库图片。"}</small>
+      <small role="status">{busy?"正在处理本地图片；修改参数会作废旧结果。":compare?"当前查看原图；切回编辑结果后可导出。":pending?"参数尚未应用到预览。":candidate?"副本已生成，由系统处理下载；请确认文件已保存。":"仅导出本地副本，不替换图库图片。"}</small>
     </div>
     {(fault||paintFault)&&<p role="alert">{fault||paintFault}</p>}
   </fieldset>;

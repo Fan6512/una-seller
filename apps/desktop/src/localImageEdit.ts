@@ -10,6 +10,22 @@ export function validSize(w: number, h: number) {
     w <= imageLimits.side && h <= imageLimits.side && w * h <= imageLimits.pixels;
 }
 
+// One in-flight decode or full-size encode per webview, including after dialog close.
+// Result invalidation belongs to the UI; it never releases the native operation's slot.
+let operation: symbol|null = null;
+const listeners = new Set<() => void>();
+export const imageProcessing = () => operation!==null;
+export function subscribeImageProcessing(listener: () => void) {
+  listeners.add(listener); return () => { listeners.delete(listener); };
+}
+function notifyImageProcessing() { listeners.forEach(listener=>listener()); }
+async function singleFlight<T>(work:()=>Promise<T>):Promise<T> {
+  if(operation!==null) throw Error("上一次图片处理尚未结束，请稍后重试。");
+  const token=Symbol();operation=token;
+  try { notifyImageProcessing();return await work(); }
+  finally { if(operation===token){operation=null;notifyImageProcessing();} }
+}
+
 const badFile = "仅支持完整的单帧 PNG 或 JPEG 原图。";
 const badSize = "图片边长须在 1–4096 像素内，总像素不得超过 1200 万。";
 export function inspectFile(bytes: Uint8Array): Geometry & {type: "image/png" | "image/jpeg"} {
@@ -38,21 +54,32 @@ export function inspectFile(bytes: Uint8Array): Geometry & {type: "image/png" | 
     throw Error(badFile);
   }
   if (bytes[0]===0xff && bytes[1]===0xd8 && bytes.at(-2)===0xff && bytes.at(-1)===0xd9) {
-    // Baseline/extended sequential/progressive JPEG. Inspect the first frame before entropy data;
-    // the native decoder still has to accept the file, and decoded dimensions are checked again.
-    let dims: ReturnType<typeof size> | null=null;
-    for (let at=2, segments=0; at+4<=bytes.length && ++segments<=8192;) {
-      if (bytes[at++]!==0xff) break;
+    // Walk all scans (including progressive JPEG), not just the first SOS.
+    // Entropy bytes can contain FF00 byte stuffing and restart markers; only the
+    // first real EOI, at the exact end of the file, is accepted. A second SOF or
+    // SOI, DNL, truncated segment, extra image or raw trailing payload is rejected.
+    let dims: ReturnType<typeof size> | null=null, scanned=false, entropy=false;
+    for (let at=2, segments=0; at<bytes.length && ++segments<=8192;) {
+      if(entropy) {
+        at=bytes.indexOf(0xff,at);
+        if(at<0) break;
+      }
+      if(bytes[at++]!==0xff) break;
       while(bytes[at]===0xff) at++;
       const tag=bytes[at++];
+      if(entropy && (tag===0 || (tag>=0xd0 && tag<=0xd7))) {--segments;continue;}
+      entropy=false;
+      if(tag===0xd9) { if(dims && scanned && at===bytes.length) return dims; break; }
       if(at+2>bytes.length) break;
       const len=data.getUint16(at);
       if(len<2 || at+len>bytes.length) break;
-      if(tag===0xda) { if(dims && len>=6) return dims; break; }
-      if(tag>=0xc0 && tag<=0xcf && ![0xc4,0xc8,0xcc].includes(tag)) {
-        if(dims || ![0xc0,0xc1,0xc2].includes(tag) || len<11) break;
+      if(tag===0xda) {
+        if(!dims || len<8 || len!==6+2*bytes[at+2] || bytes[at+2]===0) break;
+        scanned=true;entropy=true;
+      } else if (tag>=0xc0 && tag<=0xcf && ![0xc4,0xc8,0xcc].includes(tag)) {
+        if(dims || ![0xc0,0xc1,0xc2].includes(tag) || len<11 || len!==8+3*bytes[at+7]) break;
         dims=size(data.getUint16(at+5), data.getUint16(at+3),"image/jpeg");
-      } else if (tag!==0xfe && (tag<0xe0 || tag>0xef) && ![0xc4,0xcc,0xdb,0xdd].includes(tag)) break;
+      } else if(tag!==0xfe && (tag<0xe0 || tag>0xef) && ![0xc4,0xcc,0xdb,0xdd].includes(tag)) break;
       at+=len;
     }
   }
@@ -79,7 +106,10 @@ export function undo(h:History):History {
 export function redo(h:History):History {
   return h.future.length?{past:[...h.past,h.current],current:h.future[0],future:h.future.slice(1)}:h;
 }
-export async function decodeLocal(file:File):Promise<ImageBitmap> {
+export function decodeLocal(file:File):Promise<ImageBitmap> {
+  return singleFlight(()=>decodeFile(file));
+}
+async function decodeFile(file:File):Promise<ImageBitmap> {
   if(!file.size || file.size>imageLimits.bytes) throw Error("文件为空或超过 16 MiB。");
   const bytes=await file.arrayBuffer(), head=inspectFile(new Uint8Array(bytes));
   if (typeof createImageBitmap!=="function") throw Error("此客户端不支持安全的本地图片解码。");
@@ -106,7 +136,10 @@ export function drawEdit(canvas:HTMLCanvasElement, bitmap:ImageBitmap, edit:Edit
   ctx.translate(canvas.width/2,canvas.height/2);ctx.rotate(edit.angle*Math.PI/180);
   ctx.drawImage(bitmap,edit.x,edit.y,edit.cropW,edit.cropH,-w/2,-h/2,w,h);
 }
-export async function exportPng(bitmap:ImageBitmap, edit:Edit):Promise<Blob> {
+export function exportPng(bitmap:ImageBitmap, edit:Edit):Promise<Blob> {
+  return singleFlight(()=>encodePng(bitmap,edit));
+}
+async function encodePng(bitmap:ImageBitmap, edit:Edit):Promise<Blob> {
   const canvas=document.createElement("canvas");
   try {
     drawEdit(canvas,bitmap,edit);
