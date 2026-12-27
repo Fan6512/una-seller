@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strconv"
 	"strings"
@@ -39,7 +42,7 @@ func TestProductNumberAndLifecyclePG17(t *testing.T) {
 		}
 	}
 	defer func() {
-		for _, table := range []string{"cbt_publication_attempts", "own_products", "meli_store_connections"} {
+		for _, table := range []string{"cbt_publication_attempts", "meli_copy_tasks", "own_products", "meli_store_connections"} {
 			if _, e := s.DB.Exec(ctx, "DELETE FROM app."+table+" WHERE owner_user_id IN ($1,$2)", owner, other); e != nil {
 				t.Error(e)
 			}
@@ -146,6 +149,35 @@ func TestProductNumberAndLifecyclePG17(t *testing.T) {
 	}
 	if _, e = s.UpdateOwnProduct(ctx, owner, r.id, collections.OwnProductEdit{ExpectedRevision: p.Revision, Title: "change"}); !errors.Is(e, collections.ErrDraftConflict) {
 		t.Fatalf("archived edit %v", e)
+	}
+	// An archived copied product must remain readable but must never
+	// enter asset intake. A non-configured non-nil asset service is intentional:
+	// a missing admission guard would reach lookup/upload and fail this contract.
+	if _, e = s.DB.Exec(ctx, `INSERT INTO app.meli_copy_tasks(owner_user_id,request_id,store_id,merchant_id,child_seller_id,site_id,logistic_type,item_id,state,product_id,finished_at)
+ VALUES($1,gen_random_uuid(),$2,'123','456','MLB','remote','MLB123','completed',$3,clock_timestamp())`, owner, store, r.id); e != nil {
+		t.Fatal(e)
+	}
+	api := collectionAPI{store: s, verifier: stubVerifier{id: owner}}
+	mux := http.NewServeMux()
+	gate := &copyRouteStub{enabled: true}
+	mux.HandleFunc("/products/{id}/copy-images", api.copyImageRoute(gate, &media.AssetService{}, false))
+	mux.HandleFunc("/products/{id}/copy-images/upload", api.copyImageRoute(gate, &media.AssetService{}, true))
+	for _, tc := range []struct {
+		method, path, kind, body string
+		want                     int
+	}{
+		{"GET", "", "", "", 200},
+		{"POST", "/upload", "image/png", "invalid bytes must not enter intake", 409},
+		{"POST", "/upload", "application/json", `{"sha256":"test"}`, 409},
+	} {
+		req := httptest.NewRequest(tc.method, "/products/"+r.id+"/copy-images"+tc.path, strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer synthetic-session")
+		req.Header.Set("Content-Type", tc.kind)
+		w := httptest.NewRecorder()
+		mux.ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Fatalf("archived copy HTTP %s %s: %d %s", tc.method, tc.path, w.Code, w.Body)
+		}
 	}
 	// A stale archive selection races the explicit restore. It cannot archive
 	// the restored product or increment its revision a second time.

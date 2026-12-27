@@ -5,6 +5,7 @@ import (
 	"errors"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -38,11 +39,19 @@ func (s *Store) SetProductArchive(ctx context.Context, owner string, selection [
 			return ErrLifecycleInput
 		}
 	}
+	// Bound pool acquisition and all locks/statements/commit in one budget.
+	// pgx does not auto-rollback a cancelled transaction.
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
 	tx, err := s.DB.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.ReadCommitted})
 	if err != nil {
 		return err
 	}
-	defer tx.Rollback(ctx)
+	defer func() {
+		rollbackCtx, stop := context.WithTimeout(context.Background(), 2*time.Second)
+		defer stop()
+		_ = tx.Rollback(rollbackCtx)
+	}()
 	for _, v := range rows {
 		var revision int64
 		var archived bool

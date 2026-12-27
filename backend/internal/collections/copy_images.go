@@ -55,32 +55,44 @@ type copyImageQuery interface {
 }
 
 func (s *Store) GetCopyImageState(ctx context.Context, owner, product string) (CopyImageState, error) {
-	return readCopyImageState(ctx, s.DB, owner, product)
+	return readCopyImageState(ctx, s.DB, owner, product, false)
 }
 
 // Image review follows completed OwnProduct ownership, not task kind. A future
 // batch child also creates one independent product and must share this same
 // image readiness, retry and review lifecycle as a single-copy product.
-func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product string) (CopyImageState, error) {
+// Admit only active products before accepting uploaded bytes. Historical image
+// state stays readable. Already admitted original uploads may finish independently;
+// attaching an original still requires the active-product CAS in EditCopyImages.
+func (s *Store) CheckCopyImageUpload(ctx context.Context, owner, product string) error {
+	_, err := readCopyImageState(ctx, s.DB, owner, product, true)
+	return err
+}
+
+func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product string, activeOnly bool) (CopyImageState, error) {
 	if !ValidUserID(owner) || !ValidUserID(product) {
 		return CopyImageState{}, ErrNotFound
 	}
 	var out CopyImageState
 	var rawFields, rawSlots []byte
 	var reviewed int64
-	err := db.QueryRow(ctx, `SELECT p.revision,p.listing_fields,t.review,t.copy_reviewed_revision,t.publication_blocked,
+	var archived bool
+	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,t.review,t.copy_reviewed_revision,t.publication_blocked,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('variant_key',r.variant_key,'position',r.position,'state',r.state,
  'asset_id',r.asset_id,'error_code',r.copy_error_code,'attempts',r.copy_attempts,
  'can_retry',r.state='failed' AND r.source_url IS NOT NULL) ORDER BY r.variant_key,r.position)
  FROM app.media_refs r WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
  FROM app.own_products p JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
  WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'`, owner, product).
-		Scan(&out.Revision, &rawFields, &out.Review, &reviewed, &out.PublicationBlocked, &rawSlots)
+		Scan(&archived, &out.Revision, &rawFields, &out.Review, &reviewed, &out.PublicationBlocked, &rawSlots)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound
 	}
 	if err != nil {
 		return CopyImageState{}, err
+	}
+	if activeOnly && archived {
+		return CopyImageState{}, ErrProductArchived
 	}
 	var f ListingFields
 	if err := json.Unmarshal(rawFields, &f); err != nil {
@@ -291,7 +303,7 @@ func (s *Store) EditCopyImages(ctx context.Context, owner, product string, in Co
 			return CopyImageState{}, err
 		}
 	}
-	out, err := readCopyImageState(ctx, tx, owner, product)
+	out, err := readCopyImageState(ctx, tx, owner, product, false)
 	if err != nil {
 		return CopyImageState{}, err
 	}
