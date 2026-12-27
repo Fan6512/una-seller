@@ -1,0 +1,42 @@
+name: Windows isolated WebView2 QA
+on:
+  push:
+    branches: [qa/windows-webview2-d446ce30]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  packaged:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Verify pinned candidate archive
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$env:GITHUB_REPOSITORY/actions/artifacts/17975080062/zip > candidate.zip
+          if ((Get-FileHash candidate.zip).Hash -ne '21c440f8ff17d6a3277b486ac4d70e46a4136f0fc8364fef1c21e163494894a2') { throw 'Archive mismatch' }
+          Expand-Archive candidate.zip candidate
+      - name: Install and verify packaged client
+        run: |
+          $setup = @(Get-ChildItem candidate -Recurse -Filter '*_x64-setup.exe')
+          $exe = @(Get-ChildItem candidate -Recurse -Filter 'una-seller.exe')
+          if ($setup.Count -ne 1 -or $exe.Count -ne 1) { throw 'Unexpected package layout' }
+          $dir = "$env:RUNNER_TEMP\UnaQA"
+          $p = Start-Process $setup[0].FullName -ArgumentList "/S /D=$dir" -PassThru -Wait
+          if ($p.ExitCode -ne 0) { throw 'Install failed' }
+          $client = "$dir\una-seller.exe"
+          if ((Get-FileHash $client).Hash -ne (Get-FileHash $exe[0].FullName).Hash) { throw 'Installed binary mismatch' }
+          Get-FileHash $client | Format-List
+          New-NetFirewallRule -DisplayName QAOffline -Direction Outbound -Program $client -Action Block | Out-Null
+          node scripts/ci/packaged-webview2.mjs $client
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: windows-qa-evidence
+          path: evidence/*.png
+          retention-days: 7
+          if-no-files-found: warn
