@@ -4,7 +4,7 @@ $client="$env:RUNNER_TEMP\UnaQA\una-seller.exe"
 $sh=New-Object -ComObject WScript.Shell
 function Attach {
   for($i=0;$i -lt 100;$i++){
-    $p=Get-Process una-seller -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -and $_.Path -eq $client } | Select-Object -First 1
+    $p=Get-Process una-seller -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne [IntPtr]::Zero -and $_.Path -eq $client } | Select-Object -First 1
     if($p){
       $script:root=[System.Windows.Automation.AutomationElement]::FromHandle($p.MainWindowHandle)
       $null=$sh.AppActivate($p.Id)
