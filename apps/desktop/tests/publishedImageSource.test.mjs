@@ -184,7 +184,7 @@ try {
 test("shared ProductImage browser behavior: finite fallback, manual retry, missing-vs-failed state and stable geometry", {timeout:45_000}, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-product-image-"));
   const server = await createServer({
-    server:{port:0}, optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
+    cacheDir:join(profile,"vite-cache"), server:{host:"127.0.0.1",port:0,hmr:false}, optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime"]},
     plugins:[{name:"product-image-fixture",enforce:"pre",
       resolveId(id){if(id==="/product-image-fixture.js")return "\0product-image-fixture";},
       load(id){if(id==="\0product-image-fixture")return imageFixture;},

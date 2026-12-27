@@ -1048,6 +1048,9 @@ jobs:
         if: hashFiles('apps/desktop/tests/publishedImageSource.test.mjs') != ''
         run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs
 
+      - name: Verify session-scoped public product thumbnail cache
+        run: node --experimental-strip-types --test tests/productImageCache.test.mjs
+
       - name: Verify same-group editor copy
         if: hashFiles('apps/desktop/tests/productGroupsUiCopy.test.mjs') != ''
         run: node --test tests/productGroupsUiCopy.test.mjs

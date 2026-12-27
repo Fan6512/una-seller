@@ -75,7 +75,7 @@
 ## 数据与安全边界
 
 - 桌面端通过 Supabase Auth 官方接口登录/续签，仅通过 Go API 查询采集商品；不直连 PostgreSQL 或 Supabase Data API，桌面端不含数据库凭据。客户端的 Supabase publishable key 本身可公开，**数据库 URL、服务端密钥、Service Role Key 不得打包**。
-- 商品图片仍从原始 HTTPS URL 加载。Tauri CSP 的 `img-src https:` 允许来源图片展示；`connect-src` 除 Tauri IPC、本地 8787 API 和开发用 Vite 连接外，**仅精确放行当前 Supabase Auth HTTPS 域名**，不允许任意远端 HTTPS API。更换项目或新增远端服务时同步调整 CSP。
+- 商品原图仍使用原始 HTTPS URL。Tauri CSP 的 `img-src https:` 允许来源图片展示；`connect-src` 除现有 API、认证、IPC 和开发/QA 地址外，仅新增精确 `https://http2.mlstatic.com`，供无凭据、无重定向的公共图片缩略图读取。真实 CORS 或显式公共可缓存响应不满足时保留原样直显，签名 URL 和高清图不进入应用缓存；不允许任意远端 HTTPS API。
 - 本地 Go 服务仍只监听 `127.0.0.1:8787`；采集接口通过 Supabase Auth User API 验证 Bearer Token，后端使用验证后的用户 UUID 过滤商品。**公网部署仍须独立完成 HTTPS、域名、CSP/CORS、代理配置；此 PR 不直接公开 8787**。
 - 未登录时只显示登录页，未配置 Go API / 数据库 / Auth 服务时显示明确错误；未登录、无效或过期 Token 不可读写商品。退出登录清除本地会话；已发出的短期 access token 仍按 Supabase Auth 的有效期自然失效。
 - `npm run build` 仅验证 TypeScript/Vite；GitHub Actions 的 Windows NSIS 构建另行验证原生可编译，不代替 GUI 真机检查。
