@@ -33,12 +33,15 @@ jobs:
           Get-FileHash $client,$raw | Format-List
           7z x $setup[0].FullName -oextracted 'una-seller.exe' -y
           if ($LASTEXITCODE -ne 0 -or (Get-FileHash $client).Hash -ne (Get-FileHash extracted/una-seller.exe).Hash) { throw 'Installer payload mismatch' }
-          if ((Get-FileHash $client).Hash -ne (Get-FileHash $raw).Hash) {
-            Write-Warning 'Standalone differs from NSIS payload'
-            node -e "const a=require('fs').readFileSync(process.argv[1]),b=require('fs').readFileSync(process.argv[2]);let d=[];for(let i=0;i<a.length;i++)if(a[i]!==b[i] && d.length<20)d.push([i,a[i],b[i]]);console.log(a.length,b.length,d)" $client $raw
+          $policy = 'HKCU:\Software\Policies\Microsoft\Edge\WebView2\AdditionalBrowserArguments'
+          New-Item $policy -Force | Out-Null
+          New-ItemProperty $policy -Name 'una-seller.exe' -Value '--remote-debugging-port=9322 --disable-background-networking --proxy-server=http://127.0.0.1:1 --disable-quic' | Out-Null
+          try {
+            New-NetFirewallRule -DisplayName QAOffline -Direction Outbound -Program $client -Action Block | Out-Null
+            node scripts/ci/packaged-webview2.mjs $client $raw
+          } finally {
+            Remove-ItemProperty $policy -Name 'una-seller.exe'
           }
-          New-NetFirewallRule -DisplayName QAOffline -Direction Outbound -Program $client -Action Block | Out-Null
-          node scripts/ci/packaged-webview2.mjs $client
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
