@@ -26,7 +26,7 @@ function Need($pattern) {
     }
     Start-Sleep -Milliseconds 300
   }
-  $all | ForEach-Object { $_.Current.Name } | Select-Object -Unique -First 60 | Out-Host
+  $all | ForEach-Object { $_.Current.Name } | Select-Object -Unique -Last 60 | Out-Host
   throw "Missing $pattern"
 }
 function Keys($s){[System.Windows.Forms.SendKeys]::SendWait($s);Start-Sleep -Milliseconds 600}
@@ -76,7 +76,8 @@ try {
   $combo=Need '^查看'
   $combo.SetFocus();Keys '{END}'
   Hit '^打开产品箱商品 QA Orange$'
-  $null=Need '产品编号 96001234'
+  $null=Need '此商品已移入回收站'
+  $null=Need '96001234'
   Capture archived
   Hit '^恢复原商品$'
   Keys '{ENTER}'
@@ -84,7 +85,18 @@ try {
   $combo=Need '^查看'
   $combo.SetFocus();Keys '{HOME}'
   Hit '^打开产品箱商品 QA Orange$'
-  $null=Need '产品编号 96001234'
+  Set-Clipboard -Value 'reset'
+  Hit '^复制编号
+  Capture restored
+} catch {
+  if($root){try{Capture failure}catch{}}
+  throw
+} finally {
+  Get-Process una-seller -ErrorAction SilentlyContinue | Stop-Process -Force
+}
+
+  if((Get-Clipboard -Raw).Trim() -ne '96001234'){throw 'Restored number mismatch'}
+  Write-Host 'PASS original product number retained'
   Capture restored
 } catch {
   if($root){try{Capture failure}catch{}}
