@@ -82,10 +82,29 @@ type hxyOrderProjection struct {
 	domesticTracking, purchase1688Reference, officialShipment string
 }
 
+func (refs hxyOrderReferences) valid() bool {
+	return (refs.domestic == "" || hxyDomesticTracking.MatchString(refs.domestic)) &&
+		(refs.purchase1688 == "" || hxyIdentifier.MatchString(refs.purchase1688))
+}
+
+type hxyOrderAccumulator struct {
+	// The bound round also requires independent vendor shop ID on every row.
+	shop  string
+	seen  bool
+	found hxyOrderProjection
+}
+
+func (a *hxyOrderAccumulator) projection() (hxyOrderProjection, error) {
+	if !a.seen {
+		return hxyOrderProjection{}, errHXYOrderNotObserved
+	}
+	return a.found, nil
+}
+
 // Both snapshots must come from the verified binding. A real caller would also
 // have to revalidate before each dispatch and at publication (see gate doc).
 func projectHXYOrder(start, current hxyOrderScope, refs hxyOrderReferences, pages []hxyOrderPage) (hxyOrderProjection, error) {
-	var zero, found hxyOrderProjection
+	var zero hxyOrderProjection
 	plan, err := planHXYOrderReads(start)
 	if err != nil || len(pages) != len(plan) {
 		return zero, ErrInvalid
@@ -93,49 +112,54 @@ func projectHXYOrder(start, current hxyOrderScope, refs hxyOrderReferences, page
 	if start != current {
 		return zero, ErrConflict
 	}
-	if (refs.domestic != "" && !hxyDomesticTracking.MatchString(refs.domestic)) ||
-		(refs.purchase1688 != "" && !hxyIdentifier.MatchString(refs.purchase1688)) {
+	if !refs.valid() {
 		return zero, ErrInvalid
 	}
-	seen := false
+	var a hxyOrderAccumulator
 	for i, p := range pages {
-		if p.request != plan[i] || p.status != 200 || len(p.body) > hxyPageLimit {
-			return zero, ErrInvalid
-		}
-		envelope, err := decodeHXYObject(p.body)
-		if err != nil {
+		if err = a.add(plan[i], refs, p); err != nil {
 			return zero, err
 		}
-		data, ok := envelope["data"].(map[string]any)
-		_, shadow := envelope["orderList"]
-		if !ok || envelope["result"] != "success" || shadow || data["page"] != json.Number("1") || data["pageSize"] != json.Number("10") {
-			return zero, ErrInvalid
-		}
-		rows, ok := data["orderList"].([]any)
-		if !ok || len(rows) > 10 || hxyScalarID(data["total"]) != strconv.Itoa(len(rows)) {
-			return zero, ErrInvalid
-		}
-		for _, x := range rows {
-			row, ok := x.(map[string]any)
-			if !ok {
-				return zero, ErrInvalid
-			}
-			if seen || hxyScalarID(row["platformOrderSn"]) != start.order || hxyScalarID(row["platformShopId"]) != start.platformShop ||
-				hxyScalarID(row["customerId"]) != start.customer || hxyScalarID(row["accountId"]) != start.externalAccount ||
-				row["site"] != "BR" || row["platform"] != "mercadolibre" || hxyScalarID(row["isCb"]) != "1" || row["tab"] != p.request.tab {
-				return zero, ErrConflict
-			}
-			found, err = hxyRowProjection(row, refs, p.request.tab)
-			if err != nil {
-				return zero, err
-			}
-			seen = true
-		}
 	}
-	if !seen {
-		return zero, errHXYOrderNotObserved
+	return a.projection()
+}
+
+func (a *hxyOrderAccumulator) add(expected hxyOrderRequest, refs hxyOrderReferences, p hxyOrderPage) error {
+	start := expected.scope
+
+	if p.request != expected || p.status != 200 || len(p.body) > hxyPageLimit {
+		return ErrInvalid
 	}
-	return found, nil
+	envelope, err := decodeHXYObject(p.body)
+	if err != nil {
+		return err
+	}
+	data, ok := envelope["data"].(map[string]any)
+	_, shadow := envelope["orderList"]
+	if !ok || envelope["result"] != "success" || shadow || data["page"] != json.Number("1") || data["pageSize"] != json.Number("10") {
+		return ErrInvalid
+	}
+	rows, ok := data["orderList"].([]any)
+	if !ok || len(rows) > 10 || hxyScalarID(data["total"]) != strconv.Itoa(len(rows)) {
+		return ErrInvalid
+	}
+	for _, x := range rows {
+		row, ok := x.(map[string]any)
+		if !ok {
+			return ErrInvalid
+		}
+		if a.seen || (a.shop != "" && hxyScalarID(row["shopId"]) != a.shop) || hxyScalarID(row["platformOrderSn"]) != start.order || hxyScalarID(row["platformShopId"]) != start.platformShop ||
+			hxyScalarID(row["customerId"]) != start.customer || hxyScalarID(row["accountId"]) != start.externalAccount ||
+			row["site"] != "BR" || row["platform"] != "mercadolibre" || hxyScalarID(row["isCb"]) != "1" || row["tab"] != p.request.tab {
+			return ErrConflict
+		}
+		a.found, err = hxyRowProjection(row, refs, p.request.tab)
+		if err != nil {
+			return err
+		}
+		a.seen = true
+	}
+	return nil
 }
 
 func hxyScalarID(v any) string {
