@@ -12,10 +12,7 @@ original.write('NSS',offset);
 assert(installed.equals(original),'unexpected standalone difference');
 console.log('PASS exact UNK to NSS delta');
 mkdirSync('evidence',{recursive:true});
-const app=spawn(process.argv[2],[],{stdio:'ignore',env:{...process.env,
-  WEBVIEW2_USER_DATA_FOLDER:process.env.RUNNER_TEMP+'\\qa-profile',
-  WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port=9322 --disable-background-networking --proxy-server=http://127.0.0.1:1 --disable-quic'
-}});
+const app=spawn(process.argv[2],[],{stdio:'ignore'});
 try {
   await sleep(4500);
   const script=String.raw`$ErrorActionPreference='Stop'
@@ -33,8 +30,36 @@ function Capture($name) {
   $graphics.CopyFromScreen([int]$bounds.Left,[int]$bounds.Top,0,0,$bmp.Size)
   $bmp.Save("$pwd\evidence\$name.png",[Drawing.Imaging.ImageFormat]::Png)
 }
-Capture login
+function RequireControl($pattern) {
+  for ($i=0;$i -lt 30;$i++) {
+    if (ReadControls | Where-Object { $_ -match $pattern }) { Write-Output "PASS $pattern";return }
+    Start-Sleep -Milliseconds 300
+  }
+  ReadControls
+  throw "Missing control $pattern"
+}
+RequireControl '^ 登录 False
+$sh=New-Object -ComObject WScript.Shell
+$null=$sh.AppActivate($target.Id)
+Start-Sleep 1
+[System.Windows.Forms.SendKeys]::SendWait('qa@example.invalid{TAB}offline-fixture')
+Start-Sleep 1
 ReadControls
+
+Capture filled
+if (-not (ReadControls | Where-Object { $_ -match 'login-password' })) {throw 'Missing password input'}
+[System.Windows.Forms.SendKeys]::SendWait('{TAB}{SPACE}')
+Start-Sleep 1
+ReadControls
+Capture toggled
+`;
+  const r=spawnSync('powershell',['-NoProfile','-EncodedCommand',Buffer.from(script,'utf16le').toString('base64')],{stdio:'inherit',timeout:45000});
+  assert.equal(r.status,0);
+}finally{
+  if(app.pid)spawnSync('taskkill',['/pid',String(app.pid),'/t','/f']);
+}
+
+Capture login
 $sh=New-Object -ComObject WScript.Shell
 $null=$sh.AppActivate($target.Id)
 Start-Sleep 1
