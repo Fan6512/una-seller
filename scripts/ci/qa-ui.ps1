@@ -22,7 +22,7 @@ function Need($pattern) {
   for ($i=0;$i -lt 24;$i++) {
     $all=Controls
     foreach($c in $all){
-      if ($c.Current.Name -match $pattern -and $c.Current.IsEnabled) {Write-Host "PASS $pattern";return $c}
+      if ($c.Current.Name -match $pattern -and $c.Current.IsEnabled -and ($pattern -ne '^查看' -or $c.Current.ControlType.ProgrammaticName -eq 'ControlType.ComboBox')) {Write-Host "PASS $pattern";return $c}
     }
     Start-Sleep -Milliseconds 300
   }
@@ -73,16 +73,16 @@ try {
   Hit '^移入回收站$'
   Keys '{ENTER}'
   $null=Need '已移入回收站'
-  $combo=Need '^查看$'
-  $combo.SetFocus();Keys '{END}{ENTER}'
+  $combo=Need '^查看'
+  $combo.SetFocus();Keys '{END}'
   Hit '^打开产品箱商品 QA Orange$'
   $null=Need '产品编号 96001234'
   Capture archived
   Hit '^恢复原商品$'
   Keys '{ENTER}'
   $null=Need '已恢复'
-  $combo=Need '^查看$'
-  $combo.SetFocus();Keys '{HOME}{ENTER}'
+  $combo=Need '^查看'
+  $combo.SetFocus();Keys '{HOME}'
   Hit '^打开产品箱商品 QA Orange$'
   $null=Need '产品编号 96001234'
   Capture restored
