@@ -151,9 +151,9 @@ func TestAIGroupWorkflow(t *testing.T) {
 	api := collectionAPI{store: store, verifier: stubVerifier{id: owner}, aiCore: aicore.NewService(groupCopyTestResolver{owner, mock})}
 	rival := collectionAPI{store: store, verifier: stubVerifier{id: other}, aiCore: api.aiCore}
 	path := "/api/v1/product-groups/" + group.ID + "/ai-copy"
-	post := func(handler collectionAPI, expected int, op, step, source string, value json.RawMessage) {
+	postInput := func(handler collectionAPI, expected int, in aiGroupCopyRequest) {
 		t.Helper()
-		in := aiGroupCopyRequest{Operation: op, Step: step, SourceProductID: source, Revision: group.Revision, Value: value}
+		op, step := in.Operation, in.Step
 		body, _ := json.Marshal(in)
 		r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(string(body)))
 		r.Header.Set("Authorization", "Bearer synthetic")
@@ -176,6 +176,10 @@ func TestAIGroupWorkflow(t *testing.T) {
 			}
 			group = out.Group
 		}
+	}
+	post := func(handler collectionAPI, expected int, op, step, source string, value json.RawMessage) {
+		t.Helper()
+		postInput(handler, expected, aiGroupCopyRequest{Operation: op, Step: step, SourceProductID: source, Revision: group.Revision, Value: value})
 	}
 	read := func() aiGroupCopyCandidates {
 		t.Helper()
@@ -218,7 +222,27 @@ func TestAIGroupWorkflow(t *testing.T) {
 	post(api, 200, "generate", "english", "", nil)
 	response = `{"es":"Este recipiente es de acero.","pt":"Este recipiente é de aço.","review_terms":[]}`
 	post(api, 200, "generate", "translate", "", nil)
-	post(api, 200, "adopt", "translate", "", nil)
+	batch := aiGroupCopyRequest{Operation: "adopt_batch", Step: "batch", Revision: group.Revision, Targets: []aiGroupCopyTarget{{Step: "english"}, {Step: "translate"}}}
+	previousCalls := calls
+	beforeBatch, _ := json.Marshal(read())
+	postInput(rival, 404, batch)
+	invalidBatch := batch
+	invalidBatch.Targets = []aiGroupCopyTarget{{Step: "english"}, {Step: "titles", SourceProductID: foreign.ID}}
+	postInput(api, 422, invalidBatch)
+	invalidBatch.Targets = []aiGroupCopyTarget{{Step: "english"}, {Step: "titles", SourceProductID: ids[0]}} // already adopted
+	postInput(api, 422, invalidBatch)
+	staleBatch := batch
+	staleBatch.Revision--
+	postInput(api, 409, staleBatch)
+	if after, _ := json.Marshal(read()); string(after) != string(beforeBatch) {
+		t.Fatal("rejected batch changed saved state")
+	}
+	// No AI resolver is needed: selecting already saved group candidates only.
+	postInput(unbound, 200, batch)
+	if calls != previousCalls || !read().English.Adopted {
+		t.Fatal("batch called provider or failed to adopt English")
+	}
+	postInput(api, 409, batch) // replay with old revision does not change state
 	if st := read(); st.Translation == nil || !st.Translation.Adopted || st.Translation.SourceDigest != st.englishDigest() || !st.Titles[ids[0]].Adopted {
 		t.Fatalf("candidate readback lost a successful or adopted step: %+v", st)
 	}

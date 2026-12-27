@@ -32,7 +32,7 @@ import "/src/styles.css";
 import "/src/workbench.css";
 
 const group = {id:"group-a", name:"Sample", procurement_raw_text:"confirmed glass",
-  procurement_confirmed_facts:{}, candidates:{}, input_digest:"input-a", revision:1, facts_version:1,
+  procurement_confirmed_facts:{material:"glass",brand:"FixtureBrand",size:{unverified:"bad"}}, candidates:{}, input_digest:"input-a", revision:1, facts_version:1,
   members:[{id:"m1",source_title:"Source A",source_product_id:"a", lifecycle:"active"},
     {id:"m2",source_title:"Source B",source_product_id:"b", lifecycle:"active"},
     {id:"m3",source_title:"Transferred C",source_product_id:"c", lifecycle:"transferred"}],
@@ -82,7 +82,12 @@ window.fetch = async (input, init) => {
   }
   const set = group.candidates.ai03;
   const slot = body.step === "translate" ? "translation" : body.step;
-  if (body.step === "titles") {
+  if (body.operation === "adopt_batch") {
+    if (body.step !== "batch" || body.value || body.source_product_id ||
+        JSON.stringify(body.targets) !== JSON.stringify([{step:"titles",source_product_id:"b"},{step:"translate"}])) throw Error("unexpected batch payload "+JSON.stringify(body));
+    set.titles.b.adopted=true;
+    set.translation.adopted=true;
+  } else if (body.step === "titles") {
     const id = body.source_product_id;
     if (body.operation === "generate") set.titles[id] = titles(id);
     if (body.operation === "adopt") set.titles[id].adopted = true;
@@ -190,6 +195,25 @@ async function run() {
   await wait(()=>btn("生成西语及葡语详情"),"translation step");
   btn("生成西语及葡语详情").click();
   await wait(()=>textValue(translation.spanish),"translation generation");
+  const batchPreview = [...panel().querySelectorAll("details")].find(d=>d.querySelector("summary")?.innerText.includes("批量核对与采纳组候选"));
+  if (!batchPreview) throw Error("batch preview missing");
+  batchPreview.open=true;
+  await wait(()=>batchPreview.innerText.includes("材质：glass"),"confirmed fact preview");
+  if (batchPreview.innerText.includes("unverified") || batchPreview.innerText.includes("Transferred C")) throw Error("unverified facts or inactive source displayed");
+  const chosen = [...batchPreview.querySelectorAll('input[type="checkbox"]:not(:disabled)')];
+  if (chosen.length!==3) throw Error("wrong eligible targets");
+  chosen[0].click();
+  if (btn("采纳选中组候选")) throw Error("single target may enter batch");
+  chosen[2].click();
+  await wait(()=>btn("采纳选中组候选"),"batch ready");
+  const beforeBatch=calls.length;
+  confirmResult=false;
+  btn("采纳选中组候选").click();
+  if(calls.length!==beforeBatch) throw Error("unconfirmed batch request");
+  confirmResult=true;
+  btn("采纳选中组候选").click();
+  await wait(()=>group.candidates.ai03.titles.b.adopted && group.candidates.ai03.translation.adopted,"batch adoption readback");
+  if(calls.length!==beforeBatch+1 || calls.at(-1)!=="adopt_batch:batch:" || group.candidates.ai03.english.adopted) throw Error("batch adopted unselected rows or issued extra calls");
   await choose(0,"english");
   await wait(()=>textValue(english.description) && btn("编辑候选"), "english visible");
   btn("编辑候选").click();

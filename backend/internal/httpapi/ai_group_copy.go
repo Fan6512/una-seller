@@ -4,22 +4,25 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"regexp"
 	"slices"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/Fan6512/una-seller/backend/internal/aicore"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 )
 
 type aiGroupCopyRequest struct {
-	Operation       string          `json:"operation"`
-	Step            string          `json:"step"`
-	Revision        int64           `json:"expected_revision"`
-	SourceProductID string          `json:"source_product_id,omitempty"`
-	Value           json.RawMessage `json:"value,omitempty"`
+	Operation       string              `json:"operation"`
+	Step            string              `json:"step"`
+	Revision        int64               `json:"expected_revision"`
+	SourceProductID string              `json:"source_product_id,omitempty"`
+	Value           json.RawMessage     `json:"value,omitempty"`
+	Targets         []aiGroupCopyTarget `json:"targets,omitempty"`
 }
 
 type aiGroupTitleCandidate struct {
@@ -51,6 +54,12 @@ type aiGroupCopyCandidates struct {
 }
 
 func (in aiGroupCopyRequest) valid() bool {
+	if in.Operation == "adopt_batch" {
+		return in.Revision > 0 && in.Step == "batch" && in.SourceProductID == "" && len(in.Value) == 0 && validGroupAdoptionBatch(in.Targets)
+	}
+	if len(in.Targets) != 0 {
+		return false
+	}
 	if in.Revision < 1 || (in.Operation == "save") != (len(in.Value) != 0) {
 		return false
 	}
@@ -290,10 +299,16 @@ func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request
 		return
 	}
 	var in aiGroupCopyRequest
-	if !decodeStrictJSON(w, r, &in, 256<<10) {
+	if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+		writeError(w, 415, "expected application/json")
 		return
 	}
-	if !in.valid() {
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 256<<10))
+	if err != nil || !utf8.Valid(raw) || !strictAICopyJSON(string(raw), &in) {
+		writeError(w, 400, "invalid JSON")
+		return
+	}
+	if !in.valid() || (in.Operation == "adopt_batch" && !exactGroupBatchKeys(raw)) {
 		writeError(w, 400, "invalid group copy request")
 		return
 	}
@@ -391,7 +406,13 @@ func (a collectionAPI) productGroupAICopy(w http.ResponseWriter, r *http.Request
 			return
 		}
 	}
-	if !state.apply(in, output) {
+	applied := false
+	if in.Operation == "adopt_batch" {
+		applied = state.adoptBatch(in.Targets, s.Facts.Members)
+	} else {
+		applied = state.apply(in, output)
+	}
+	if !applied {
 		if in.Operation == "generate" {
 			writeError(w, 502, "AI 返回内容不符合要求，已有候选未变更")
 		} else {
