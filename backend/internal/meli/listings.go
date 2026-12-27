@@ -364,12 +364,10 @@ func (s *Service) fetchListingDetail(ctx context.Context, token, seller string, 
 	defer func() { timing.decode += time.Since(started) }()
 	// Verify identity independently of the rest of the payload before classifying a skippable error.
 	var identity struct {
-		ID             string          `json:"id"`
-		Site           string          `json:"site_id"`
-		Seller         json.Number     `json:"seller_id"`
-		Logistic       string          `json:"user_logistic_type"`
-		CatalogFlag    json.RawMessage `json:"catalog_listing"`
-		CatalogProduct json.RawMessage `json:"catalog_product_id"`
+		ID       string      `json:"id"`
+		Site     string      `json:"site_id"`
+		Seller   json.Number `json:"seller_id"`
+		Logistic string      `json:"user_logistic_type"`
 	}
 	if json.Unmarshal(body, &identity) != nil || identity.ID != id || identity.Site != scope.Site ||
 		identity.Seller.String() != seller || (scope.Logistic != "" && identity.Logistic != "" && identity.Logistic != scope.Logistic) {
@@ -380,7 +378,10 @@ func (s *Service) fetchListingDetail(ctx context.Context, token, seller string, 
 		return listingDetail{}, "detail_field_format", ErrListingResponse
 	}
 	item.Partial = status == http.StatusPartialContent
-	item.CatalogEvidence = cachedCatalogEvidence(status, scope, identity.Logistic, identity.CatalogFlag, identity.CatalogProduct)
+	item.CatalogEvidence = cachedCatalogEvidence(status, scope, id, seller, body)
+	if item.CatalogEvidence != "unknown" {
+		item.CatalogObservedAt = catalogObservedAt(time.Now().UTC().Format(time.RFC3339))
+	}
 	return item, "", nil
 }
 
@@ -403,7 +404,8 @@ func validDetailFieldShapes(item listingDetail) bool {
 }
 
 type listingDetail struct {
-	CatalogEvidence catalogEvidence `json:"una_catalog_evidence,omitempty"`
+	CatalogEvidence   catalogEvidence   `json:"una_catalog_evidence,omitempty"`
+	CatalogObservedAt catalogObservedAt `json:"una_catalog_observed_at"`
 
 	Partial        bool            `json:"partial"`
 	SitelessID     *string         `json:"siteless_user_product_id,omitempty"`

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -19,6 +20,8 @@ func TestCatalogCachedEvidence(t *testing.T) {
 	}{
 		{200, "MLB", "remote", "remote", "true", `"MLB123"`, "catalog"},
 		{200, "MLB", "remote", "remote", "false", "null", "not_catalog"},
+		{200, "MLB", "remote", "remote", "false", `"MLB123"`, "not_catalog"},
+		{200, "MLB", "remote", "remote", "false", `{}`, "unknown"},
 		{200, "MLB", "remote", "remote", "null", `"MLB123"`, "unknown"},
 		{200, "MLB", "remote", "remote", `"true"`, `"MLB123"`, "unknown"},
 		{200, "MLB", "remote", "remote", "true", `"MLM123"`, "unknown"},
@@ -27,17 +30,73 @@ func TestCatalogCachedEvidence(t *testing.T) {
 		{200, "MLB", "remote", "", "true", `"MLB123"`, "unknown"},
 		{200, "CBT", "", "", "true", `"CBT123"`, "unknown"},
 	} {
-		if got := cachedCatalogEvidence(c.code, ListingScope{Site: c.site, Logistic: c.logistic}, c.actual, []byte(c.flag), []byte(c.product)); string(got) != c.want {
+		id := c.site + "123"
+		raw := fmt.Sprintf(`{"id":%q,"site_id":%q,"seller_id":123,"user_logistic_type":%q,"catalog_listing":%s,"catalog_product_id":%s}`, id, c.site, c.actual, c.flag, c.product)
+		if got := cachedCatalogEvidence(c.code, ListingScope{Site: c.site, Logistic: c.logistic}, id, "123", []byte(raw)); string(got) != c.want {
 			t.Fatalf("%+v: %s", c, got)
 		}
 	}
 	var item listingDetail
-	if err := json.Unmarshal([]byte(`{"una_catalog_evidence":{"forged":true}}`), &item); err != nil || item.CatalogEvidence != "" {
+	if err := json.Unmarshal([]byte(`{"una_catalog_evidence":{"forged":true},"una_catalog_observed_at":"2026-12-26T00:00:00Z"}`), &item); err != nil || item.CatalogEvidence != "" || item.CatalogObservedAt != "" {
 		t.Fatal("auxiliary input affected primary detail")
 	}
-	raw, e := mergePartialListing([]byte(`{"una_catalog_evidence":"catalog"}`), []byte(`{"partial":true,"una_catalog_evidence":"unknown"}`))
-	if e != nil || !strings.Contains(string(raw), `"una_catalog_evidence":"unknown"`) {
+	raw, e := mergePartialListing([]byte(`{"una_catalog_evidence":"catalog","una_catalog_observed_at":"2026-12-26T00:00:00Z"}`), []byte(`{"partial":true,"una_catalog_evidence":"unknown","una_catalog_observed_at":""}`))
+	if e != nil || !strings.Contains(string(raw), `"una_catalog_evidence":"unknown"`) || !strings.Contains(string(raw), `"una_catalog_observed_at":""`) {
 		t.Fatal("partial resurrected old evidence")
+	}
+}
+
+func TestCatalogListingDetailRejectsAmbiguousEvidenceOnly(t *testing.T) {
+	const identity = `"id":"MLB123","site_id":"MLB","seller_id":123,"user_logistic_type":"remote"`
+	const positive = `"catalog_listing":true,"catalog_product_id":"MLB987"`
+	for _, tc := range []struct {
+		name, fields string
+		want         catalogEvidence
+	}{
+		{"exact", identity + "," + positive, "catalog"},
+		{"negative", identity + `,"catalog_listing":false,"catalog_product_id":null`, "not_catalog"},
+		{"duplicate flag", identity + `,"catalog_listing":false,` + positive, "unknown"},
+		{"duplicate same value", identity + `,"catalog_listing":true,` + positive, "unknown"},
+		{"escaped duplicate", identity + `,"catalog\u005flisting":false,` + positive, "unknown"},
+		{"alias flag", identity + `,"CATALOG_LISTING":true,"catalog_product_id":"MLB987"`, "unknown"},
+		{"alias flag followed by canonical", identity + `,"CATALOG_LISTING":false,` + positive, "unknown"},
+		{"canonical followed by alias", identity + "," + positive + `,"CATALOG_LISTING":true`, "unknown"},
+		{"duplicate product", identity + "," + positive + `,"catalog_product_id":"MLB123"`, "unknown"},
+		{"alias product", identity + "," + positive + `,"Catalog_Product_ID":"MLB123"`, "unknown"},
+		{"flag missing", identity + `,"catalog_product_id":"MLB123"`, "unknown"},
+		{"product missing", identity + `,"catalog_listing":true`, "unknown"},
+		{"negative product missing", identity + `,"catalog_listing":false`, "unknown"},
+		{"invalid flag type", identity + `,"catalog_listing":{"forged":true},"catalog_product_id":"MLB123"`, "unknown"},
+		{"invalid product type", identity + `,"catalog_listing":false,"catalog_product_id":[]`, "unknown"},
+		{"duplicate logistic", identity + "," + positive + `,"user_logistic_type":"remote"`, "unknown"},
+		{"alias logistic", identity + "," + positive + `,"USER_LOGISTIC_TYPE":"remote"`, "unknown"},
+		{"alias identity", identity + "," + positive + `,"SELLER_ID":123`, "unknown"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				io.WriteString(w, "{"+tc.fields+`,"title":"normal","una_catalog_evidence":"catalog","una_catalog_observed_at":"1900-01-01T00:00:00Z"}`)
+			}))
+			defer server.Close()
+			s := Service{apiURL: server.URL, client: server.Client()}
+			detail, _, err := s.fetchListingDetail(context.Background(), "fixture", "123", ListingScope{Site: "MLB", Logistic: "remote"}, "MLB123", &listingGETTiming{})
+			if err != nil || detail.Title == nil || *detail.Title != "normal" || detail.CatalogEvidence != tc.want {
+				t.Fatalf("err=%v evidence=%q", err, detail.CatalogEvidence)
+			}
+			data, err := json.Marshal(detail)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.want == "unknown" {
+				if detail.CatalogObservedAt != "" || !strings.Contains(string(data), `"una_catalog_observed_at":""`) {
+					t.Fatal("unverified observation has timestamp")
+				}
+			} else {
+				observed, e := time.Parse(time.RFC3339, string(detail.CatalogObservedAt))
+				if e != nil || time.Since(observed) > 5*time.Second || observed.After(time.Now()) || !strings.Contains(string(data), `"una_catalog_observed_at":"`+string(detail.CatalogObservedAt)+`"`) {
+					t.Fatal("missing server observation time")
+				}
+			}
+		})
 	}
 }
 

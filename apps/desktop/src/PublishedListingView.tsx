@@ -28,7 +28,7 @@ type Variation = {
 export type Listing = {
   id: string; title?: string; category_id?: string; status?: string | null; sub_status?: unknown;
   family_id?: number | string | null; siteless_family_id?: number | string | null; family_name?: string;
-  detail_unavailable_at?: string; partial?: boolean; una_catalog_evidence?: string;
+  detail_unavailable_at?: string; partial?: boolean; una_catalog_evidence?: string; una_catalog_observed_at?: string; user_logistic_type?: string;
   price?: number | null; currency_id?: string | null; available_quantity?: number | null;
   cbt_item_id?: string; user_product_id?: string; siteless_user_product_id?: string;
   cbt_category_path?: { original: string[]; zh?: string[] };

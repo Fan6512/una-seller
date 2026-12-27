@@ -1044,9 +1044,9 @@ jobs:
         if: hashFiles('apps/desktop/tests/variantCombinationPreview.test.mjs') != ''
         run: node --experimental-strip-types --test tests/variantCombinationPreview.test.mjs
 
-      - name: Verify published image source selection
+      - name: Verify published image source and Catalog cache presentation
         if: hashFiles('apps/desktop/tests/publishedImageSource.test.mjs') != ''
-        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs
+        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs tests/catalogCache.test.mjs
 
       - name: Verify same-group editor copy
         if: hashFiles('apps/desktop/tests/productGroupsUiCopy.test.mjs') != ''

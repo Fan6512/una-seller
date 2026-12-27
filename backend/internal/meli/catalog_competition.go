@@ -19,16 +19,74 @@ type catalogEvidence string
 
 func (*catalogEvidence) UnmarshalJSON([]byte) error { return nil }
 
-func cachedCatalogEvidence(status int, scope ListingScope, actualLogistic string, flag, product json.RawMessage) catalogEvidence {
-	if status != http.StatusOK || scope.Site == "CBT" || scope.Logistic == "" || actualLogistic != scope.Logistic {
+type catalogObservedAt string
+
+func (*catalogObservedAt) UnmarshalJSON([]byte) error { return nil }
+
+var catalogListingKeys = [...]string{"id", "site_id", "seller_id", "user_logistic_type", "catalog_listing", "catalog_product_id"}
+
+// Only exact, unique top-level keys establish this optional evidence. Go's
+// normal struct decoding accepts case aliases and duplicate last-wins keys;
+// keep ordinary sync behavior unchanged, but do not infer catalog membership
+// from such an ambiguous response.
+func cachedCatalogEvidence(status int, scope ListingScope, id, seller string, raw []byte) catalogEvidence {
+	if status != http.StatusOK || scope.Site == "CBT" || scope.Logistic == "" || !utf8.Valid(raw) {
 		return "unknown"
 	}
-	switch string(bytes.TrimSpace(flag)) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	t, err := dec.Token()
+	if err != nil || t != json.Delim('{') {
+		return "unknown"
+	}
+	fields := make(map[string]json.RawMessage, len(catalogListingKeys))
+	for dec.More() {
+		token, err := dec.Token()
+		key, ok := token.(string)
+		if err != nil || !ok {
+			return "unknown"
+		}
+		var val json.RawMessage
+		if dec.Decode(&val) != nil {
+			return "unknown"
+		}
+		for _, expected := range catalogListingKeys {
+			if strings.EqualFold(key, expected) {
+				if key != expected {
+					return "unknown"
+				}
+				if _, seen := fields[key]; seen {
+					return "unknown"
+				}
+				fields[key] = val
+				break
+			}
+		}
+	}
+	if t, err = dec.Token(); err != nil || t != json.Delim('}') {
+		return "unknown"
+	}
+	if _, err = dec.Token(); err != io.EOF {
+		return "unknown"
+	}
+	// This duplicates only the positive evidence checks, not the broader
+	// sync policy. A partial or identity-ambiguous listing must stay unknown.
+	var actualID, actualSite, actualLogistic string
+	if json.Unmarshal(fields["id"], &actualID) != nil || actualID != id || !listingID.MatchString(id) || !strings.HasPrefix(id, scope.Site) ||
+		json.Unmarshal(fields["site_id"], &actualSite) != nil || actualSite != scope.Site ||
+		string(fields["seller_id"]) != seller || !sellerID.MatchString(seller) ||
+		json.Unmarshal(fields["user_logistic_type"], &actualLogistic) != nil || actualLogistic != scope.Logistic {
+		return "unknown"
+	}
+	product := fields["catalog_product_id"]
+	var productID string
+	productValid := json.Unmarshal(product, &productID) == nil && listingID.MatchString(productID) && strings.HasPrefix(productID, scope.Site)
+	switch string(fields["catalog_listing"]) {
 	case "false":
-		return "not_catalog"
+		if string(product) == "null" || productValid {
+			return "not_catalog"
+		}
 	case "true":
-		var id string
-		if json.Unmarshal(product, &id) == nil && listingID.MatchString(id) && strings.HasPrefix(id, scope.Site) {
+		if productValid {
 			return "catalog"
 		}
 	}
