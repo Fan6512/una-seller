@@ -8,7 +8,7 @@ export const thumbnailLimits={entries:64, textBytes:8*1024*1024, maxEntry:512*10
 export function publicThumbnailSource(source:string) {
   return /^https:\/\/http2\.mlstatic\.com\/D_[A-Za-z0-9_-]{1,180}\.(?:jpe?g|png|webp)$/.test(source);
 }
-type Thumbnail={data:string;ttlMs:number};
+type Thumbnail={data:string;expiresAt:number};
 type Entry={data:string; expires:number;bytes:number};
 type Scope={ready:Map<string,Entry>;jobs:Map<string,Promise<string|null>>;bytes:number;pauseUntil:number};
 
@@ -45,24 +45,28 @@ export class ProductThumbnailCache {
     const s=this.scope(life), now=this.now();
     for(const [key,v] of s.ready){if(v.expires<=now)this.remove(s,key);}
     const previous=s.ready.get(url);
-    if(previous){s.ready.delete(url);s.ready.set(url,previous);return Promise.resolve(previous.data);}
+    if(previous&&previous.expires>this.now()){s.ready.delete(url);s.ready.set(url,previous);return Promise.resolve(previous.data);}
+    if(previous)this.remove(s,url);
     const job=s.jobs.get(url);if(job)return job;
     if(this.active>=thumbnailLimits.active||s.pauseUntil>now)return Promise.resolve(null);
     this.active++;
     // Start in a microtask so the in-flight record is installed before any result.
     const pending=Promise.resolve().then(()=>life.aborted?null:this.load(url,life)).then(result=>{
       if(life.aborted)return null;
+      // The loader's deadline was fixed at response arrival; neither decode nor
+      // insertion starts a new freshness window. Keep an independent max bound.
       if(!result||result.data.length*2>thumbnailLimits.maxEntry||!/^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(result.data)||
-        !Number.isFinite(result.ttlMs)||result.ttlMs<=0){
+        !Number.isFinite(result.expiresAt)||Math.min(result.expiresAt,now+thumbnailLimits.ttlMs)<=this.now()){
         s.pauseUntil=this.now()+thumbnailLimits.cooldownMs;
         return null;
       }
-      const entry={data:result.data,expires:this.now()+Math.min(result.ttlMs,thumbnailLimits.ttlMs),bytes:result.data.length*2};
+      const entry={data:result.data,expires:Math.min(result.expiresAt,now+thumbnailLimits.ttlMs),bytes:result.data.length*2};
       this.remove(s,url);s.ready.set(url,entry);s.bytes+=entry.bytes;
       while(s.ready.size>thumbnailLimits.entries||s.bytes>thumbnailLimits.textBytes){
         const key=s.ready.keys().next().value;if(key===undefined)break;
         this.remove(s,key);
       }
+      if(entry.expires<=this.now()){this.remove(s,url);return null;}
       return entry.data;
     }).catch(()=>{if(!life.aborted)s.pauseUntil=this.now()+thumbnailLimits.cooldownMs;return null;})
       .finally(()=>{this.active--;if(s.jobs.get(url)===pending)s.jobs.delete(url);});
@@ -70,14 +74,25 @@ export class ProductThumbnailCache {
   }
 }
 
-function publicTtl(headers:Headers){
+export function publicThumbnailDeadline(headers:Headers,startedAt:number,receivedAt:number,receivedWall:number):number|null{
   const policy=headers.get("cache-control")??"";
   // Do not keep responses explicitly private, uncacheable, or requiring revalidation.
-  if(!/(?:^|,)\s*public\s*(?:,|$)/i.test(policy)||/(?:^|,)\s*(?:private|no-store|no-cache)\b/i.test(policy))return 0;
+  if(!/(?:^|,)\s*public\s*(?:,|$)/i.test(policy)||/(?:^|,)\s*(?:private|no-store|no-cache)\b/i.test(policy))return null;
   const maxAges=policy.split(",").filter(v=>/^\s*max-age\b/i.test(v));
   const match=maxAges.length===1?maxAges[0].match(/^\s*max-age\s*=\s*(\d+)\s*$/i):null;
-  const age=Number(headers.get("age")??0);
-  return match&&Number.isFinite(age)&&age>=0?Math.min(thumbnailLimits.ttlMs,Math.max(0,Number(match[1])-age)*1000):0;
+  const ageHeader=headers.get("age"),dateHeader=headers.get("date");
+  // CORS may hide Age/Date. Missing is unknown, not Age=0. Ordinary image
+  // display still works; only the optional application cache is denied.
+  if(!match||ageHeader===null||!/^\d+$/.test(ageHeader)||!dateHeader)return null;
+  const age=Number(ageHeader)*1000,maxAge=Number(match[1])*1000,date=Date.parse(dateHeader);
+  if(!Number.isSafeInteger(age)||!Number.isSafeInteger(maxAge)||!Number.isFinite(date)||
+    new Date(date).toUTCString()!==dateHeader||![startedAt,receivedAt,receivedWall].every(Number.isFinite)||
+    receivedAt<startedAt||date>receivedWall)return null;
+  // Corrected initial age: account for both origin Date and reported Age plus
+  // elapsed request time. Convert once, at headers, to a monotonic deadline.
+  const correctedAge=Math.max(receivedWall-date,age+receivedAt-startedAt);
+  const remaining=Math.min(thumbnailLimits.ttlMs,maxAge-correctedAge);
+  return remaining>0?receivedAt+remaining:null;
 }
 function safeSize(w:number,h:number) {
   return Number.isSafeInteger(w)&&Number.isSafeInteger(h)&&w>0&&h>0&&w<=thumbnailLimits.sourceSide&&
@@ -148,29 +163,32 @@ async function readBounded(response:Response,signal:AbortSignal):Promise<Uint8Ar
   }finally{reader.releaseLock();}
 }
 
-export async function loadPublicThumbnail(url:string,life:AbortSignal):Promise<Thumbnail|null>{
+export async function loadPublicThumbnail(url:string,life:AbortSignal,
+  now=()=>performance.now(),wall=()=>Date.now()):Promise<Thumbnail|null>{
   if(life.aborted||!publicThumbnailSource(url)||typeof createImageBitmap!=="function")return null;
   const controller=new AbortController(),cancel=()=>controller.abort();
   life.addEventListener("abort",cancel,{once:true});
   const timer=setTimeout(cancel,thumbnailLimits.timeoutMs);
   let bitmap:ImageBitmap|undefined,canvas:HTMLCanvasElement|undefined;
   try{
+    const startedAt=now();
     const response=await fetch(url,{method:"GET",credentials:"omit",mode:"cors",redirect:"error",cache:"no-store",
       referrerPolicy:"no-referrer",signal:controller.signal});
     if(!response.ok||response.status!==200||response.type!=="cors"||response.redirected||response.url!==url)return null;
-    const ttlMs=publicTtl(response.headers), type=(response.headers.get("content-type")??"").trim().toLowerCase();
-    if(!ttlMs||!["image/jpeg","image/png","image/webp"].includes(type))return null;
+    const expiresAt=publicThumbnailDeadline(response.headers,startedAt,now(),wall());
+    const type=(response.headers.get("content-type")??"").trim().toLowerCase();
+    if(expiresAt===null||!["image/jpeg","image/png","image/webp"].includes(type))return null;
     const bytes=await readBounded(response,controller.signal);if(!bytes)return null;
-    const dim=thumbnailDimensions(bytes,type);if(!dim||controller.signal.aborted)return null;
+    const dim=thumbnailDimensions(bytes,type);if(!dim||controller.signal.aborted||now()>=expiresAt)return null;
     bitmap=await createImageBitmap(new Blob([bytes],{type}));
-    if(controller.signal.aborted||!((bitmap.width===dim.width&&bitmap.height===dim.height)||(bitmap.width===dim.height&&bitmap.height===dim.width)))return null;
+    if(controller.signal.aborted||now()>=expiresAt||!((bitmap.width===dim.width&&bitmap.height===dim.height)||(bitmap.width===dim.height&&bitmap.height===dim.width)))return null;
     const scale=Math.min(1,thumbnailLimits.edge/Math.max(bitmap.width,bitmap.height));
     canvas=document.createElement("canvas");
     canvas.width=Math.max(1,Math.round(bitmap.width*scale));canvas.height=Math.max(1,Math.round(bitmap.height*scale));
     const ctx=canvas.getContext("2d");if(!ctx)return null;
     ctx.drawImage(bitmap,0,0,canvas.width,canvas.height);
     const data=canvas.toDataURL(type==="image/jpeg"?"image/jpeg":"image/webp",0.82);
-    return data.length*2<=thumbnailLimits.maxEntry?{data,ttlMs}:null;
+    return !controller.signal.aborted&&now()<expiresAt&&data.length*2<=thumbnailLimits.maxEntry?{data,expiresAt}:null;
   }catch{return null;}finally{
     clearTimeout(timer);life.removeEventListener("abort",cancel);cancel();bitmap?.close();
     if(canvas)canvas.width=canvas.height=1;

@@ -16,10 +16,11 @@ const render=(sources:string[],options:{eager?:boolean;offscreen?:boolean;retrya
   <section key={generation}>{options.offscreen&&<div style={{height:3000}}/>}{sources.map((source,i)=><ProductImage key={i} alt={"测试"+i} src={source}
     fallbackSrc={options.fallback} eager={options.eager} retryable={options.retryable}/>)}</section>));
 const calls:{url:string;init:RequestInit}[]=[];
-let sourceBlob:Blob,mode:"success"|"private"|"redirect"|"error"|"delayed"|"oversized"|"oversized-stream"|"ambiguous"="success";
+let sourceBlob:Blob,mode:"success"|"private"|"redirect"|"error"|"delayed"|"oversized"|"oversized-stream"|"ambiguous"|"missing-age"|"missing-date"|"short-lived"="success";
+const fixedWall=Date.parse("Sun, 27 Dec 2026 04:00:00 GMT");
 let release:(()=>void)|undefined;
 const response=(source:string,cacheControl="public, max-age=120")=>{
-  const r=new Response(sourceBlob,{headers:{"Content-Type":sourceBlob.type,"Cache-Control":cacheControl}});
+  const r=new Response(sourceBlob,{headers:{"Content-Type":sourceBlob.type,"Cache-Control":cacheControl,Age:"0",Date:new Date().toUTCString()}});
   Object.defineProperty(r,"url",{value:source});Object.defineProperty(r,"type",{value:"cors"});return r;
 };
 async function run(){
@@ -32,9 +33,12 @@ async function run(){
     expect(init.method==="GET"&&init.credentials==="omit"&&init.redirect==="error"&&init.mode==="cors"&&init.cache==="no-store"&&init.referrerPolicy==="no-referrer"&&!init.headers,"unsafe request options");
     if(mode==="error")throw Error("CORS denied (fixture)");
     if(mode==="private")return response(source,"private, max-age=120");
+    if(mode==="missing-age"){const r=response(source);r.headers.delete("Age");return r;}
+    if(mode==="missing-date"){const r=response(source);r.headers.delete("Date");return r;}
+    if(mode==="short-lived"){const r=response(source,"public, max-age=1");r.headers.set("Date",new Date(fixedWall).toUTCString());return r;}
     if(mode==="ambiguous")return response(source,"public, max-age=120, max-age=0");
     if(mode==="oversized"){const r=response(source);r.headers.set("Content-Length","4194305");return r;}
-    if(mode==="oversized-stream"){const r=new Response(new Uint8Array(4194305),{headers:{"Content-Type":"image/jpeg","Cache-Control":"public, max-age=120"}});
+    if(mode==="oversized-stream"){const r=new Response(new Uint8Array(4194305),{headers:{"Content-Type":"image/jpeg","Cache-Control":"public, max-age=120",Age:"0",Date:new Date().toUTCString()}});
       Object.defineProperty(r,"url",{value:source});Object.defineProperty(r,"type",{value:"cors"});return r;}
     if(mode==="redirect"){const r=response(source);Object.defineProperty(r,"redirected",{value:true});return r;}
     if(mode==="delayed")return await new Promise<Response>(resolve=>{release=()=>resolve(response(source));});
@@ -67,6 +71,17 @@ async function run(){
   mode="oversized";expect(await loadPublicThumbnail(url("oversized"),new AbortController().signal)===null,"oversized response cached");
   mode="oversized-stream";expect(await loadPublicThumbnail(url("stream"),new AbortController().signal)===null,"unannounced oversized stream accepted");
   mode="ambiguous";expect(await loadPublicThumbnail(url("ambiguous"),new AbortController().signal)===null,"ambiguous cache policy accepted");
+  mode="missing-age";expect(await loadPublicThumbnail(url("hiddenAge"),new AbortController().signal)===null,"CORS-hidden Age treated as zero");
+  mode="missing-date";expect(await loadPublicThumbnail(url("hiddenDate"),new AbortController().signal)===null,"CORS-hidden Date treated as fresh");
+  const decode=window.createImageBitmap;let mono=100,decodedLate:ImageBitmap|undefined;
+  window.createImageBitmap=(async (src:ImageBitmapSource)=>{
+    decodedLate=await decode(src);mono+=2000;return decodedLate;
+  }) as typeof window.createImageBitmap;
+  mode="short-lived";
+  try{
+    const stale=await loadPublicThumbnail(url("short"),new AbortController().signal,()=>mono,()=>fixedWall);
+    expect(stale===null&&decodedLate?.width===0,"late actual decode became a fresh result or leaked its bitmap");
+  }finally{window.createImageBitmap=decode;}
   mode="success";
   const jpeg=sourceBlob;ctx.clearRect(0,0,640,320);ctx.fillStyle="#ff0000";ctx.fillRect(0,0,320,320);
   sourceBlob=await new Promise<Blob>(resolve=>surface.toBlob(blob=>resolve(blob!),"image/png"));

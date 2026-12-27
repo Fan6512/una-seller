@@ -7,11 +7,11 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createServer} from "vite";
 import {requireChrome} from "./chromeExecutable.mjs";
-import {ProductThumbnailCache,publicThumbnailSource,thumbnailLimits,thumbnailDimensions} from "../src/productImageCache.ts";
+import {ProductThumbnailCache,publicThumbnailSource,thumbnailLimits,thumbnailDimensions,publicThumbnailDeadline} from "../src/productImageCache.ts";
 
 const cdn=n=>"https://http2.mlstatic.com/D_NQ_NP_"+n+"-O.jpg";
 const pixel="data:image/jpeg;base64,AA==";
-const good=()=>({data:pixel,ttlMs:1234});
+const good=(now=performance.now())=>({data:pixel,expiresAt:now+1234});
 test("only exact unsigned public product path enters cache",()=>{
   for(const ext of ["jpg","jpeg","png","webp"])assert.ok(publicThumbnailSource("https://http2.mlstatic.com/D_12-O."+ext));
   for(const url of [cdn(1)+"?token=a",cdn(1)+"#x",cdn(1).replace("http2.mlstatic.com","http2.mlstatic.com:443"),
@@ -22,7 +22,7 @@ test("only exact unsigned public product path enters cache",()=>{
 });
 test("bounded LRU, monotonic expiry, failure cooldown and owner lifetime isolation",async()=>{
   let now=0,calls=0,fail=false;
-  const cache=new ProductThumbnailCache(async()=>{calls++;return fail?null:good();},()=>now);
+  const cache=new ProductThumbnailCache(async()=>{calls++;return fail?null:good(now);},()=>now);
   const a=new AbortController(),b=new AbortController();
   for(let i=0;i<thumbnailLimits.entries;i++)assert.equal(await cache.get(cdn(i),a.signal),pixel);
   assert.equal(await cache.get(cdn(0),a.signal),pixel);assert.equal(calls,thumbnailLimits.entries);
@@ -52,14 +52,43 @@ test("pending work is shared, globally capped and cannot publish after logout",a
 test("cache byte cap and reject oversized derived payload",async()=>{
   let calls=0,n=0;
   const full="data:image/png;base64,"+"A".repeat(230000);
-  const cache=new ProductThumbnailCache(async()=>{calls++;return {data:full,ttlMs:60000};});
+  const cache=new ProductThumbnailCache(async()=>{calls++;return {data:full,expiresAt:performance.now()+60000};});
   const a=new AbortController().signal;
   const count=Math.floor(thumbnailLimits.textBytes/(full.length*2));
   for(;n<count+1;n++)await cache.get(cdn(n),a);
   await cache.get(cdn(0),a);
   assert.equal(calls,count+2,"byte cap was not enforced");
-  const oversized=new ProductThumbnailCache(async()=>({data:"data:image/png;base64,"+"A".repeat(thumbnailLimits.maxEntry),ttlMs:100}));
+  const oversized=new ProductThumbnailCache(async()=>({data:"data:image/png;base64,"+"A".repeat(thumbnailLimits.maxEntry),expiresAt:performance.now()+100}));
   assert.equal(await oversized.get(cdn(2),a),null);
+});
+test("freshness requires exposed valid Age and Date and fixes the monotonic deadline at headers",()=>{
+  const date="Sun, 27 Dec 2026 04:00:00 GMT",wall=Date.parse(date)+500;
+  const h=(overrides={})=>new Headers({"Cache-Control":"public, max-age=10",Age:"2",Date:date,...overrides});
+  assert.equal(publicThumbnailDeadline(h(),100,400,wall),8100,"Age plus request delay must count");
+  assert.equal(publicThumbnailDeadline(h({Age:"0"}),100,400,wall),9900,"origin date age must count");
+  const missingAge=h(),missingDate=h();missingAge.delete("Age");missingDate.delete("Date");
+  for(const headers of [missingAge,missingDate,h({Age:"0.5"}),h({Age:"-1"}),h({Age:"2, 2"}),
+    h({Age:"9999999999999999999999"}),h({Date:"garbage"}),h({Date:"Mon, 27 Dec 2026 04:00:00 GMT"}),
+    h({Date:"Sun, 27 Dec 2026 04:00:01 GMT"}),h({"Cache-Control":"public, max-age=2"}),
+    h({"Cache-Control":"public, max-age=10, max-age=0"}),h({"Cache-Control":"private, max-age=10"})])
+    assert.equal(publicThumbnailDeadline(headers,100,400,wall),null);
+  assert.equal(publicThumbnailDeadline(h({"Cache-Control":"public, max-age=31536000"}),100,400,wall),400+thumbnailLimits.ttlMs);
+  assert.equal(publicThumbnailDeadline(h(),400,100,wall),null);
+});
+test("late decoding cannot extend a response deadline or publish a stale thumbnail",async()=>{
+  let now=100,calls=0,release;
+  const cache=new ProductThumbnailCache(()=>{calls++;return new Promise(resolve=>{release=resolve;});},()=>now);
+  const a=new AbortController().signal;
+  const pending=cache.get(cdn(1),a);await Promise.resolve();assert.equal(calls,1);
+  now=1100;release({data:pixel,expiresAt:1100});
+  assert.equal(await pending,null,"result expired at insertion but was published");
+  assert.equal(await cache.get(cdn(1),a),null,"expired result was retained");
+  now=1200;const b=new AbortController().signal;
+  const next=cache.get(cdn(1),b);await Promise.resolve();
+  now=1700;release({data:pixel,expiresAt:2200});assert.equal(await next,pixel);
+  now=2199;assert.equal(await cache.get(cdn(1),b),pixel);assert.equal(calls,2);
+  now=2200;const expired=cache.get(cdn(1),b);await Promise.resolve();assert.equal(calls,3,"entry TTL restarted at insertion");
+  release(null);assert.equal(await expired,null);
 });
 test("dimension inspection rejects unbounded and malformed source bytes",()=>{
   const header=Buffer.alloc(33);Buffer.from([137,80,78,71,13,10,26,10]).copy(header);
