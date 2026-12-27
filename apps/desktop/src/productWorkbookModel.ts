@@ -62,7 +62,7 @@ export function makeSheets(scope:string, products:readonly OwnProduct[], mode:Mo
     for(const s of sheets)for(const v of s.name==="商品"?[undefined]:(variants??[])){
       const row=[scope,p.id,v?.variant_id??"",String(p.revision),...fieldsFor(s.name,extra).map(f=>f.read(p,v))];
       for(const x of row){
-        if(typeof x!=="string"||x.length>32767||/[\u0000-\u0008\u000B\u000C\u000E-\u001F\uFFFE\uFFFF\p{Surrogate}]/u.test(x))invalid("商品包含工作簿不支持的文本。");
+        if(typeof x!=="string"||x.length>32767||/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF\p{Surrogate}]/u.test(x))invalid("商品包含工作簿不支持的文本。");
         chars+=x.length;
       }
       if(chars>1_000_000 || s.rows.length>limits.rows)invalid("选定内容太大，请分批导出。");

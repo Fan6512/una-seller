@@ -28,6 +28,6 @@ test("Excel round trip, scope, passive file validation and actual read-only UI",
     chrome=spawn(executable,["--headless","--disable-background-networking","--disable-extensions","--no-first-run",...(process.platform==="linux"?["--no-sandbox"]:[]),"--user-data-dir="+profile,"http://127.0.0.1:"+server.httpServer.address().port+"/workbook-fixture"],{stdio:"ignore",windowsHide:true});
     closed=once(chrome,"close");const timeout=new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("fixture did not complete")),65000);});
     const result=JSON.parse(await Promise.race([gate.promise,closed.then(()=>{throw Error("Chrome exited early");}),timeout]));
-    assert.equal(result.error,undefined,result.error);assert.ok(result.checks>=22);assert.deepEqual(result.writes,[]);
+    assert.equal(result.error,undefined,result.error);assert.ok(result.checks>=60,"missing workbook assertions: "+result.checks);t.diagnostic(result.checks+" assertions");assert.deepEqual(result.writes,[]);
   }finally{clearTimeout(timer);if(chrome){chrome.kill();await closed;}await server.close();await rm(profile,{recursive:true,force:true,maxRetries:6,retryDelay:200});}
 });

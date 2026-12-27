@@ -11,7 +11,7 @@ const prefix="application/vnd.openxmlformats-officedocument.spreadsheetml.";
 const mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
 const options={useWebWorkers:false,useCompressionStream:true};
 const fail=(s:string):never=>{throw Error(s);};
-const literal=(s:string)=>s.replace(/_x(?=[\da-f]{4}_)/gi,"_x005F_x").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll("\r","&#13;");
+const literal=(s:string)=>s.replace(/_(?=x[\da-f]{4}_)/gi,"_x005F_").replaceAll("&","&amp;").replaceAll("<","&lt;").replaceAll(">","&gt;").replaceAll("\r","&#13;");
 const col=(n:number)=>String.fromCharCode(65+n); // schema never exceeds Z
 export async function writeWorkbook(sheets:Sheet[]):Promise<Blob>{
   const writer=new ZipWriter(new BlobWriter(mime),{...options,level:0});
@@ -81,18 +81,79 @@ function relations(e:Element,workbook:boolean){
   }
   return used;
 }
+// Strict passive cell shapes; do not concatenate content of hidden/malformed nested elements.
+const isTag=(e:Element,tag:string)=>e.namespaceURI===M&&e.localName===tag;
+function elementChildren(node:Element){
+  if(Array.from(node.childNodes).some(n=>n.nodeType!==Node.ELEMENT_NODE&&
+    !(n.nodeType===Node.TEXT_NODE&&!n.textContent!.trim())))fail("单元格结构不明确。");
+  return Array.from(node.children);
+}
+function textOnly(node:Element){
+  if(Array.from(node.childNodes).some(n=>n.nodeType!==Node.TEXT_NODE&&n.nodeType!==Node.CDATA_SECTION_NODE))fail("单元格必须为纯文本。");
+  return node.textContent??"";
+}
+function onlyValue(node:Element,tag:string){
+  const c=elementChildren(node);
+  if(c.length!==1||!isTag(c[0],tag))fail("单元格结构不明确。");
+  return c[0];
+}
 function cellString(node:Element){
-  const plain=kids(node,"t"),runs=kids(node,"r");let v:string;
-  if(plain.length===1&&node.children.length===1&&!plain[0].children.length)v=plain[0].textContent??"";
-  else if(runs.length===node.children.length)v=runs.map(r=>one(r,"t").textContent??"").join("");
+  const children=elementChildren(node);let v:string;
+  // Decode each XML text value, not the concatenated formatting runs: an
+  // ordinary literal can straddle multiple runs without being an escape.
+  const decoded=(t:Element)=>textOnly(t).replace(/_x([0-9a-f]{4})_/gi,(_,hex:string)=>String.fromCharCode(parseInt(hex,16)));
+  if(children.length===1&&isTag(children[0],"t"))v=decoded(children[0]);
+  else if(children.length&&children.every(r=>isTag(r,"r")))v=children.map(r=>{
+    const items=elementChildren(r),t=items[items.length-1];
+    if(!t||!isTag(t,"t")||!(items.length===1||(items.length===2&&isTag(items[0],"rPr"))))fail("不支持此富文本格式。");
+    return decoded(t);
+  }).join("");
   else throw Error("不支持此文本格式。");
-  // Decode SpreadsheetML escapes in one pass, preserving escaped literal markers.
-  v=v.replace(/_x([0-9a-f]{4})_/gi,(_,hex:string)=>String.fromCharCode(parseInt(hex,16)));
   if(v.length>32767||/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F\uFFFE\uFFFF\p{Surrogate}]/u.test(v))fail("单元格文本超长或含不可见控制字符。");
   return v;
 }
-function unpackRows(sheet:Element,strings:string[],name:string):string[][]{
+function index(raw:string|null,fallback=0):number{
+  if(raw===null)return fallback;
+  if(!/^(?:0|[1-9]\d{0,7})$/.test(raw))fail("工作簿样式索引不正确。");
+  return Number(raw);
+}
+// Only ordinary built-in number/text formats. Do not guess at user-defined display
+// formats or interpret date serials, percent fractions, scientific notation or currency.
+function numericStyles(styles?:Element){
+  const safe=new Set([0,1,2,3,4,49]);if(!styles)return [true];
+  const custom=kids(styles,"numFmts"),declared=new Set<number>();
+  if(custom.length>1)fail("工作簿数字格式不明确。");
+  for(const f of custom[0]?.children??[]){
+    const id=index(f.getAttribute("numFmtId"),-1);
+    if(!isTag(f,"numFmt")||id<164||declared.has(id))fail("重复或冲突的数字格式。");
+    declared.add(id);
+  }
+  function ordinary(xf:Element){return isTag(xf,"xf")&&safe.has(index(xf.getAttribute("numFmtId"),-1));}
+  const base=kids(styles,"cellStyleXfs");
+  if(base.length>1)fail("工作簿样式不明确。");
+  const baseEntries=Array.from(base[0]?.children??[]),cells=Array.from(one(styles,"cellXfs").children);
+  if(baseEntries.length>4096||!cells.length||cells.length>4096||[...baseEntries,...cells].some(x=>!isTag(x,"xf")))fail("工作簿样式无效或超限。");
+  const baseStyles=baseEntries.map(ordinary);
+  return cells.map(xf=>{
+    const parent=index(xf.getAttribute("xfId"),-1);
+    return ordinary(xf)&&(parent===-1||baseStyles[parent]===true);
+  });
+}
+function unpackRows(sheet:Element,strings:string[],name:string,safeStyles:boolean[]):string[][]{
   const data=one(sheet,"sheetData"),rows:string[][]=[];let previous=0;
+  // A workbook may also apply formatting at column/row level. If an edited
+  // numeric cell lacks explicit style information, do not silently ignore it.
+  const columns=new Map<number,number>();
+  const cols=kids(sheet,"cols");
+  if(cols.length>1)fail("工作簿列样式不明确。");
+  for(const c of cols[0]?.children??[]){
+    const low=index(c.getAttribute("min"),-1),high=index(c.getAttribute("max"),-1),style=index(c.getAttribute("style"));
+    if(!isTag(c,"col")||low<1||high<low||high>16384)fail("工作簿列样式无效。");
+    if(c.hasAttribute("style"))for(let x=low;x<=Math.min(high,24);x++){
+      if(columns.has(x-1))fail("工作簿列样式重叠。");
+      columns.set(x-1,style);
+    }
+  }
   for(const row of data.children){
     const y=Number(row.getAttribute("r"));
     if(row.namespaceURI!==M||row.localName!=="row"||!Number.isInteger(y)||y<=previous||y>limits.rows+1)fail("工作表行号重复或超限。");
@@ -103,13 +164,18 @@ function unpackRows(sheet:Element,strings:string[],name:string):string[][]{
       const x=m[1].charCodeAt(0)-65;
       if(cells[x]!==undefined)fail("单元格重复。");
       const t=c.getAttribute("t")??"n";let val="";
-      if(t==="inlineStr")val=cellString(one(c,"is"));
+      if(t==="inlineStr")val=cellString(onlyValue(c,"is"));
       else if(t==="s"){
-        const raw=one(c,"v").textContent??"";if(!/^(?:0|[1-9]\d{0,5})$/.test(raw)||Number(raw)>=strings.length)fail("共享字符串索引不正确。");val=strings[Number(raw)];
+        const raw=textOnly(onlyValue(c,"v"));if(!/^(?:0|[1-9]\d{0,5})$/.test(raw)||Number(raw)>=strings.length)fail("共享字符串索引不正确。");val=strings[Number(raw)];
       }else if(t==="n"){
-        const children=Array.from(c.children);
-        if(children.length){
-          const raw=one(c,"v").textContent??"";
+        if(elementChildren(c).length){
+          const raw=textOnly(onlyValue(c,"v"));
+          const active=[index(c.getAttribute("s"))];
+          if(!c.hasAttribute("s")){
+            if(columns.has(x))active.push(columns.get(x)!);
+            if(row.hasAttribute("s"))active.push(index(row.getAttribute("s")));
+          }
+          if(active.some(s=>safeStyles[s]!==true))fail("不接受日期、百分比、科学计数或其他非普通数字格式。");
           // Excel numeric storage can silently round amounts or strip identifiers' leading zeroes.
           // Require text in identity/label/SKU cells. Numeric business values only if not rounded/scientific.
           const numeric=(name==="商品"?x>=12:[8,10,11].includes(x));
@@ -122,6 +188,15 @@ function unpackRows(sheet:Element,strings:string[],name:string):string[][]{
     if(cells.some(v=>v!==""))rows[y-1]=Array.from(cells,v=>v??"");
   }
   return Array.from(rows,r=>r??[]);
+}
+function checkExtraFields(bytes:Uint8Array){
+  const view=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+  for(let i=0;i<bytes.length;){
+    if(i+4>bytes.length)fail("ZIP 扩展字段无效。");
+    if(view.getUint16(i,true)===1)fail("不支持 ZIP64 工作簿条目。");
+    i+=4+view.getUint16(i+2,true);
+    if(i>bytes.length)fail("ZIP 扩展字段无效。");
+  }
 }
 export async function readWorkbook(file:Blob,signal?:AbortSignal):Promise<Sheet[]> {
   if(!file.size||file.size>limits.file)fail("请选择不超过 3 MiB 的 .xlsx 文件。");
@@ -139,6 +214,16 @@ export async function readWorkbook(file:Blob,signal?:AbortSignal):Promise<Sheet[
       signal?.throwIfAborted();
       if(e.directory)throw Error("工作簿含未预期的目录项。");
       if(e.encrypted||![0,8].includes(e.compressionMethod)||!allowed.test(e.filename)||seen.has(e.filename)||seen.size>=18||e.uncompressedSize>limits.part||total+e.uncompressedSize>limits.expanded)fail("不支持此 XLSX：含额外对象、宏、重复文件或超出大小限制。");
+      checkExtraFields(e.rawExtraField);
+      // ZIP64 may exist solely in the local header even with a small standard
+      // end-of-directory record; inspect before decompression, not only after.
+      if(!Number.isSafeInteger(e.offset)||e.offset<0||e.offset+30>file.size-22)fail("ZIP 条目位置无效。");
+      const local=new DataView(await file.slice(e.offset,e.offset+30).arrayBuffer());
+      if(local.getUint32(0,true)!==0x04034b50)fail("ZIP 文件头无效。");
+      if(local.getUint32(18,true)===0xffffffff||local.getUint32(22,true)===0xffffffff)fail("不支持 ZIP64 工作簿条目。");
+      const extraAt=e.offset+30+local.getUint16(26,true),extraEnd=extraAt+local.getUint16(28,true);
+      if(extraEnd>file.size-22)fail("ZIP 扩展字段超限。");
+      checkExtraFields(new Uint8Array(await file.slice(extraAt,extraEnd).arrayBuffer()));
       seen.add(e.filename);
       const printer=e.filename.endsWith(".bin");
       if(printer&&e.uncompressedSize>65536)fail("打印机配置块过大。");
@@ -175,11 +260,12 @@ export async function readWorkbook(file:Blob,signal?:AbortSignal):Promise<Sheet[
   const sst=parts.has("xl/sharedStrings.xml")?root(parts,"xl/sharedStrings.xml","sst"):null;
   const strings=sst?kids(sst,"si").map(cellString):[];
   if(strings.length>20000)fail("工作簿文本条目过多。");
+  const safeStyles=numericStyles(parts.has("xl/styles.xml")?root(parts,"xl/styles.xml","styleSheet"):undefined);
   const sheets:Sheet[]=[];const used=new Set<string>();
   for(const s of one(book,"sheets").children){
     const name=s.getAttribute("name")??"",rid=s.getAttributeNS(R,"id")??"",r=rels.get(rid);
     if(s.namespaceURI!==M||s.localName!=="sheet"||!["商品","SKU"].includes(name)||sheets.some(x=>x.name===name)||!r||r.kind!=="worksheet"||used.has(r.path))throw Error("工作表名称或关系不匹配。");
-    used.add(r.path);sheets.push({name,rows:unpackRows(root(parts,r.path,"worksheet"),strings,name)});
+    used.add(r.path);sheets.push({name,rows:unpackRows(root(parts,r.path,"worksheet"),strings,name,safeStyles)});
   }
   const reached=new Set(["[Content_Types].xml","_rels/.rels","xl/_rels/workbook.xml.rels",...Array.from(outer.values(),v=>v.path),...Array.from(rels.values(),v=>v.path)]);
   for(const sheet of used){
