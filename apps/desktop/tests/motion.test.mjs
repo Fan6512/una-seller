@@ -153,7 +153,7 @@ test("DS-08 local image editor uses the shared modal, bounded preview and access
   assert.match(css, /\.una-dialog:has\(\.local-image-studio\)\s*\{[^}]*width:\s*min\(940px,\s*calc\(100vw\s*-\s*32px\)\)/);
   assert.match(css, /\.local-image-canvas\s*\{[^}]*background-color:\s*var\(--ui-surface\)[^}]*background-image:\s*repeating-conic-gradient\(var\(--ui-outline\)/);
   assert.match(css, /\.local-image-canvas canvas\s*\{[^}]*max-width:\s*100%[^}]*max-height:\s*48vh[^}]*object-fit:\s*contain/);
-  assert.match(css, /@media\s*\(max-width:\s*680px\)\s*\{\s*\.local-image-workspace\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\}/);
+  assert.match(css, /@media\s*\(max-width:\s*680px\)\s*\{\s*\.local-image-workspace\s*\{[^}]*grid-template-columns:\s*minmax\(0,\s*1fr\)\s*;?\s*\}/);
   assert.doesNotMatch(css, /#[\da-f]{3,8}\b|\b(?:animation|transition|will-change|filter)\s*:|outline\s*:\s*(?:none|0\b)/i);
   assert.match(editor, /import \{ Button, Field, NumberInput, Select \} from "\.\/ui"/);
   assert.match(editor, /import \{ Dialog \} from "\.\/uiInteractions"/);
