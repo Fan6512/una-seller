@@ -24,7 +24,7 @@ func (s *Service) UpdateDisplayName(ctx context.Context, owner, id, displayName 
 	}
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_store_connections
  SET display_name=NULLIF($3,'')
- WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner, name)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND unbound_at IS NULL`, id, owner, name)
 	if err != nil {
 		return "", err
 	}

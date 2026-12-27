@@ -59,7 +59,7 @@ type PublicationResult struct {
 func (s *Service) PublicationTargets(ctx context.Context, owner string, p collections.OwnProduct) ([]PublicationTarget, error) {
 	rows, err := s.db.Query(ctx, `
  SELECT i.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),i.site_id,i.listing_type_id,'',0,'' FROM app.cbt_publication_inputs i
- JOIN app.meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id
+ JOIN app.meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id AND c.unbound_at IS NULL
  WHERE i.owner_user_id=$1::uuid AND i.own_product_id=$2::uuid AND i.product_revision=$3
  AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a
@@ -68,7 +68,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  SELECT a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,'',CASE WHEN a.state='submitting'
  AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END,
  COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,'')
- FROM app.cbt_publication_attempts a JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
+ FROM app.cbt_publication_attempts a JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id AND c.unbound_at IS NULL
  WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.released_at IS NULL
  UNION ALL
  SELECT h.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),h.site_id,'','rejected',
@@ -79,7 +79,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.released_at IS NOT NULL
  AND a.recovery_audit @> '[{"action":"confirmed_not_created","operator":"service_global_rejection"}]'::jsonb
  ORDER BY a.store_id,a.site_id,a.released_at DESC,a.request_id DESC
- ) h JOIN app.meli_store_connections c ON c.id=h.store_id AND c.owner_user_id=h.owner_user_id
+ ) h JOIN app.meli_store_connections c ON c.id=h.store_id AND c.owner_user_id=h.owner_user_id AND c.unbound_at IS NULL
  WHERE NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a WHERE a.owner_user_id=h.owner_user_id
  AND a.own_product_id=h.own_product_id AND a.store_id=h.store_id AND a.released_at IS NULL)
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_inputs i WHERE i.owner_user_id=h.owner_user_id
@@ -307,7 +307,7 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	}
 	var revision int64
 	err = tx.QueryRow(ctx, `SELECT revision FROM app.own_products
- WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, product, owner).Scan(&revision)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND archived_at IS NULL FOR UPDATE`, product, owner).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && revision != in.Revision) {
 		return publicationAttempt{}, ErrPublicationConflict
 	}
@@ -992,7 +992,7 @@ func (s *Service) savePublicationReadback(ctx context.Context, owner, store stri
 	defer tx.Rollback(ctx)
 	var locked string
 	err = tx.QueryRow(ctx, `SELECT a.request_id::text FROM app.cbt_publication_attempts a
- JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
+ JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id AND c.unbound_at IS NULL
  WHERE a.request_id=$1::uuid AND a.owner_user_id=$2::uuid AND a.store_id=$3::uuid AND a.state IN ('pending_verify','success')
  AND a.released_at IS NULL AND a.candidates IS NOT NULL AND c.seller_id=a.parent_seller_id AND c.status='connected'
  AND c.marketplaces_status='verified' AND c.marketplaces=$4::jsonb AND c.access_token_ciphertext=$5 FOR UPDATE OF a,c`,

@@ -218,9 +218,11 @@ export type GroupCopyCandidates = {
 };
 export type GroupCopyValue = Omit<GroupCopyTitles, "adopted"> |
   Omit<GroupCopyEnglish, "adopted"> | Omit<GroupCopyTranslation, "source_digest" | "adopted">;
+export type GroupCopyBatchTarget = { step: GroupCopyStep; source_product_id?: string };
 export type GroupCopyRequest = {
-  operation: "generate" | "save" | "adopt";
-  step: GroupCopyStep;
+  operation: "generate" | "save" | "adopt" | "adopt_batch";
+  step: GroupCopyStep | "batch";
+  targets?: GroupCopyBatchTarget[];
   expected_revision: number;
   source_product_id?: string;
   value?: GroupCopyValue;

@@ -484,6 +484,9 @@ func (a collectionAPI) aiCopyHandler() http.HandlerFunc {
 		}
 		product, err := a.readSavedAICopyProduct(ctx, owner, input)
 		switch {
+		case errors.Is(err, collections.ErrProductArchived):
+			writeError(w, http.StatusConflict, "请先恢复产品库商品，再生成或翻译文案。")
+			return
 		case errors.Is(err, collections.ErrNotFound):
 			writeError(w, http.StatusNotFound, "商品不存在或不可访问")
 			return

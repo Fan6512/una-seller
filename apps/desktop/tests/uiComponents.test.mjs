@@ -1,3 +1,4 @@
+import "./copyReceiptRecovery.cases.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
@@ -1613,6 +1614,7 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
     { ...base, id: "publication-missing", seller_id: "128", publication_mode: "undetermined", publication_mode_checked_at: null },
   ];
   const page = loadTS("src/StoresPage.tsx", name => {
+    if (name === "./uiInteractions") return interactions;
     if (name === "./auth") return { authLifetime: () => new AbortController().signal };
     if (name === "./StoreSitePreferences") return { useStoreSitePreferences: () => ({ hidden: {}, ready: true, busy: false }) };
     if (name === "./storeSiteVisibility") return { isStoreSiteVisible: () => true };
@@ -1635,6 +1637,9 @@ test("AUTH-02 actual StoresPage renders independent modes and automatic verifica
     return require(name);
   });
   const html = markup(page.default, {});
+  assert.doesNotMatch(html, /解除绑定/);
+  fixtures[0] = { ...fixtures[0], can_unbind: true };
+  assert.equal((markup(page.default, {}).match(/解除绑定/g) ?? []).length, 1);
   assert.equal((html.match(/class="store-operation-toggle"/g) ?? []).length, fixtures.length * 4);
   assert.equal((html.match(/同步绩效 \/ 额度<\/button>/g) ?? []).length, fixtures.length);
   assert.match(html,/未同步数据待核实/);

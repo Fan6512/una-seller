@@ -145,6 +145,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  button("重试读取").click();
  await wait(()=>button("Sample"),"retry");
  assert(historyCalls.at(-1).get("state")==="" && posts===1,"reset read only");
+ await (await import("/tests/fixtures/productTrash.exercise.mjs")).exerciseProductTrash({root,wait,assert,button,flushSync});
  document.body.dataset.result="pass";
 })().catch(e=>{document.body.dataset.result="fail";document.body.append(String(e.stack||e))});
 `;

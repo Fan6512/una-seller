@@ -827,6 +827,16 @@ jobs:
       - name: Verify migration serialization and lock release
         run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
 
+      - name: Verify exact publication history cache projection in PostgreSQL
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/publication-history-cache.log"
+          go test -v -p 1 -count=1 -run '^(TestPublicationHistoryCacheProjection|TestPublicationHistoryMarketItemsPostgres|TestPublicationRecordsExactTargetsPostgres|TestPublicationHistoryHTTP)$' ./internal/meli ./internal/httpapi | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in TestPublicationHistoryCacheProjection TestPublicationHistoryMarketItemsPostgres TestPublicationRecordsExactTargetsPostgres TestPublicationHistoryHTTP; do
+            grep -Fq -- "--- PASS: $name (" "$report"
+          done
+
       - name: Verify finance image evidence and migration in PostgreSQL
         run: go test -v -p 1 -count=1 -run '^TestFinanceEvidence' ./internal/meli
 
@@ -1044,9 +1054,12 @@ jobs:
         if: hashFiles('apps/desktop/tests/variantCombinationPreview.test.mjs') != ''
         run: node --experimental-strip-types --test tests/variantCombinationPreview.test.mjs
 
-      - name: Verify published image source selection
+      - name: Verify published image source and Catalog cache presentation
         if: hashFiles('apps/desktop/tests/publishedImageSource.test.mjs') != ''
-        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs
+        run: node --experimental-strip-types --test tests/publishedImageSource.test.mjs tests/catalogCache.test.mjs
+
+      - name: Verify session-scoped public product thumbnail cache
+        run: node --experimental-strip-types --test tests/productImageCache.test.mjs
 
       - name: Verify same-group editor copy
         if: hashFiles('apps/desktop/tests/productGroupsUiCopy.test.mjs') != ''
@@ -1105,6 +1118,9 @@ jobs:
       - name: Verify Chrome executable discovery
         run: node --test tests/chromeExecutable.test.mjs
 
+      - name: Verify offline Excel product workbook in Chrome
+        run: node --test tests/productWorkbook.test.mjs
+
       - name: Verify after-sales conversation and CS-05 in Chrome
         run: |
           set -euo pipefail
@@ -1120,6 +1136,15 @@ jobs:
 
       - name: Verify publication target records and safe hold in Chrome
         run: node --test tests/publicationRecordsUi.test.mjs
+
+      - name: Verify local image editing and PNG download in Chrome
+        run: node --experimental-strip-types --test tests/localImageEdit.test.mjs tests/localImageEditorUi.test.mjs
+
+      - name: Verify local pure background removal and PNG download in Chrome
+        run: node --experimental-strip-types --test tests/localBackground.test.mjs tests/localBackgroundEditorUi.test.mjs
+
+      - name: Verify read-only publication history market facts in Chrome
+        run: node --test tests/publicationHistoryMetrics.test.mjs
 
       - name: Verify operating reminder preferences and test dispatch in Chrome
         run: node --test tests/operatingReminderUi.test.mjs

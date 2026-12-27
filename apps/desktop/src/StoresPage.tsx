@@ -1,10 +1,11 @@
+import { Dialog } from "./uiInteractions";
 import { authLifetime } from "./auth";
 import StorePerformancePanel from "./StorePerformancePanel";
 import { useStoreSitePreferences, type StoreSiteWriteResult } from "./StoreSitePreferences";
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { recordCacheHit } from "./DevelopmentDiagnostics";
-import { cachedStores, checkStoreConnection, disconnectStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, syncStoreMarketplaces, invalidateListingPages, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, storeOperationFields, completeStoreOperationSettings, type StoreOperationSetting, type StoreConnection } from "./stores";
+import { cachedStores, checkStoreConnection, disconnectStore, unbindStore, ensureStoreConnection, listStores, ensureStoreOperatingMode, probeStorePublicationMode, syncStoreMarketplaces, invalidateListingPages, startStoreAuthorization, updateStoreDisplayName, readableStoreError, setStoreOperationPreference, storeOperationFields, completeStoreOperationSettings, type StoreOperationSetting, type StoreConnection } from "./stores";
 import { storeDisplayName } from "./storeDisplayName";
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { storeOperationLabel, storeListingLabel, shouldEnsureStoreMode, storeModeStatusLabel, canRecoverPublicationMode, historicalPublicationEvidence } from "./storeModes";
@@ -320,6 +321,28 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
     });
   }
 
+  const [pendingUnbind, setPendingUnbind] = useState<StoreConnection | null>(null);
+  const [confirmed, setConfirmed] = useState(false);
+  const unbinding = useRef(false);
+  async function confirmUnbind(item: StoreConnection) {
+    if (!confirmed || busy || unbinding.current) return;
+    unbinding.current = true;
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await unbindStore(item);
+      setItems(current => current.filter(row => row.id !== item.id));
+      setAuthorizationURL("");
+    } catch (e) {
+      setError(readableStoreError(e, "请刷新核对店铺状态。如有处理中任务，请稍后再试。"));
+    } finally {
+      setPendingUnbind(null);
+      unbinding.current = false;
+      setBusy(false);
+    }
+  }
+
   async function disconnect(item: StoreConnection) {
     if (!window.confirm("确定断开店铺“" + storeDisplayName(item) + "”？之后需重新授权才能访问该店铺数据。")) return;
     setBusy(true);
@@ -521,6 +544,8 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
                         title="仅重新读取原刊登路由证据，不核实经营模式" onClick={() => void recoverPublicationMode(item)}>核实刊登模式</button>}
                     {item.status !== "disconnected" &&
                       <button type="button" className="refresh-button" disabled={busy || savingAliasId !== null} onClick={() => void disconnect(item)}>断开连接</button>}
+                    {item.can_unbind && <button type="button" className="refresh-button" disabled={busy || loading || savingAliasId !== null}
+                      onClick={() => { setConfirmed(false); setPendingUnbind(item); }}>解除绑定</button>}
                   </div>
                 </details>
               </div>
@@ -528,6 +553,20 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
           })}
         </div>
       )}
+      {pendingUnbind && <Dialog open title="确认解除店铺绑定？" closeDisabled={busy}
+        description={storeDisplayName(pendingUnbind) + " · " + pendingUnbind.seller_id}
+        onRequestClose={() => setPendingUnbind(null)}
+        onUnavailable={() => { setPendingUnbind(null); setError("无法打开确认窗口，未提交解绑。"); }}
+        onCloseFailure={() => setError("请重新打开店铺管理并核对状态。")}>
+        <p>解绑后，该店铺将不再显示，并停止所有同步及业务操作。</p>
+        <p>历史数据保留 30 天。期间若店铺可绑定，使用当前账号重新授权可恢复。到期后将清除，无法恢复。其他账号重新绑定不会继承你的历史数据。</p>
+        <label><input type="checkbox" checked={confirmed} disabled={busy} onChange={event => setConfirmed(event.target.checked)} /> 我已了解并确认解除绑定</label>
+        <div className="store-actions">
+          <button type="button" className="refresh-button" disabled={busy} onClick={() => setPendingUnbind(null)}>取消</button>
+          <button type="button" className="primary-button" disabled={busy || !confirmed}
+            onClick={() => void confirmUnbind(pendingUnbind)}>确认解绑</button>
+        </div>
+      </Dialog>}
     </section>
   );
 }

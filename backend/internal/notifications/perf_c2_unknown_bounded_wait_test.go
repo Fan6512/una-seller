@@ -78,15 +78,20 @@ func (s *perfC2BoundedSink) enqueue(ctx context.Context, e Event) error {
 		return errC2PrecommitBudget
 	}
 	defer func() { <-s.gate }()
+	beginBefore := cutoff
 	for {
-		if prep.Err() != nil || !time.Now().Before(cutoff) {
+		if prep.Err() != nil || !time.Now().Before(beginBefore) {
 			return errC2PrecommitBudget
 		}
-		retry, err := s.attempt(ctx, prep, cutoff, e)
+		retry, err := s.attempt(ctx, prep, cutoff, beginBefore, e)
 		if !retry {
 			return err
 		}
 		// A busy probe has explicitly rolled back and returned its connection.
+		// Do not start a fresh retry in the final partial probe interval: BEGIN
+		// itself may time out without a confirmed outcome. A busy rollback is
+		// known; it is not evidence about a subsequently dispatched BEGIN.
+		beginBefore = cutoff.Add(-perfC2ProbeBackoff)
 		// This bounded backoff never holds a transaction or a pool connection.
 		timer := time.NewTimer(perfC2ProbeBackoff)
 		select {
@@ -98,7 +103,7 @@ func (s *perfC2BoundedSink) enqueue(ctx context.Context, e Event) error {
 	}
 }
 
-func (s *perfC2BoundedSink) attempt(ctx, prep context.Context, cutoff time.Time, e Event) (bool, error) {
+func (s *perfC2BoundedSink) attempt(ctx, prep context.Context, cutoff, beginBefore time.Time, e Event) (bool, error) {
 	conn, err := s.p.DB.Acquire(prep)
 	if err != nil {
 		if prep.Err() != nil {
@@ -109,6 +114,11 @@ func (s *perfC2BoundedSink) attempt(ctx, prep context.Context, cutoff time.Time,
 	perfC2Max(&s.peakActive, s.active.Add(1))
 	defer s.active.Add(-1)
 	defer conn.Release()
+	// Getting a connection does not dispatch SQL. Recheck after Acquire: it
+	// may return a connection just as the preparation budget expires.
+	if prep.Err() != nil || !time.Now().Before(beginBefore) {
+		return false, errC2PrecommitBudget
+	}
 	tx, err := conn.Begin(prep)
 	if err != nil {
 		return false, err // Conservative: do not reinterpret driver errors.
@@ -225,6 +235,7 @@ func (s *perfC2BoundedSink) assertEvidence(t *testing.T, name string) {
 // confirmed busy probe is rolled back, that repeated probes are bounded,
 // and that the candidate cannot bypass the DB lock via its local gate.
 func perfC2BoundedExternalGuard(t *testing.T) {
+	t.Run("begin_boundary", perfC2BoundedBeginBoundary)
 	for _, hold := range []time.Duration{80 * time.Millisecond, 600 * time.Millisecond} {
 		t.Run(hold.String(), func(t *testing.T) {
 			ctx, p := testDatabase(t)

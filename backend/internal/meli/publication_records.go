@@ -9,6 +9,7 @@ import (
 // target. The active product/store reservation is deliberately unchanged.
 type PublicationRecord struct {
 	ProductID          string     `json:"product_id"`
+	ProductNumber      string     `json:"product_number"`
 	ProductTitle       string     `json:"product_title"`
 	RequestID          string     `json:"request_id"`
 	StoreID            string     `json:"store_id"`
@@ -39,7 +40,7 @@ func (s *Service) PublicationRecords(ctx context.Context, owner, product string)
 // PublicationHistory includes previous attempts, with no new platform reads.
 func (s *Service) PublicationHistory(ctx context.Context, owner, query, state string, offset int) ([]PublicationRecord, error) {
 	return s.readPublicationRecords(ctx, publicationColumns+` FROM app.cbt_publication_attempts a `+publicationJoins+`
- WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
+ WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
  AND ($3='' OR (`+publicationState+`)=$3)
  ORDER BY a.submitted_at DESC,a.request_id DESC LIMIT 51 OFFSET $4`, owner, query, state, offset)
 }
@@ -52,9 +53,9 @@ const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(
  AND (SELECT count(*) FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type)=1
  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type AND m->>'user_id'=a.site_seller_id),
  COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,''),a.submitted_at,a.completed_at
-,p.id::text,p.title `
+,p.id::text,p.title,p.product_number::text `
 const publicationJoins = ` JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
- JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
+ JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id AND c.unbound_at IS NULL
 `
 
 func (s *Service) readPublicationRecords(ctx context.Context, query string, args ...any) ([]PublicationRecord, error) {
@@ -66,7 +67,7 @@ func (s *Service) readPublicationRecords(ctx context.Context, query string, args
 	records := []PublicationRecord{}
 	for rows.Next() {
 		var r PublicationRecord
-		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle); err != nil {
+		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber); err != nil {
 			return nil, err
 		}
 		// Guidance is informational; even confirmed absence is not an approval.

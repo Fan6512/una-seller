@@ -32,7 +32,7 @@ func (s *Service) readStoreOperationSettings(ctx context.Context, owner, store s
 		return out, ErrStoreNotFound
 	}
 	err := s.db.QueryRow(ctx, `SELECT operations_enabled,messages_enabled,read_only_protection,publication_enabled
-FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`,
+FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid AND unbound_at IS NULL`,
 		owner, store).Scan(&out.OperationsEnabled, &out.MessagesEnabled, &out.ReadOnlyProtection, &out.PublicationEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrStoreNotFound
@@ -58,7 +58,7 @@ SET operations_enabled=CASE WHEN $3='operations' THEN $4::boolean ELSE operation
     messages_enabled=CASE WHEN $3='messages' THEN $4::boolean ELSE messages_enabled END,
     read_only_protection=CASE WHEN $3='read_only' THEN $4::boolean ELSE read_only_protection END,
     publication_enabled=CASE WHEN $3='publication' THEN $4::boolean ELSE publication_enabled END
-WHERE owner_user_id=$1::uuid AND id=$2::uuid
+WHERE owner_user_id=$1::uuid AND id=$2::uuid AND unbound_at IS NULL
 RETURNING operations_enabled,messages_enabled,read_only_protection,publication_enabled`, owner, store, setting, enabled).Scan(&out.OperationsEnabled, &out.MessagesEnabled, &out.ReadOnlyProtection, &out.PublicationEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return out, ErrStoreNotFound
@@ -108,7 +108,7 @@ func (p StoreOperationSettings) permit(action storeBusinessAction, messages bool
 func checkLockedStoreAction(ctx context.Context, q copyTaskReader, owner, store string, action storeBusinessAction, messages bool) error {
 	var p StoreOperationSettings
 	err := q.QueryRow(ctx, `SELECT operations_enabled,messages_enabled,read_only_protection,publication_enabled
-FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid FOR SHARE`, owner, store).Scan(&p.OperationsEnabled, &p.MessagesEnabled, &p.ReadOnlyProtection, &p.PublicationEnabled)
+FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid AND unbound_at IS NULL FOR SHARE`, owner, store).Scan(&p.OperationsEnabled, &p.MessagesEnabled, &p.ReadOnlyProtection, &p.PublicationEnabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStoreNotFound
 	}
@@ -174,7 +174,7 @@ func requireLockedCopyBatchOperations(ctx context.Context, tx pgx.Tx, owner, bat
 // Do not use a transaction lock across external HTTP.
 func checkLockedStoreOperations(ctx context.Context, q copyTaskReader, owner, store string) error {
 	var enabled bool
-	err := q.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid`, owner, store).Scan(&enabled)
+	err := q.QueryRow(ctx, `SELECT operations_enabled FROM app.meli_store_connections WHERE owner_user_id=$1::uuid AND id=$2::uuid AND unbound_at IS NULL`, owner, store).Scan(&enabled)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrStoreNotFound
 	}

@@ -89,7 +89,7 @@ func (p *copyAccessPolicy) lockMode(ctx context.Context, tx pgx.Tx, execution, a
 	}
 	if execution {
 		if !healthy || pid == nil || backendStart == nil || len(p.keys) == 0 {
-			return disabled
+			return errors.Join(disabled, errCopyWorkerInactive)
 		}
 		if mode != "on" && !(allowDrain && mode == "drain") {
 			return disabled
@@ -125,7 +125,7 @@ func (p *copyAccessPolicy) lockStoresMode(ctx context.Context, tx pgx.Tx, owner 
 		}
 		var found string
 		err := tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
- WHERE owner_user_id=$1::uuid AND id=$2::uuid`+clause, owner, id).Scan(&found)
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid AND unbound_at IS NULL`+clause, owner, id).Scan(&found)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return denied
 		}

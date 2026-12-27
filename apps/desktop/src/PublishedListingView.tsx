@@ -1,3 +1,4 @@
+import { CatalogCacheDetails } from "./CatalogCacheDetails";
 import Icon from "./Icon";
 import { listingLifecycle } from "./listingLifecycle";
 import { SegmentedControl } from "./uiInteractions";
@@ -27,7 +28,7 @@ type Variation = {
 export type Listing = {
   id: string; title?: string; category_id?: string; status?: string | null; sub_status?: unknown;
   family_id?: number | string | null; siteless_family_id?: number | string | null; family_name?: string;
-  detail_unavailable_at?: string; partial?: boolean;
+  detail_unavailable_at?: string; partial?: boolean; una_catalog_evidence?: string; una_catalog_observed_at?: string; user_logistic_type?: string;
   price?: number | null; currency_id?: string | null; available_quantity?: number | null;
   cbt_item_id?: string; user_product_id?: string; siteless_user_product_id?: string;
   cbt_category_path?: { original: string[]; zh?: string[] };
@@ -148,6 +149,7 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
       </div>
     </header>
     {selected.detail_unavailable_at && <p className="published-warning">平台当前无法取得详情，下方展示上次保存的信息。</p>}
+    <CatalogCacheDetails key={[store,site,logistic,selected.id].join(":")} site={site} logistic={logistic} row={selected}/>
     <SkuGallery members={[selected]}/>
     <PublishedListingEditor key={selected.id + ":" + site} listing={selected} site={site} logistic={logistic} store={store} members={group.members} onDirtyChange={onDirtyChange}/>
   </article>;

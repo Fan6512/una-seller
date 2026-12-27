@@ -42,6 +42,10 @@ func (a storeAPI) importPublishedListingDraft(w http.ResponseWriter, r *http.Req
 		writeJSON(w, 200, result)
 		return
 	}
+	if errors.Is(err, collections.ErrProductArchived) {
+		writeJSON(w, 409, map[string]string{"error": "来源商品已移入回收站，请先恢复原商品。", "code": "product_archived", "product_id": result.ProductID})
+		return
+	}
 	status, code := 500, "listing_import_unavailable"
 	switch {
 	case errors.Is(err, meli.ErrStoreOperationsPaused):

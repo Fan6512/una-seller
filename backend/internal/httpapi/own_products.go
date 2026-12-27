@@ -55,7 +55,11 @@ func parseOwnProductListFilter(r *http.Request) (collections.OwnProductListFilte
 		nextDay := to.AddDate(0, 0, 1)
 		before = &nextDay
 	}
-	return collections.OwnProductListFilter{CreatedFrom: from, CreatedBefore: before, Sort: sort}, nil
+	view := r.URL.Query().Get("view")
+	if view != "" && view != "active" && view != "trash" {
+		return collections.OwnProductListFilter{}, errors.New("invalid library view")
+	}
+	return collections.OwnProductListFilter{Archived: view == "trash", CreatedFrom: from, CreatedBefore: before, Sort: sort}, nil
 }
 
 func (a collectionAPI) ownProducts(w http.ResponseWriter, r *http.Request) {
@@ -228,6 +232,10 @@ func (a collectionAPI) approveCollection(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	product, created, err := a.store.Promote(r.Context(), owner, id, *input.ExpectedRevision)
+	if errors.Is(err, collections.ErrProductArchived) {
+		writeJSON(w, 409, map[string]string{"error": "请先从回收站恢复原商品。", "code": "product_archived", "product_id": product.ID})
+		return
+	}
 	if errors.Is(err, collections.ErrNotFound) {
 		writeError(w, 404, "collection not found")
 		return
@@ -284,6 +292,19 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
+		if p.Archived {
+			if r.Method != http.MethodGet {
+				writeError(w, 409, "请先恢复产品库商品，再操作刊登。")
+				return
+			}
+			records, err := service.PublicationRecords(ctx, owner, p.ID)
+			if err != nil {
+				writeError(w, 503, "刊登记录暂不可用")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"targets": []meli.PublicationTarget{}, "records": records})
+			return
+		}
 		if r.Method == http.MethodGet {
 			targets, err := service.PublicationTargets(ctx, owner, p)
 			if err != nil {
@@ -374,7 +395,7 @@ func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFun
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
 		defer cancel()
-		records, err := service.PublicationHistory(ctx, owner, strings.TrimSpace(q.Get("q")), q.Get("state"), offset)
+		records, err := service.PublicationHistoryWithItems(ctx, owner, strings.TrimSpace(q.Get("q")), q.Get("state"), offset)
 		if err != nil {
 			writeError(w, 503, "publication history unavailable")
 			return

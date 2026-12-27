@@ -1,0 +1,125 @@
+import { imageProcessing } from "../../src/localImageProcessing";
+import React from "react";
+import {createRoot} from "react-dom/client";
+import {flushSync} from "react-dom";
+import ListingFieldsEditor from "../../src/ListingFieldsEditor";
+import {createProductDraftStore} from "../../src/productDraftStore";
+import {initialListingFields} from "../../src/listingFields";
+import {OperationFeedbackContext} from "../../src/operationFeedbackContext";
+import {createFeedback} from "../../src/operationFeedback";
+import "../../src/styles.css";
+
+const report=window.fetch.bind(window);
+const assert=(ok:unknown,m:string)=>{if(!ok)throw Error(m);};
+const wait=async(f:()=>unknown,m:string)=>{for(let i=0;i<400;i++){if(f())return;await new Promise(r=>setTimeout(r,15));}throw Error(m);};
+const root=createRoot(document.querySelector("main")!);
+const find=(label:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>("button")).find(b=>b.textContent===label&&b.getClientRects().length)!;
+const click=(label:string)=>{const b=find(label);assert(b&&!b.disabled,"button unavailable "+label);flushSync(()=>b.click());};
+const input=()=>document.querySelector<HTMLInputElement>("dialog[open] input[type=file]")!;
+const choose=(f:File)=>{const d=new DataTransfer();d.items.add(f);input().files=d.files;flushSync(()=>input().dispatchEvent(new Event("change",{bubbles:true})));};
+const field=(name:string,v:string)=>{
+  const l=Array.from(document.querySelectorAll("dialog[open] label")).find(n=>n.textContent?.startsWith(name))!;
+  const el=document.getElementById(l.htmlFor) as HTMLInputElement|HTMLSelectElement;
+  flushSync(()=>{const proto=el instanceof HTMLInputElement?HTMLInputElement.prototype:HTMLSelectElement.prototype;
+    Object.getOwnPropertyDescriptor(proto,"value")!.set!.call(el,v);
+    el.dispatchEvent(new Event(el instanceof HTMLInputElement?"input":"change",{bubbles:true}));});
+};
+const canvas=(name:string)=>document.querySelector<HTMLCanvasElement>('dialog[open] canvas[aria-label="'+name+'"]')!;
+const rgba=(c:HTMLCanvasElement,x:number,y:number)=>[...c.getContext("2d")!.getImageData(x,y,1,1).data].join(",");
+const link=()=>document.querySelector<HTMLAnchorElement>("dialog[open] a[download]")!;
+const blob=(c:HTMLCanvasElement,t="image/png")=>new Promise<Blob>(r=>c.toBlob(b=>r(b!),t));
+async function readResult(){
+  const a=link();assert(a,"missing output");
+  const b=await (await report(a.href)).blob(),im=await createImageBitmap(b),out=document.createElement("canvas");
+  out.width=im.width;out.height=im.height;out.getContext("2d")!.drawImage(im,0,0);im.close();
+  return {a,b,out};
+}
+async function run(){
+  let network=0;
+  window.fetch=(async()=>{network++;throw Error("unexpected network");}) as typeof fetch;
+  const draft={title:"Synthetic",description:"",notes:"",listing_fields:initialListingFields(null,undefined,"Synthetic")};
+  const store=createProductDraftStore(draft), before=JSON.stringify(store.getSnapshot()),feedback=createFeedback(()=>{});
+  flushSync(()=>root.render(<OperationFeedbackContext.Provider value={feedback}><ListingFieldsEditor store={store}/></OperationFeedbackContext.Provider>));
+  click("图片管理");
+  const launcher=find("本地背景去除");launcher.focus();click("本地背景去除");
+  choose(new File(["<svg/>"],"fake.png",{type:"image/png"}));
+  await wait(()=>document.querySelector("dialog[open] [role=alert]"),"malformed image not rejected");
+  const src=document.createElement("canvas");src.width=src.height=7;
+  const ctx=src.getContext("2d")!;ctx.fillStyle="#f0f0f0";ctx.fillRect(0,0,7,7);
+  ctx.fillStyle="#0000c8";ctx.fillRect(2,2,3,3);ctx.fillStyle="#f0f0f0";ctx.fillRect(3,3,1,1);
+  ctx.fillStyle="rgb(233,240,244)";ctx.fillRect(1,0,1,1);
+  ctx.clearRect(0,3,2,1);ctx.fillStyle="rgba(0,0,0,.5)";ctx.fillRect(1,3,1,1);
+  const file=new File([await blob(src)],"synthetic.png",{type:"image/png"}),original=new Uint8Array(await file.arrayBuffer());
+  choose(file);await wait(()=>canvas("原图预览"),"source missing");
+  assert(rgba(canvas("原图预览"),0,0)==="240,240,240,255","source color");
+  click("分析背景");await wait(()=>canvas("背景去除预览")&&!find("生成 PNG 副本").disabled,"analysis failed");
+  const out=canvas("背景去除预览");
+  assert(rgba(out,0,0)==="0,0,0,0"&&rgba(out,1,0)==="0,0,0,0","background not removed");
+  assert(rgba(out,2,2)==="0,0,200,255"&&rgba(out,3,3)==="240,240,240,255","foreground/enclosed region damaged");
+  assert(rgba(out,1,3)==="0,0,0,128","translucent foreground damaged");
+  field("颜色容差","0");assert(find("生成 PNG 副本").disabled&&!canvas("背景去除预览"),"parameter invalidation failed");
+  click("分析背景");await wait(()=>canvas("背景去除预览"),"exact preview missing");
+  assert(rgba(canvas("背景去除预览"),1,0)==="233,240,244,255","exact tolerance removed near color");
+  field("输出背景","white");click("生成 PNG 副本");await wait(link,"white output not generated");
+  const white=await readResult();
+  assert(rgba(white.out,0,0)==="255,255,255,255"&&rgba(white.out,1,3)==="127,127,127,255","white composition wrong");
+  const oldUrl=white.a.href;field("输出背景","transparent");assert(!link(),"stale white URL retained");
+  let revoked=false;try{await report(oldUrl);}catch{revoked=true;}assert(revoked,"old URL was not revoked");
+  click("生成 PNG 副本");await wait(link,"transparent PNG not generated");
+  const result=await readResult();assert(result.out.width===7&&result.out.height===7&&rgba(result.out,0,0)==="0,0,0,0"&&rgba(result.out,3,3)==="240,240,240,255","PNG roundtrip");
+  const name=result.a.download;result.a.click();
+  click("关闭");click("放弃并关闭");assert(document.activeElement===launcher,"focus restoration");
+  // Native decode can't be aborted safely; keep the global slot through modal close.
+  const nativeDecode=window.createImageBitmap;
+  let solve:(()=>void)|undefined,decoded:ImageBitmap|undefined;
+  window.createImageBitmap=(async(src:ImageBitmapSource)=>{decoded=await nativeDecode(src);return new Promise<ImageBitmap>(r=>{solve=()=>r(decoded!);});}) as typeof window.createImageBitmap;
+  click("本地背景去除");choose(file);await wait(()=>solve,"deferred decode missing");
+  click("关闭");click("放弃并关闭");click("本地背景去除");
+  assert(input().disabled&&imageProcessing(),"overlapping decode admitted");
+  solve!();await wait(()=>!input().disabled&&decoded!.width===0,"stale decode not closed");assert(!canvas("原图预览"),"old result entered new session");
+  window.createImageBitmap=nativeDecode;choose(file);await wait(()=>canvas("原图预览"),"fresh source failed");
+  click("分析背景");await wait(()=>canvas("背景去除预览")&&!find("生成 PNG 副本").disabled,"fresh mask failed");
+  const nativeEncode=HTMLCanvasElement.prototype.toBlob;
+  let release:(()=>void)|undefined;
+  HTMLCanvasElement.prototype.toBlob=function(callback,type,quality){nativeEncode.call(this,b=>{release=()=>callback(b);},type,quality);};
+  click("生成 PNG 副本");await wait(()=>release,"deferred encode missing");
+  field("颜色容差","3");assert(find("分析背景").disabled&&imageProcessing(),"parameter change released physical encode");
+  click("关闭");click("放弃并关闭");click("本地背景去除");assert(input().disabled,"reopened during physical encode");
+  release!();await wait(()=>!input().disabled,"encoder lock not released");assert(!link()&&!canvas("原图预览"),"stale encode populated new session");
+  HTMLCanvasElement.prototype.toBlob=nativeEncode;
+  choose(new File([await blob(src,"image/jpeg")],"synthetic.jpg",{type:"image/jpeg"}));await wait(()=>canvas("原图预览"),"JPEG native decode failed");
+  assert(canvas("原图预览").width===7&&canvas("原图预览").height===7,"JPEG decoded geometry");click("关闭");click("放弃并关闭");
+  // Switch between the two real launchers while an abandoned native operation is still pending.
+  // Even a synthetic change event on a disabled input must not admit a second decoder.
+  let decodeCount=0,finishG:(()=>void)|undefined,staleG:ImageBitmap|undefined;
+  window.createImageBitmap=(async(src:ImageBitmapSource)=>{
+    decodeCount++;staleG=await nativeDecode(src);
+    return new Promise<ImageBitmap>(r=>{finishG=()=>r(staleG!);});
+  }) as typeof window.createImageBitmap;
+  click("本地图片编辑");choose(file);await wait(()=>finishG,"G deferred decode missing");click("关闭");
+  click("本地背景去除");assert(input().disabled,"M accepted pending G decode");choose(file);
+  click("关闭");assert(!document.querySelector("dialog[open]"),"empty M mistook G's work for its own");
+  click("本地背景去除");assert(input().disabled&&decodeCount===1,"switching released G's slot");
+  finishG!();await wait(()=>!input().disabled&&staleG!.width===0,"abandoned G bitmap not closed or M not woken");
+  assert(!canvas("原图预览")&&!link(),"G output leaked to M");
+  window.createImageBitmap=nativeDecode;choose(file);await wait(()=>canvas("原图预览"),"M did not recover");
+  click("分析背景");await wait(()=>canvas("背景去除预览")&&!find("生成 PNG 副本").disabled,"M analysis failed after handoff");
+  let finishM:(()=>void)|undefined,encodeCount=0;
+  HTMLCanvasElement.prototype.toBlob=function(callback,type,quality){
+    encodeCount++;nativeEncode.call(this,b=>{finishM=()=>callback(b);},type,quality);
+  };
+  click("生成 PNG 副本");await wait(()=>finishM,"M deferred encoder missing");
+  click("关闭");click("放弃并关闭");click("本地图片编辑");
+  assert(input().disabled&&imageProcessing(),"G accepted pending M encoder");
+  let spurious=0;
+  window.createImageBitmap=(async(src:ImageBitmapSource)=>{spurious++;return nativeDecode(src);}) as typeof window.createImageBitmap;
+  choose(file);click("关闭");click("本地图片编辑");assert(input().disabled,"reopened G released M's slot");
+  finishM!();await wait(()=>!input().disabled,"M physical completion did not wake G");
+  assert(!link()&&!canvas("编辑结果预览")&&spurious===0&&encodeCount===1,"stale M output or overlapping operation");
+  window.createImageBitmap=nativeDecode;HTMLCanvasElement.prototype.toBlob=nativeEncode;
+  choose(file);await wait(()=>canvas("编辑结果预览"),"G did not recover");click("关闭");
+  const after=new Uint8Array(await file.arrayBuffer());assert(original.length===after.length&&original.every((v,i)=>v===after[i]),"original file changed");
+  assert(network===0&&JSON.stringify(store.getSnapshot())===before,"network or product draft changed");
+  return {name,bytes:result.b.size};
+}
+run().then(v=>report("/fixture-result",{method:"POST",body:JSON.stringify(v)})).catch(e=>report("/fixture-result",{method:"POST",body:JSON.stringify({error:String(e.stack||e)})}));

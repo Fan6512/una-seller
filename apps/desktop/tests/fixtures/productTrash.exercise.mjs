@@ -1,0 +1,124 @@
+import React from "react";
+import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
+import { createFeedback } from "/src/operationFeedback.ts";
+
+// Same actual React/Vite/Chrome fixture as publication history. Never fetch a real API.
+export async function exerciseProductTrash({root,wait,assert,button,flushSync}) {
+  window.addEventListener("error",e=>document.body.append(" fixture window error: "+(e.error?.stack??e.message)));
+  let archived=false,revision=1;
+  const writes=[];
+  let delayDetail=false,completeDetail,detailSignal;
+  let deferNavigation=false,pendingNavigation;
+  let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
+  const id="ef6581c7-4616-4330-8610-667df9802035";
+  const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
+    source_platform:"example",source_site:"MLB",source_url:"",notes:"preserve",description:"",bullet_points:[],price:null,currency:null,main_image_url:null,images:[],variants:[],listing_fields:{titles:{en:"Cleaner 200ml",es:"",pt:""}},
+    created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z"});
+  window.fetch=async(url,options={})=>{
+    const u=new URL(url,location.href);
+    if(u.pathname==="/api/v1/products" && options.method==="GET"){
+      listReads++;const visible=(u.searchParams.get("view")==="trash")===archived;
+      return Response.json({items:visible?[row()]:[],total:visible?1:0});
+    }
+    if(u.pathname==="/api/v1/products/"+id && options.method==="GET"){
+      if(delayDetail)return new Promise(resolve=>{detailSignal=options.signal;completeDetail=()=>resolve(Response.json(row()));});
+      return Response.json(row());
+    }
+    if(u.pathname==="/api/v1/products/lifecycle" && options.method==="POST"){
+      const b=JSON.parse(options.body);
+      assert(b.products.length===1&&b.products[0].id===id&&b.products[0].expected_revision===revision,"wrong product or revision");
+      writes.push(b.action);
+      if(delayMove)return new Promise(resolve=>{completeMove=(ok)=>{
+        delayMove=false;if(!ok){resolve(Response.json({error:"fixture unknown"},{status:503}));return;}
+        archived=b.action==="archive";revision++;resolve(Response.json({changed:1}));
+      }});
+      archived=b.action==="archive";revision++;return Response.json({changed:1});
+    }
+    if(u.pathname==="/api/v1/products/"+id+"/publication"){
+      if(options.method==="GET")return Response.json({targets:[{store_id:"fixture",store_name:"Test",site_id:"MLB",listing_type_id:"gold_pro"}],records:[]});
+      publishRequests++;return new Promise(resolve=>{completePublish=()=>resolve(Response.json({site_id:"MLB",state:"success",variants:[],pending:[]}))});
+    }
+    throw Error("unexpected product test request: "+u.pathname);
+  };
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:createFeedback(()=>{})},React.createElement(OwnProductsPage,{onRegisterSave:()=>{},onRequestLeave:(f,dirty)=>{if(deferNavigation){pendingNavigation={f,dirty};return;}f();}}))));
+  const tile=()=>document.querySelector('[aria-label="打开产品箱商品 Cleaner 200ml"]');
+  await wait(()=>tile(),"active product tile missing");
+  assert(document.body.textContent.includes("产品编号 9007199254740993"),"missing number");
+  flushSync(()=>tile().click());
+  const notes=()=>[...document.querySelectorAll("textarea")].find(t=>t.value==="preserve");
+  await wait(()=>notes()&&button("准备刊登"),"active editable details missing");
+  let confirm=false;window.confirm=()=>confirm;
+  flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
+  await wait(()=>button("移入回收站（1）"),"no batch archive action");
+  flushSync(()=>button("移入回收站（1）").click());
+  assert(writes.length===0,"cancelled archive wrote a product");
+  confirm=true;
+  // A pending publish confirmation must also close the other direction.
+  flushSync(()=>button("准备刊登").click());
+  await wait(()=>button("确认刊登"),"publish dialog missing");
+  const strategy=[...document.querySelectorAll("select")].find(s=>Array.from(s.options).some(o=>o.value==="localized"));
+  flushSync(()=>{strategy.value="platform_auto";strategy.dispatchEvent(new Event("change",{bubbles:true}))});
+  await wait(()=>!button("确认刊登").disabled,"explicit strategy did not open fixture action");
+  flushSync(()=>button("确认刊登").click());
+  await wait(()=>completePublish,"mock publish request not dispatched");
+  assert(button("移入回收站（1）").disabled,"archive open while publish pending");
+  flushSync(()=>button("移入回收站（1）").click());assert(writes.length===0,"publication/archival overlap");
+  completePublish();
+  await wait(()=>!button("移入回收站（1）").disabled,"archive did not reopen");
+  // Capture an older refresh intent, then resume it during a new mutation.
+  // The real App's dirty-discard path treats only a false return as rejection.
+  deferNavigation=true;flushSync(()=>button("重新加载").click());
+  assert(pendingNavigation&&pendingNavigation.dirty===false,"refresh did not use shared leave guard");
+  deferNavigation=false;
+
+  flushSync(()=>button("移入回收站（1）").click());
+  await wait(()=>completeMove&&button("移入回收站（1）").disabled,"delayed archive not locked");
+  assert(notes().disabled&&tile().disabled&&document.querySelector('input[aria-label="搜索产品箱"]').readOnly,"mutable editor/list controls active during archive");
+  for(const select of document.querySelectorAll(".product-list-filters select"))assert(select.disabled,"filter active during archive");
+  assert([...document.querySelectorAll("button")].every(b=>!["确认刊登","读取官方结果","刷新目标"].includes(b.textContent)||b.disabled),"publication active during archive");
+  const before=listReads;
+  assert(pendingNavigation.f()===false,"blocked deferred refresh was reported as successful navigation");
+  flushSync(()=>tile().click());
+  flushSync(()=>button("移入回收站（1）").click());
+  assert(writes.length===1&&publishRequests===1&&listReads===before,"pending request allowed navigation or dispatch");
+  const input=notes();input.focus();assert(document.activeElement!==input,"archiving editor accepted focus");
+  completeMove(false);
+  await wait(()=>button("重新加载核实回收站"),"unknown outcome lost readback gate");
+  assert(notes()?.value==="preserve"&&tile()&&listReads===before,"unknown outcome discarded editor/list state");
+  assert(button("移入回收站（1）").disabled,"unknown result enabled replay");
+  flushSync(()=>button("重新加载核实回收站").click());
+  await wait(()=>notes()&&!notes().disabled&&tile(),"explicit readback did not restore editor");
+  flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
+  await wait(()=>button("移入回收站（1）")&&!button("移入回收站（1）").disabled,"archive not available after readback");
+  flushSync(()=>button("移入回收站（1）").click());
+  await wait(()=>!tile()&&document.body.textContent.includes("已移入回收站：1 件"),"archive failed");
+  const view=[...document.querySelectorAll("select")].find(s=>Array.from(s.options).some(o=>o.value==="trash"));
+  flushSync(()=>{view.value="trash";view.dispatchEvent(new Event("change",{bubbles:true}))});
+  await wait(()=>tile(),"trash row missing");
+  flushSync(()=>tile().click());
+  await wait(()=>button("恢复原商品"),"archive detail editable or unavailable");
+  assert(!button("准备刊登"),"archive exposed publish action");
+  flushSync(()=>button("恢复原商品").click());
+  await wait(()=>!tile()&&document.body.textContent.includes("已恢复：1 件"),"restore failed");
+  assert(!archived && writes.join(",")==="archive,archive,restore","unexpected repeated or missing write");
+  // A slow detail read is cancelled when changing library view. With no
+  // selected product, it must not leave the entire batch toolbar disabled.
+  const selectView=value=>flushSync(()=>{view.value=value;view.dispatchEvent(new Event("change",{bubbles:true}))});
+  selectView("active");
+  const checkbox=()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]');
+  await wait(()=>tile()&&checkbox()&&!checkbox().disabled,"restored row unavailable");
+  delayDetail=true;flushSync(()=>tile().click());
+  await wait(()=>completeDetail&&checkbox()?.disabled,"pending detail did not block archive");
+  selectView("trash");
+  await wait(()=>detailSignal?.aborted&&!tile(),"view change did not cancel old detail");
+  selectView("active");
+  await wait(()=>tile()&&checkbox()&&!checkbox().disabled,"cancelled detail kept archive busy");
+  completeDetail();
+  await new Promise(resolve=>setTimeout(resolve,20));
+  assert(!notes()&&!checkbox().disabled,"stale detail revived selection or archive lock");
+  flushSync(()=>checkbox().click());
+  await wait(()=>button("移入回收站（1）")&&!button("移入回收站（1）").disabled,"batch operation did not re-open");
+  assert(writes.join(",")==="archive,archive,restore","cancelled read triggered an unexpected write");
+
+}

@@ -377,7 +377,12 @@ func (s *Service) fetchListingDetail(ctx context.Context, token, seller string, 
 	if json.Unmarshal(body, &item) != nil || !validDetailFieldShapes(item) {
 		return listingDetail{}, "detail_field_format", ErrListingResponse
 	}
+	item.NetProceeds = confirmedHistoryProceeds(item, status)
 	item.Partial = status == http.StatusPartialContent
+	item.CatalogEvidence = cachedCatalogEvidence(status, scope, id, seller, body)
+	if item.CatalogEvidence != "unknown" {
+		item.CatalogObservedAt = catalogObservedAt(time.Now().UTC().Format(time.RFC3339))
+	}
 	return item, "", nil
 }
 
@@ -400,6 +405,9 @@ func validDetailFieldShapes(item listingDetail) bool {
 }
 
 type listingDetail struct {
+	CatalogEvidence   catalogEvidence   `json:"una_catalog_evidence,omitempty"`
+	CatalogObservedAt catalogObservedAt `json:"una_catalog_observed_at"`
+
 	Partial        bool            `json:"partial"`
 	SitelessID     *string         `json:"siteless_user_product_id,omitempty"`
 	SitelessFamily *json.Number    `json:"siteless_family_id,omitempty"`
@@ -429,6 +437,10 @@ type listingDetail struct {
 	Attributes json.RawMessage `json:"attributes,omitempty"`
 	Variations json.RawMessage `json:"variations,omitempty"`
 	Markets    json.RawMessage `json:"marketplace_items,omitempty"`
+	// Auxiliary facts from the same authorized item GET; malformed values
+	// are ignored rather than aborting an otherwise valid synchronization.
+	SoldQuantity publicationHistoryCount     `json:"sold_quantity,omitempty"`
+	NetProceeds  *publicationHistoryProceeds `json:"net_proceeds,omitempty"`
 }
 
 // listingTags accepts only affirmative strings from malformed arrays. A mixed

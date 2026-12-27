@@ -21,6 +21,12 @@ func (a collectionAPI) readSavedAICopyProduct(ctx context.Context, owner string,
 	var result savedAICopyProduct
 	if input.OwnProductID != "" {
 		p, err := a.store.GetOwnProduct(ctx, owner, input.OwnProductID)
+		if err == nil && p.Archived {
+			return result, collections.ErrProductArchived
+		}
+		// Admission reads the saved revision. A prior admitted generation can
+		// complete as a proposal, but editing or publishing that archived
+		// product still requires the current active-product CAS.
 		return savedAICopyProduct{title: p.SourceTitle, legacyTitle: p.Title, fields: p.ListingFields,
 			revision: p.Revision, bullets: p.BulletPoints, variants: p.Variants}, err
 	}

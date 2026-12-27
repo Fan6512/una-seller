@@ -381,6 +381,7 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 		t.Helper()
 		const requests, concurrency = 96, 6
 		durations := make([]time.Duration, requests)
+		var failed [requests]string // unique worker index; read only after Wait
 		var wg sync.WaitGroup
 		for worker := 0; worker < concurrency; worker++ {
 			wg.Go(func() {
@@ -400,11 +401,17 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 					resp, err := client.Do(req)
 					durations[i] = time.Since(start)
 					if err != nil {
+						if distinct {
+							failed[i] = event
+						}
 						t.Error(err)
 						return
 					}
 					resp.Body.Close()
 					if resp.StatusCode != http.StatusOK {
+						if distinct {
+							failed[i] = event
+						}
 						t.Errorf("event %s received HTTP %d", event, resp.StatusCode)
 					}
 				}
@@ -416,6 +423,30 @@ func TestNotificationPostgresACKAndCapacity(t *testing.T) {
 			name, requests, concurrency, durations[(requests*50+99)/100-1], durations[(requests*95+99)/100-1], durations[(requests*99+99)/100-1], durations[requests-1])
 		if durations[requests-1] >= 500*time.Millisecond {
 			t.Error("isolated ACK exceeded 500 ms")
+		}
+		// Take one read-only snapshot after the timing measurements. A shared retry
+		// key cannot identify a failed attempt; only inspect distinct synthetic IDs.
+		var ids []string
+		for _, id := range failed {
+			if id != "" {
+				ids = append(ids, id)
+			}
+		}
+		if len(ids) > 0 {
+			readCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			defer cancel()
+			visible, err := distinctACKReceiptSnapshot(readCtx, p, ids)
+			if err != nil {
+				t.Logf("failed distinct ACK receipt snapshot unavailable: %v", err)
+				return
+			}
+			for i, id := range ids {
+				label := "not_observed_at_snapshot"
+				if visible[i] {
+					label = "visible_at_snapshot"
+				}
+				t.Logf("failed distinct ACK %s receipt=%s (HTTP outcome unchanged)", id, label)
+			}
 		}
 	}
 	measure("concurrent-retry", false)

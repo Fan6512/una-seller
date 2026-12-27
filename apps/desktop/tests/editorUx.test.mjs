@@ -277,7 +277,11 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.doesNotMatch(leaveFinish,/action\?\.\(\)/);
   assert.match(draft,/onRegisterSave\(invokeSave\)/);
   assert.match(draft,/onRequestLeave\(\(\) => setReload/);
-  assert.match(own,/onRequestLeave\(\(\)=>\{pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
+  // A deferred navigation may be resumed only while its operation guard
+  // allows it. Return false (not undefined) on rejection, so App's existing
+  // leave guard retains the user's dirty state instead of discarding it.
+  assert.match(own,/onRequestLeave\(\(\)=>\{if\(mutation\.current\|\|publicationInFlight\.current\)return false;pendingInitialSelection\.current=null;setSelected\(id\);split\.revealDetail\(\);\},dirty\)/);
+  assert.match(own,/onRequestLeave\(\(\)=>\{if\(mutation\.current\|\|publicationInFlight\.current\)return false;setReload\(n=>n\+1\);\},dirty\)/);
   assert.match(own,/onRegisterSave\(invokeSave\)/);
   assert.doesNotMatch(app,/window\.confirm\("当前工作台存在未保存的修改/);
 });

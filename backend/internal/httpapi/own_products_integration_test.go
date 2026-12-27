@@ -310,4 +310,31 @@ func TestProductBoxPromoteSnapshotOwnerIsolationAndEdit(t *testing.T) {
 		cleared.Price != "89.90" || cleared.Currency != "BRL" || len(cleared.ImageURLs) != 2 {
 		t.Fatalf("explicit clear retained old fields or changed source values: %+v", cleared)
 	}
+	// Use an independent capture; the fixture above deliberately deleted its source.
+	input.SourceURL = "https://www.amazon.com/dp/B000000082"
+	second, _, err := db.Save(ctx, owner, input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, err = db.Promote(ctx, owner, second.ID, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	approvePath = "/api/v1/collections/" + second.ID + "/approve"
+	// A promoted source still points to its immutable original when archived.
+	// Import replay is not an implicit permission to restore or create a copy.
+	sel := []collections.ProductSelection{{ID: p.ID, Revision: p.Revision}}
+	if err := db.SetProductArchive(ctx, owner, sel, true); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(owner, "POST", approvePath, `{"expected_revision":2}`); w.Code != 409 || !strings.Contains(w.Body.String(), "product_archived") {
+		t.Fatalf("archived source reimport: %d %s", w.Code, w.Body)
+	}
+	if err := db.SetProductArchive(ctx, owner, []collections.ProductSelection{{ID: p.ID, Revision: p.Revision + 1}}, false); err != nil {
+		t.Fatal(err)
+	}
+	if w := call(owner, "POST", approvePath, `{"expected_revision":2}`); w.Code != 200 || !strings.Contains(w.Body.String(), p.ProductNumber) || !strings.Contains(w.Body.String(), p.ID) {
+		t.Fatalf("restored source identity: %d %s", w.Code, w.Body)
+	}
+
 }

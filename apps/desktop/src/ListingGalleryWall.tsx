@@ -1,3 +1,4 @@
+import LocalImageEditor from "./LocalImageEditor";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { CollectionImage } from "./collections";
@@ -252,6 +253,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     <div className="listing-gallery-toolbar">
       <strong>{images.length} 张图片</strong>
       {extraAction}
+      {active&&<LocalImageEditor/>}
       {duplicates>0&&<Button variant="secondary" size="compact" disabled={disabled} onClick={()=>onChange(removeDuplicateGalleryLinks(images))}>清理重复链接（{duplicates}）</Button>}
       {!managed&&<Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>}
     </div>

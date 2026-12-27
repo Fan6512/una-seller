@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { publicationHistory, publicationRejectionReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
+import { PublicationMarketDetails } from "./PublicationMarketDetails";
 import { Button, Input, Select } from "./ui";
 import "./publicationHistory.css";
 
@@ -32,7 +33,7 @@ export default function PublicationHistory({open}:{open:(id:string,guard:()=>boo
   return <section className="publication-history" aria-label="刊登记录">
     <h1 className="una-visually-hidden">刊登记录</h1>
     <form onSubmit={e=>{e.preventDefault();search();}}>
-      <Input aria-label="搜索刊登记录" placeholder="商品标题、店铺、站点、物流或请求 ID" maxLength={120}
+      <Input aria-label="搜索刊登记录" placeholder="商品标题、产品编号、店铺、站点、物流或请求 ID" maxLength={120}
         value={query} onChange={e=>setQuery(e.target.value)}/>
       <Select aria-label="提交状态" value={filter.state} onChange={e=>search(e.target.value,0,filter.query)}>
         <option value="">全部状态</option><option value="success">成功</option>
@@ -46,7 +47,7 @@ export default function PublicationHistory({open}:{open:(id:string,guard:()=>boo
       : !page ? <p role="status">正在读取刊登记录…</p>
       : !page.records.length ? <p role="status">{filter.query || filter.state ? "没有匹配的刊登记录" : "本页暂无刊登记录"}</p>
       : <div className="history-scroll" tabIndex={0} role="region" aria-label="刊登明细">
-        <table><thead><tr><th>店铺 / 站点</th><th>商品当前标题 / 请求 ID</th><th>提交结果</th><th>提交时间</th></tr></thead>
+        <table><thead><tr><th>店铺 / 站点</th><th>商品标题 / 产品编号 / 请求 ID</th><th>提交结果</th><th>提交时间</th></tr></thead>
           <tbody>{page.records.map(r=>{
             const reason = r.platform_http_status===429 && r.state!=="success" ? "平台限流（HTTP 429）" : publicationRejectionReason({...r,state:r.state==="success"?"success":undefined});
             const show = ()=>open(r.product_id,()=>true);
@@ -54,9 +55,10 @@ export default function PublicationHistory({open}:{open:(id:string,guard:()=>boo
               <td>{r.store_name}<small>{r.site_id} · {r.logistic_type}</small>
                 {!r.scope_current && <small>当前映射未确认</small>}</td>
               <td><Button size="compact" variant="ghost" onClick={e=>{e.stopPropagation();show();}}
-                onDoubleClick={e=>e.stopPropagation()}>{r.product_title}</Button>
+                onDoubleClick={e=>e.stopPropagation()}>{r.product_title}{r.product_number && " · "+r.product_number}</Button>
                 {reason && <small className="published-alert">{reason}</small>}
-                <small>版本 {r.product_revision} · {r.request_id}</small></td>
+                <small>版本 {r.product_revision} · {r.request_id}</small>
+                <PublicationMarketDetails record={r}/></td>
               <td>{publicationRecordLabel(r)}
                 {!reason && r.platform_http_status && <small>HTTP {r.platform_http_status}</small>}</td>
               <td>{new Date(r.submitted_at).toLocaleString()}</td>

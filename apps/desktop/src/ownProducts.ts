@@ -6,6 +6,9 @@ import { confirmLocalImage } from "./copyImageUpload";
 import { validateCopyImageState, type CopyImageEdit, type CopyImageState } from "./copyImageModel";
 
 export type OwnProductSummary = {
+  product_number?:string;
+  archived?:boolean;
+  revision?:number;
   id: string;
   source_product_id: string | null;
   source_platform: string;
@@ -77,6 +80,7 @@ async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PU
 }
 export const OWN_PRODUCT_PAGE_SIZE = 24;
 export type OwnProductListFilters = {
+  trash?:boolean;
   createdFrom?: string;
   createdTo?: string;
   sort?: "created_at_desc" | "created_at_asc";
@@ -84,10 +88,15 @@ export type OwnProductListFilters = {
 export async function getOwnProductPage(q:string,offset:number,signal:AbortSignal,filters:OwnProductListFilters={}) {
   const query=new URLSearchParams({q:q.trim().slice(0,200),limit:String(OWN_PRODUCT_PAGE_SIZE+1),offset:String(offset),
     sort:filters.sort??"created_at_desc", include_total:"1"});
+  if(filters.trash)query.set("view","trash");
   if(filters.createdFrom)query.set("created_from",filters.createdFrom);
   if(filters.createdTo)query.set("created_to",filters.createdTo);
   const data=await request<{items:OwnProductSummary[];total?:number}>("/api/v1/products?"+query,signal);
+  if(filters.trash && data.items.some(x=>x.archived!==true))throw new Error("当前服务器不支持回收站，请统一升级后使用。");
   return {items:data.items.slice(0,OWN_PRODUCT_PAGE_SIZE),hasMore:data.items.length>OWN_PRODUCT_PAGE_SIZE,total:data.total};
+}
+export function setProductArchive(products:{id:string;expected_revision:number}[],archive:boolean,signal:AbortSignal) {
+  return request<{changed:number}>("/api/v1/products/lifecycle",signal,"POST",{action:archive?"archive":"restore",products});
 }
 export function getOwnProduct(id:string,signal:AbortSignal) {
   return request<OwnProduct>("/api/v1/products/"+encodeURIComponent(id),signal);
@@ -170,6 +179,6 @@ export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
 
 export function publicationHistory(query:string,state:string,offset:number,signal:AbortSignal) {
   const params = new URLSearchParams({q:query,state,offset:String(offset)});
-  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string})[];more:boolean}>(
+  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string;product_number?:string})[];more:boolean}>(
     "/api/v1/products/publication-records?"+params,signal);
 }

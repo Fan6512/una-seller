@@ -130,6 +130,10 @@ func TestWB06E1B1AccessRevocationAndLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if state, err := f.s.CopyWorkerReadiness(ctx, f.owner, store); err != nil || state != "dispatch_pending" {
+		t.Fatalf("pending dispatch falsely ready: %q %v", state, err)
+	}
+	// Read-only diagnostics must not clear the slot or invalidate the existing permit.
 	// A live lease cannot be reclaimed, then the real PG17 lease guard
 	// must deny the same previously committed permit at expiry.
 	if err := copycontrol.CheckSendPermit(ctx, f.s.db, session.Epoch(), policy, attempt, task.Lease); err != nil {
@@ -183,9 +187,15 @@ func TestWB06E1B1AccessRevocationAndLease(t *testing.T) {
 	if err := copycontrol.CheckSendPermit(ctx, f.s.db, session.Epoch(), policy, attempt, task.Lease); !errors.Is(err, copycontrol.ErrWorkerPolicyStale) {
 		t.Fatalf("old permit escaped revocation: %v", err)
 	}
+	if _, err := f.s.GetCopyTaskReceipt(ctx, f.owner, in); !errors.Is(err, ErrCopyTasksDisabled) {
+		t.Fatalf("stale policy exposed request receipt: %v", err)
+	}
 	// New service policy is immutable during service operation. This test
 	// replaces it only after all synchronous worker calls retired.
 	f.s.copyWorkerAccess = revoked
+	if _, err := f.s.GetCopyTaskReceipt(ctx, f.owner, in); !errors.Is(err, ErrCopyTaskNotFound) {
+		t.Fatalf("revoked pair exposed request receipt: %v", err)
+	}
 	if _, err := f.s.GetCopyBatch(ctx, f.owner, batch.ID); !errors.Is(err, ErrCopyBatchNotFound) {
 		t.Fatalf("revoked batch visible: %v", err)
 	}
