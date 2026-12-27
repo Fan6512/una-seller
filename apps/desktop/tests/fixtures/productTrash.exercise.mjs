@@ -9,6 +9,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   let archived=false,revision=1;
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
+  let deferNavigation=false,pendingNavigation;
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -40,7 +41,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
     }
     throw Error("unexpected product test request: "+u.pathname);
   };
-  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:createFeedback(()=>{})},React.createElement(OwnProductsPage,{onRegisterSave:()=>{},onRequestLeave:f=>f()}))));
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:createFeedback(()=>{})},React.createElement(OwnProductsPage,{onRegisterSave:()=>{},onRequestLeave:(f,dirty)=>{if(deferNavigation){pendingNavigation={f,dirty};return;}f();}}))));
   const tile=()=>document.querySelector('[aria-label="打开产品箱商品 Cleaner 200ml"]');
   await wait(()=>tile(),"active product tile missing");
   assert(document.body.textContent.includes("产品编号 9007199254740993"),"missing number");
@@ -65,12 +66,20 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   flushSync(()=>button("移入回收站（1）").click());assert(writes.length===0,"publication/archival overlap");
   completePublish();
   await wait(()=>!button("移入回收站（1）").disabled,"archive did not reopen");
+  // Capture an older refresh intent, then resume it during a new mutation.
+  // The real App's dirty-discard path treats only a false return as rejection.
+  deferNavigation=true;flushSync(()=>button("重新加载").click());
+  assert(pendingNavigation&&pendingNavigation.dirty===false,"refresh did not use shared leave guard");
+  deferNavigation=false;
+
   flushSync(()=>button("移入回收站（1）").click());
   await wait(()=>completeMove&&button("移入回收站（1）").disabled,"delayed archive not locked");
   assert(notes().disabled&&tile().disabled&&document.querySelector('input[aria-label="搜索产品箱"]').readOnly,"mutable editor/list controls active during archive");
   for(const select of document.querySelectorAll(".product-list-filters select"))assert(select.disabled,"filter active during archive");
   assert([...document.querySelectorAll("button")].every(b=>!["确认刊登","读取官方结果","刷新目标"].includes(b.textContent)||b.disabled),"publication active during archive");
-  const before=listReads;flushSync(()=>tile().click());
+  const before=listReads;
+  assert(pendingNavigation.f()===false,"blocked deferred refresh was reported as successful navigation");
+  flushSync(()=>tile().click());
   flushSync(()=>button("移入回收站（1）").click());
   assert(writes.length===1&&publishRequests===1&&listReads===before,"pending request allowed navigation or dispatch");
   const input=notes();input.focus();assert(document.activeElement!==input,"archiving editor accepted focus");

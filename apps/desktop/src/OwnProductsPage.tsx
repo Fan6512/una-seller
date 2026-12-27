@@ -141,11 +141,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const changeSelection=(id:string)=>{
     if(mutation.current||publicationInFlight.current)return;
     if(id===selected){split.revealDetail();return;}
-    onRequestLeave(()=>{if(mutation.current||publicationInFlight.current)return;pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
+    onRequestLeave(()=>{if(mutation.current||publicationInFlight.current)return false;pendingInitialSelection.current=null;setSelected(id);split.revealDetail();},dirty);
   };
   const refresh=()=>{
     if(mutation.current||publicationInFlight.current)return;
-    onRequestLeave(()=>{if(!mutation.current&&!publicationInFlight.current)setReload(n=>n+1);},dirty);
+    onRequestLeave(()=>{if(mutation.current||publicationInFlight.current)return false;setReload(n=>n+1);},dirty);
   };
   const moveProducts=async(rows:{id:string;revision?:number}[],archive:boolean)=>{
     if(!rows.length||rows.some(r=>!r.revision)||store.getDirty()||saving||imageBusy||mutation.current||publicationInFlight.current||
