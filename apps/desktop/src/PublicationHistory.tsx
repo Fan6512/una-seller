@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { publicationHistory, publicationRejectionReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
+import { PublicationMarketDetails } from "./PublicationMarketDetails";
 import { Button, Input, Select } from "./ui";
 import "./publicationHistory.css";
 
@@ -56,7 +57,8 @@ export default function PublicationHistory({open}:{open:(id:string,guard:()=>boo
               <td><Button size="compact" variant="ghost" onClick={e=>{e.stopPropagation();show();}}
                 onDoubleClick={e=>e.stopPropagation()}>{r.product_title}</Button>
                 {reason && <small className="published-alert">{reason}</small>}
-                <small>版本 {r.product_revision} · {r.request_id}</small></td>
+                <small>版本 {r.product_revision} · {r.request_id}</small>
+                <PublicationMarketDetails record={r}/></td>
               <td>{publicationRecordLabel(r)}
                 {!reason && r.platform_http_status && <small>HTTP {r.platform_http_status}</small>}</td>
               <td>{new Date(r.submitted_at).toLocaleString()}</td>

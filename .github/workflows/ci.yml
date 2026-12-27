@@ -827,6 +827,16 @@ jobs:
       - name: Verify migration serialization and lock release
         run: go test -v -count=1 -run '^TestMigrationApplySerializesAndReleasesLock$' ./migrations
 
+      - name: Verify exact publication history cache projection in PostgreSQL
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/publication-history-cache.log"
+          go test -v -p 1 -count=1 -run '^(TestPublicationHistoryCacheProjection|TestPublicationHistoryMarketItemsPostgres|TestPublicationRecordsExactTargetsPostgres|TestPublicationHistoryHTTP)$' ./internal/meli ./internal/httpapi | tee "$report"
+          if grep -Eq '^[[:space:]]*--- (SKIP|FAIL):' "$report"; then exit 1; fi
+          for name in TestPublicationHistoryCacheProjection TestPublicationHistoryMarketItemsPostgres TestPublicationRecordsExactTargetsPostgres TestPublicationHistoryHTTP; do
+            grep -Fq -- "--- PASS: $name (" "$report"
+          done
+
       - name: Verify finance image evidence and migration in PostgreSQL
         run: go test -v -p 1 -count=1 -run '^TestFinanceEvidence' ./internal/meli
 
@@ -1120,6 +1130,9 @@ jobs:
 
       - name: Verify publication target records and safe hold in Chrome
         run: node --test tests/publicationRecordsUi.test.mjs
+
+      - name: Verify read-only publication history market facts in Chrome
+        run: node --test tests/publicationHistoryMetrics.test.mjs
 
       - name: Verify operating reminder preferences and test dispatch in Chrome
         run: node --test tests/operatingReminderUi.test.mjs

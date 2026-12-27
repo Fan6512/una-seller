@@ -9,3 +9,11 @@
 .publication-history td button {height:auto;white-space:normal;text-align:left;padding:0}
 .publication-history small {display:block;color:var(--ui-muted,#657181);margin-top:4px}
 .publication-history small.published-alert {color:var(--ui-danger,#b42318);padding:0;margin:0}
+.publication-history details {margin-top:6px}
+.history-market-items {list-style:none;margin:8px 0 0;padding:0;display:grid;gap:8px;max-height:240px;overflow:auto}
+.history-market-item {display:grid;grid-template-columns:52px minmax(0,1fr);gap:8px;align-items:start;border:1px solid var(--ui-control-border);border-radius:6px;padding:6px}
+.history-market-thumb {width:52px;height:52px;object-fit:contain;border-radius:4px}
+.history-market-placeholder {display:grid;place-items:center;background:var(--ui-elevated);color:var(--ui-muted);font-size:11px}
+.history-market-item dl {display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:3px 8px;margin:4px 0}
+.history-market-item dt {color:var(--ui-muted)}
+.history-market-item dd {margin:0;font-variant-numeric:tabular-nums}
