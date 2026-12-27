@@ -10,7 +10,7 @@ import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
-import { getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
+import { setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
 import { publicationTargetKey, publicationStoreUncertain, publicationRecordLabel } from "./publicationRecords";
 import { getTitlePreferenceSnapshot,reloadTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
@@ -37,6 +37,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [customFrom,setCustomFrom]=useState("");
   const [customTo,setCustomTo]=useState("");
   const [sortOrder,setSortOrder]=useState<OwnProductSort>("created_at_desc");
+  const [trash,setTrash]=useState(false);
+  const [checked,setChecked]=useState<string[]>([]);
+  const [archiveBusy,setArchiveBusy]=useState(false);
+  const [archiveMessage,setArchiveMessage]=useState("");
   const [offset,setOffset]=useState(0);
   const [reload,setReload]=useState(0);
   const [items,setItems]=useState<OwnProductSummary[]>([]);
@@ -94,11 +98,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       return;
     }
     const c=new AbortController();
-    setLoading(true);
+    setLoading(true);setChecked([]);
     setTotal(null);
     setListError("");
     void getOwnProductPage(query,offset,c.signal,{
-      createdFrom:dateRange.createdFrom,createdTo:dateRange.createdTo,sort:sortOrder,
+      trash,createdFrom:dateRange.createdFrom,createdTo:dateRange.createdTo,sort:sortOrder,
     }).then(page=>{
       if(c.signal.aborted)return;
       const count=validProductTotal(page.total);
@@ -114,14 +118,15 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       setSelected(prev=>prev===requested?prev:null);}})
       .finally(()=>{if(!c.signal.aborted)setLoading(false);});
     return ()=>c.abort();
-  },[query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
+  },[trash,query,offset,reload,dateRange.createdFrom,dateRange.createdTo,sortOrder,invalidCustomRange]);
 
   useEffect(()=>{
     if(!selected){setProduct(null);store.reset(BLANK);setDetailError("");return;}
     const c=new AbortController();setDetailLoading(true);setDetailError("");setStatus("");setUnknown(false);
     void getOwnProduct(selected,c.signal).then(p=>{
       if(c.signal.aborted)return;
-      setProduct(p);store.reset({title:p.title,description:p.description,notes:p.notes,
+      setProduct(p);if(p.archived){store.reset(BLANK);return;}
+      store.reset({title:p.title,description:p.description,notes:p.notes,
         listing_fields:initialListingFields(p.listing_fields,p,p.title)});
     }).catch(e=>{if(!c.signal.aborted){setDetailError(e instanceof Error?e.message:"详情读取失败");setProduct(null);}})
       .finally(()=>{if(!c.signal.aborted)setDetailLoading(false);});
@@ -137,6 +142,18 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     if(mutation.current)return;
     onRequestLeave(()=>setReload(n=>n+1),dirty);
   };
+  const moveProducts=async(rows:{id:string;revision?:number}[],archive:boolean)=>{
+    if(!rows.length||rows.some(r=>!r.revision)||dirty||saving||imageBusy||mutation.current)return;
+    if(!window.confirm(archive?"将选中的 "+rows.length+" 件商品移入回收站？不会下架商品或删除刊登记录。":"恢复选中的 "+rows.length+" 件商品？编号和编辑内容保持不变。"))return;
+    const lifetime=authLifetime();
+    mutation.current=true;setArchiveBusy(true);setArchiveMessage("");
+    try{
+      const result=await setProductArchive(rows.map(r=>({id:r.id,expected_revision:r.revision!})),archive,AbortSignal.any([lifetime,AbortSignal.timeout(WORKBENCH_SAVE_TIMEOUT_MS)]));
+      if(lifetime.aborted)return;
+      setArchiveMessage((archive?"已移入回收站：":"已恢复：")+result.changed+" 件");setChecked([]);setSelected(null);
+    }catch(e){if(!lifetime.aborted)setArchiveMessage(e instanceof Error?e.message:"结果未确认，请刷新核实。");}
+    finally{mutation.current=false;if(!lifetime.aborted){setArchiveBusy(false);setReload(n=>n+1);}}
+  };
   const save=async():Promise<boolean>=>{
     const current=store.getSnapshot();
     if(!product||mutation.current||saveInFlight.current||saving||unknown||!store.getDirty())return false;
@@ -151,7 +168,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       setProduct(next);store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       // Product-library order is based on immutable created_at; editing must not move a card.
-      setItems(old=>old.map(x=>x.id===next.id?{...x,title:next.title,updated_at:next.updated_at,
+      setItems(old=>old.map(x=>x.id===next.id?{...x,revision:next.revision,title:next.title,updated_at:next.updated_at,
         main_image_url:next.listing_fields.images!==undefined
           ?next.listing_fields.images[0]?.url??null
           :next.images[0]?.url??null}:x));
@@ -184,7 +201,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       setProduct(next);
-      setItems(old=>old.map(item=>item.id===id?{...item,updated_at:next.updated_at}:item));
+      setItems(old=>old.map(item=>item.id===id?{...item,revision:next.revision,updated_at:next.updated_at}:item));
       return result;
     }catch(e){
       const rejected=!writeAccepted&&e instanceof ProductRequestError&&e.status>=400&&e.status<500&&e.status!==401&&e.status!==408;
@@ -218,13 +235,14 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
     <section className="list-pane" aria-label="产品箱商品卡片">
       <div className="list-toolbar">
         <label className="search-box">
-          <input type="search" placeholder={dirty?"请先保存商品再搜索":"搜索产品箱"} value={queryDraft} maxLength={200} readOnly={dirty||imageBusy||saving}
+          <input type="search" placeholder={dirty?"请先保存商品再搜索":"搜索标题、产品编号或 UUID"} value={queryDraft} maxLength={200} readOnly={dirty||imageBusy||saving}
             onChange={e=>setQueryDraft(e.target.value)}
             onCompositionStart={()=>setComposing(true)}
             onCompositionEnd={e=>{setComposing(false);setQueryDraft(e.currentTarget.value);}}
             aria-label="搜索产品箱" />
         </label>
         <div className="product-list-filters">
+          <label>查看<select value={trash?"trash":"active"} disabled={dirty||saving||imageBusy||archiveBusy} onChange={e=>{pendingInitialSelection.current=null;setTrash(e.target.value==="trash");setOffset(0);setSelected(null);setChecked([]);setArchiveMessage("");}}><option value="active">产品库</option><option value="trash">回收站</option></select></label>
           <label>加入产品库时间
             <select value={datePreset} disabled={dirty||imageBusy||saving} onChange={e=>{pendingInitialSelection.current=null;setDatePreset(e.target.value as OwnProductDatePreset);setOffset(0);}}>
               <option value="all">全部时间</option>
@@ -245,16 +263,19 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             <label>结束日期<input type="date" value={customTo} disabled={dirty||imageBusy||saving} onChange={e=>{pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
           </div>}
         </div>
+        {checked.length>0&&<button type="button" disabled={archiveBusy||dirty||saving||imageBusy||loading} onClick={()=>void moveProducts(items.filter(x=>checked.includes(x.id)),!trash)}>{trash?"恢复":"移入回收站"}（{checked.length}）</button>}
+        {archiveMessage&&<p role="status">{archiveMessage}</p>}
         <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
       </div>
       {listError?<p role="alert" className="workspace-feedback">{listError} <button type="button" onClick={refresh}>重试</button></p>
         :loading&&!items.length?<div className="loading-state">正在加载产品箱…</div>
-        :!items.length?<div className="empty-state"><h2>产品箱暂无商品</h2><p>在采集箱勾选整理好的商品，点击“通过并移入产品箱”。</p></div>
+        :!items.length?<div className="empty-state"><h2>{trash?"回收站暂无商品":"产品箱暂无商品"}</h2>{!trash&&<p>在采集箱勾选整理好的商品，点击“通过并移入产品箱”。</p>}</div>
         :<div className="product-card-grid">
           {items.map(item=><article key={item.id} className={"product-card-tile "+(item.id===selected?"selected":"")}>
+            {item.revision!==undefined&&<label><input aria-label={"选择 "+item.title} type="checkbox" checked={checked.includes(item.id)} disabled={loading||dirty||saving||imageBusy||archiveBusy} onChange={e=>setChecked(old=>e.target.checked?[...old,item.id]:old.filter(x=>x!==item.id))}/>选择</label>}
             <button type="button" onClick={()=>changeSelection(item.id)} aria-label={"打开产品箱商品 "+item.title}>
               <ProductImage src={item.main_image_url} alt={item.title} placeholder={<span className="image-fallback">暂无图片</span>} />
-              <strong title={item.title}>{item.title}</strong>
+              <strong title={item.title}>{item.title}</strong>{item.product_number&&<small>产品编号 {item.product_number}</small>}
               <small>来源参考价：{formatMoney(item.price,item.currency)}</small>
               <small className="product-added-date">加入：{formatOwnProductAddedAt(item.created_at)} 北京时间</small>
             </button>
@@ -268,8 +289,11 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
       {detailError?<p className="workspace-feedback" role="alert">{detailError}<button onClick={refresh}>重新加载</button></p>
         :detailLoading?<div className="loading-state">正在加载详情…</div>
         :!product?<div className="empty-state">选择商品查看与编辑</div>
+        :product.archived?<div className="empty-state"><h2>此商品已移入回收站</h2><p>{product.title} · 产品编号 {product.product_number}</p><button disabled={archiveBusy} onClick={()=>void moveProducts([product],false)}>恢复原商品</button></div>
         :<div className="product-detail own-product-editor">
-          <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿</span>
+          <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿 {product.product_number&&" · "+product.product_number}</span>
+            {product.product_number&&<button type="button" onClick={()=>{void (navigator.clipboard?.writeText(product.product_number!)??Promise.reject()).then(()=>setArchiveMessage("已复制产品编号"),()=>setArchiveMessage("请手动复制产品编号："+product.product_number));}}>复制编号</button>}
+            {product.product_number&&<button type="button" disabled={archiveBusy||dirty||saving||imageBusy} onClick={()=>void moveProducts([product],true)}>移入回收站</button>}
             <button className="refresh-button" type="button" onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
             <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />

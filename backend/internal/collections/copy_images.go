@@ -212,7 +212,7 @@ func (s *Store) EditCopyImages(ctx context.Context, owner, product string, in Co
 	var raw []byte
 	err = tx.QueryRow(ctx, `SELECT p.revision,p.listing_fields FROM app.own_products p
  JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'
+ WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed' AND p.archived_at IS NULL
  FOR UPDATE OF p`, owner, product).Scan(&revision, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound

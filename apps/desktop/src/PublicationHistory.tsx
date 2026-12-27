@@ -54,7 +54,7 @@ export default function PublicationHistory({open}:{open:(id:string,guard:()=>boo
               <td>{r.store_name}<small>{r.site_id} · {r.logistic_type}</small>
                 {!r.scope_current && <small>当前映射未确认</small>}</td>
               <td><Button size="compact" variant="ghost" onClick={e=>{e.stopPropagation();show();}}
-                onDoubleClick={e=>e.stopPropagation()}>{r.product_title}</Button>
+                onDoubleClick={e=>e.stopPropagation()}>{r.product_title}{r.product_number && " · "+r.product_number}</Button>
                 {reason && <small className="published-alert">{reason}</small>}
                 <small>版本 {r.product_revision} · {r.request_id}</small></td>
               <td>{publicationRecordLabel(r)}

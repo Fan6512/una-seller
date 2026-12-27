@@ -28,6 +28,7 @@ type publishedDraftSnapshot struct {
 	detail         listingDetail
 	parentCategory *string
 	prior          string
+	archived       bool
 }
 
 func (s *Service) readPublishedDraftSnapshot(ctx context.Context, tx pgx.Tx, owner, store string, scope ListingScope, item string) (publishedDraftSnapshot, error) {
@@ -81,10 +82,10 @@ func (s *Service) readPublishedDraftSnapshot(ctx context.Context, tx pgx.Tx, own
 	snap.row = row
 	snap.source = collections.PublishedListingSource{StoreID: store, SiteID: scope.Site, LogisticType: scope.Logistic, MerchantID: row.sellerID, SellerID: child, ListingID: item,
 		SyncedAt: synced, Partial: snap.detail.Partial || unavailable != nil}
-	err = tx.QueryRow(ctx, `SELECT id::text FROM app.own_products WHERE owner_user_id=$1::uuid AND published_listing_source IS NOT NULL
+	err = tx.QueryRow(ctx, `SELECT id::text,archived_at IS NOT NULL FROM app.own_products WHERE owner_user_id=$1::uuid AND published_listing_source IS NOT NULL
  AND published_listing_source->>'store_id'=$2 AND published_listing_source->>'site_id'=$3
  AND published_listing_source->>'logistic_type'=$4 AND published_listing_source->>'merchant_id'=$5
- AND published_listing_source->>'seller_id'=$6 AND published_listing_source->>'listing_id'=$7`, owner, store, scope.Site, scope.Logistic, row.sellerID, child, item).Scan(&snap.prior)
+ AND published_listing_source->>'seller_id'=$6 AND published_listing_source->>'listing_id'=$7 FOR SHARE`, owner, store, scope.Site, scope.Logistic, row.sellerID, child, item).Scan(&snap.prior, &snap.archived)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return snap, err
 	}
@@ -111,6 +112,9 @@ func (s *Service) ImportPublishedListingDraft(ctx context.Context, owner, store 
 	if rollbackErr != nil {
 		return PublishedListingDraftResult{}, rollbackErr
 	}
+	if first.archived {
+		return PublishedListingDraftResult{ProductID: first.prior}, collections.ErrProductArchived
+	}
 	if first.prior != "" {
 		return PublishedListingDraftResult{ProductID: first.prior}, nil
 	}
@@ -135,6 +139,9 @@ func (s *Service) ImportPublishedListingDraft(ctx context.Context, owner, store 
 		(current.row.expires == nil) != (first.row.expires == nil) ||
 		(current.row.expires != nil && first.row.expires != nil && !current.row.expires.Equal(*first.row.expires)) {
 		return PublishedListingDraftResult{}, ErrListingAuthorizationChanged
+	}
+	if current.archived {
+		return PublishedListingDraftResult{ProductID: current.prior}, collections.ErrProductArchived
 	}
 	if current.prior != "" {
 		return PublishedListingDraftResult{ProductID: current.prior}, nil
