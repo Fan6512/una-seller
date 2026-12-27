@@ -1,5 +1,5 @@
 import {createServer} from 'node:http';
-import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {existsSync,readFileSync,writeFileSync,mkdirSync} from 'node:fs';
 import {spawn} from 'node:child_process';
 import assert from 'node:assert/strict';
 import {once} from 'node:events';
@@ -53,9 +53,14 @@ const api=createServer(async(req,res)=>{
     assert.match(body.request_id,/^[0-9a-f-]{36}$/i);
     assert.deepEqual(body,{...scope,item_id:listing.id,request_id:body.request_id});
     if(!original){original=body;record('copy-unknown');return reply({},503)}
+    assert(existsSync('evidence/explicit-confirmation.flag'),'attempted retry before explicit confirmation');
     assert.deepEqual(body,original);
     assert(events.includes('receipt-404')&&!events.includes('confirmed-reuse'));
     record('confirmed-reuse');return reply(task);
+  }
+  // These incidental client requests remain denied. No upstream service is attached.
+  if(req.method==='POST' && [shopPath+'/connection-check',base+'/order-title-translations',shopPath+'/orders/'+oid+'%2Fimage-refresh'].includes(path)){
+    record('denied:'+path);return reply({},405);
   }
   if(req.method!=='GET'){console.log('FIXTURE blocked',req.method,path);record('unexpected-write');return reply({},405)}
   if(path===base)return reply({items:[shop]});

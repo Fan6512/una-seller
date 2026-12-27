@@ -85,6 +85,7 @@ try {
   Hit '^继续提交原请求'
   $null=Need '^确认继续提交$'
   Capture confirmation
+  New-Item -ItemType File evidence/explicit-confirmation.flag | Out-Null
   Hit '^确认继续提交$'
   $null=Need '^取消任务$'
   Capture resumed
