@@ -142,6 +142,71 @@ func TestPublicationHistoryMarketItemsPostgres(t *testing.T) {
 		first.MarketItems[0].Stock != "0" || first.MarketItems[0].Sold != "23" || first.MarketItems[1].CacheConfirmed || first.MarketItems[1].ListingID != "MLB9002" {
 		t.Fatalf("%+v", first)
 	}
+	// A previously complete active item must not present its old market
+	// fields when a valid newer same-scope notification reports pause/zero.
+	exec(`UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour',operations_enabled=true WHERE id=$1`, store)
+	var markets json.RawMessage
+	if err := db.QueryRow(ctx, `SELECT marketplaces FROM app.meli_store_connections WHERE id=$1`, store).Scan(&markets); err != nil {
+		t.Fatal(err)
+	}
+	mapping := listingNoticeMapping(markets)
+	exec(`UPDATE app.meli_published_listings SET details=jsonb_set($2::jsonb,'{available_quantity}','8'::jsonb) WHERE store_id=$1 AND logistic_type='remote' AND listing_id='MLB9001'`, store, cached)
+	notice := func(seller, logistic, marker, at string) {
+		t.Helper()
+		stamp, e := time.Parse(time.RFC3339, at)
+		if e != nil {
+			t.Fatal(e)
+		}
+		patch, e := json.Marshal(listingNoticePatch{Logistics: logistic, Mapping: marker, Fields: map[string]listingNoticeField{
+			"status": {At: stamp, Value: json.RawMessage(`"paused"`)}, "available_quantity": {At: stamp, Value: json.RawMessage(`0`)},
+		}})
+		if e != nil {
+			t.Fatal(e)
+		}
+		exec(`INSERT INTO app.meli_item_notifications(store_id,owner_user_id,parent_seller_id,seller_id,site_id,item_id,status,available_quantity,last_updated,checked_at,listing_patch)
+ VALUES($1,$2,$3,$4,'MLB','MLB9001','paused',0,$5,now(),$6::jsonb)
+ ON CONFLICT(store_id,site_id,seller_id,item_id) DO UPDATE SET last_updated=EXCLUDED.last_updated,checked_at=EXCLUDED.checked_at,listing_patch=EXCLUDED.listing_patch`,
+			store, owner, parent, seller, stamp, string(patch))
+	}
+	known := func() {
+		t.Helper()
+		r := read()
+		if len(r.MarketItems) != 2 || !r.MarketItems[0].CacheConfirmed || r.MarketItems[0].Stock != "8" || r.MarketItems[0].Price != "75.01234567" || r.MarketItems[0].NetUSD != "15.001" {
+			t.Fatalf("valid full cache hidden: %+v", r)
+		}
+	}
+	unknown := func() {
+		t.Helper()
+		r := read()
+		if len(r.MarketItems) != 2 || !r.ScopeCurrent || r.MarketItems[0].ListingID != "MLB9001" || r.MarketItems[0].CacheConfirmed || r.MarketItems[0].Stock != "" || r.MarketItems[0].Price != "" || r.MarketItems[0].NetUSD != "" || r.MarketItems[0].Sold != "" {
+			t.Fatalf("inconsistent market facts displayed: %+v", r)
+		}
+	}
+	notice("987655", "remote", mapping, "2026-12-21T00:00:00Z")
+	known()
+	notice("987654", "fulfillment", mapping, "2026-12-21T00:00:00Z")
+	known()
+	notice("987654", "remote", strings.Repeat("a", 64), "2026-12-21T00:00:00Z")
+	known()
+	notice("987654", "remote", mapping, "2026-12-21T00:00:00Z")
+	unknown()
+	notice("987654", "remote", mapping, "2026-12-20T00:00:00Z")
+	unknown()
+	notice("987654", "remote", mapping, "2026-12-19T00:00:00Z")
+	known()
+	notice("987654", "remote", mapping, "2026-12-21T00:00:00Z")
+	unknown()
+	exec(`UPDATE app.meli_published_listings SET details=jsonb_set(details,'{last_updated}','"2026-12-22T00:00:00Z"') WHERE store_id=$1 AND logistic_type='remote'`, store)
+	known()
+	exec(`UPDATE app.meli_published_listings SET details=details-'last_updated' WHERE store_id=$1 AND logistic_type='remote'`, store)
+	unknown()
+	var retained string
+	query(&retained, `SELECT details->>'status'||':'|| (details->>'available_quantity') FROM app.meli_published_listings WHERE store_id=$1 AND logistic_type='remote' AND listing_id='MLB9001'`, store)
+	if retained != "active:8" {
+		t.Fatalf("history mutated full cache: %s", retained)
+	}
+	exec(`DELETE FROM app.meli_item_notifications WHERE store_id=$1 AND item_id='MLB9001'`, store)
+	exec(`UPDATE app.meli_published_listings SET details=$2::jsonb WHERE store_id=$1 AND logistic_type='remote'`, store, cached)
 	if old, e := s.PublicationHistory(ctx, owner, "Private target", "success", 0); e != nil || len(old) != 1 || !reflect.DeepEqual(old[0], first.PublicationRecord) {
 		t.Fatalf("historical record changed: %v %+v", e, old)
 	}

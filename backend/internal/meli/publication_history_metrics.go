@@ -146,6 +146,52 @@ func historyItem(item, sku string, raw json.RawMessage) PublicationHistoryItem {
 	return row
 }
 
+// A partial notice cannot establish buyer price or net proceeds. Reuse the
+// exact same current mapping/logistic proof as the published-list overlay,
+// but withhold the cached market facts whenever any valid notice field has
+// not been superseded by a strictly newer full-detail source timestamp.
+func historyNoticeUncovered(raw, marketsJSON json.RawMessage, record PublicationRecord, detailTime string) bool {
+	if len(raw) == 0 {
+		return false
+	}
+	var markets []Marketplace
+	var p listingNoticePatch
+	if json.Unmarshal(marketsJSON, &markets) != nil || json.Unmarshal(raw, &p) != nil ||
+		p.Logistics != record.Logistic || p.Mapping != listingNoticeMapping(marketsJSON) ||
+		listingNoticeScope(AuthorizedStore{SellerID: record.ParentSeller, Markets: markets},
+			marketplaceStatusNotice{site: record.Site, sourceSeller: record.SiteSeller, seller: record.SiteSeller, logistic: record.Logistic}) != record.Logistic {
+		return false
+	}
+	timestamp, parseErr := time.Parse(time.RFC3339, detailTime)
+	for _, key := range []string{"status", "available_quantity", "sub_status"} {
+		f, ok := p.Fields[key]
+		if !ok || f.At.IsZero() {
+			continue
+		}
+		switch key {
+		case "status":
+			v := historyText(f.Value, 80)
+			if v == "" || !ValidOrderStatus(v) {
+				continue
+			}
+		case "available_quantity":
+			if historyCount(f.Value) == "" {
+				continue
+			}
+		case "sub_status":
+			var v []string
+			if json.Unmarshal(f.Value, &v) != nil || v == nil || len(strings.Join(v, ",")) > 160 ||
+				slices.ContainsFunc(v, func(s string) bool { return !itemSubStatus.MatchString(s) }) {
+				continue
+			}
+		}
+		if parseErr != nil || timestamp.IsZero() || !f.At.Before(timestamp) {
+			return true
+		}
+	}
+	return false
+}
+
 func (s *Service) PublicationHistoryWithItems(ctx context.Context, owner, query, state string, offset int) ([]PublicationHistoryRecord, error) {
 	records, err := s.PublicationHistory(ctx, owner, query, state, offset)
 	if err != nil {
@@ -186,8 +232,8 @@ func (s *Service) PublicationHistoryWithItems(ctx context.Context, owner, query,
 	for rows.Next() {
 		var request, item, sku string
 		var scopeVerified bool
-		var raw json.RawMessage
-		if err = rows.Scan(&request, &item, &sku, &scopeVerified, &raw); err != nil {
+		var raw, notice, markets json.RawMessage
+		if err = rows.Scan(&request, &item, &sku, &scopeVerified, &raw, &notice, &markets); err != nil {
 			return withoutItems()
 		}
 		idx, ok := byID[request]
@@ -204,7 +250,13 @@ func (s *Service) PublicationHistoryWithItems(ctx context.Context, owner, query,
 			continue
 		}
 		seen[request][item] = true
-		record.MarketItems = append(record.MarketItems, historyItem(item, sku, raw))
+		detail := historyItem(item, sku, raw)
+		if detail.CacheConfirmed && historyNoticeUncovered(notice, markets, record.PublicationRecord, detail.LastUpdated) {
+			// Keep only the durable attempt identity. Do not mislabel a
+			// partial notification's old price/net/stock as current facts.
+			detail = PublicationHistoryItem{ListingID: item, SKU: sku}
+		}
+		record.MarketItems = append(record.MarketItems, detail)
 	}
 	if err = rows.Err(); err != nil {
 		return withoutItems()
@@ -236,7 +288,11 @@ const publicationHistoryItemsSQL = `SELECT a.request_id::text,
  'status',CASE WHEN octet_length(l.details->>'status')<=32 THEN l.details->'status' END,
  'tags',CASE WHEN octet_length((l.details->'tags')::text)<=2048 THEN l.details->'tags' END,
  'net_proceeds',CASE WHEN octet_length((l.details->'net_proceeds')::text)<=256 THEN l.details->'net_proceeds' END,
- 'last_updated',CASE WHEN octet_length(l.details->>'last_updated')<=64 THEN l.details->'last_updated' END) END
+ 'last_updated',CASE WHEN octet_length(l.details->>'last_updated')<=64 THEN l.details->'last_updated' END) END,
+ CASE WHEN c.operations_enabled AND octet_length(c.access_token_ciphertext)>0
+ AND c.access_token_expires_at>statement_timestamp() AND octet_length(notice.listing_patch::text)<=4096
+ THEN notice.listing_patch END,
+ c.marketplaces
  FROM app.cbt_publication_attempts a
  JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
  JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
@@ -251,6 +307,8 @@ const publicationHistoryItemsSQL = `SELECT a.request_id::text,
   AND COALESCE(l.details->>'user_logistic_type',a.logistic_type)=a.logistic_type
   AND l.details->'partial'='false'::jsonb AND l.detail_unavailable_at IS NULL
   AND (l.details->'variations' IS NULL OR l.details->'variations'='null'::jsonb OR l.details->'variations'='[]'::jsonb)
+ LEFT JOIN app.meli_item_notifications notice ON notice.store_id=a.store_id AND notice.owner_user_id=a.owner_user_id
+  AND notice.parent_seller_id=a.parent_seller_id AND notice.site_id=a.site_id AND notice.seller_id=a.site_seller_id AND notice.item_id=l.listing_id
  WHERE a.owner_user_id=$1::uuid AND a.request_id IN (SELECT value::uuid FROM unnest($2::text[]) AS ids(value)) AND a.state='success' AND a.released_at IS NULL
  AND c.status='connected' AND c.marketplaces_status='verified' AND c.seller_id=a.parent_seller_id
  AND (SELECT count(*) FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type)=1
