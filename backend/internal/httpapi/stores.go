@@ -685,7 +685,7 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 	}
 	part := strings.TrimPrefix(r.URL.Path, "/api/v1/stores/")
 	pieces := strings.Split(part, "/")
-	if len(pieces) != 2 || (pieces[1] != "disconnect" && pieces[1] != "connection-check") {
+	if len(pieces) != 2 || (pieces[1] != "disconnect" && pieces[1] != "unbind" && pieces[1] != "connection-check") {
 		writeError(w, http.StatusNotFound, "store not found")
 		return
 	}
@@ -715,6 +715,29 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 				"status": "connected", "seller_id": authorized.SellerID,
 				"marketplaces_verified": authorized.Verified,
 			})
+		}
+		return
+	}
+	if pieces[1] == "unbind" {
+		var body struct {
+			Confirm   bool      `json:"confirm"`
+			UpdatedAt time.Time `json:"updated_at"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&body) != nil || dec.Decode(new(any)) != io.EOF || !body.Confirm || body.UpdatedAt.IsZero() {
+			writeError(w, http.StatusBadRequest, "explicit confirmation and store version required")
+			return
+		}
+		switch err := a.service.Unbind(r.Context(), owner, id, body.UpdatedAt); {
+		case errors.Is(err, meli.ErrStoreNotFound):
+			writeError(w, http.StatusNotFound, "store not found")
+		case errors.Is(err, meli.ErrBindingChanged):
+			writeError(w, http.StatusConflict, "store binding changed or busy")
+		case err != nil:
+			writeError(w, http.StatusServiceUnavailable, "could not unbind store")
+		default:
+			writeJSON(w, http.StatusOK, map[string]string{"status": "unbound"})
 		}
 		return
 	}
@@ -757,7 +780,10 @@ func (a storeAPI) callback(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status := http.StatusBadRequest
 		if errors.Is(err, meli.ErrSellerOwned) {
-			status = http.StatusConflict
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte("<!doctype html><html lang='zh'><meta charset='utf-8'><title>授权未完成</title><h2>店铺已绑定其他 UNA 账号</h2><p>请先通过原账号解除绑定，再重新授权。断开连接不会解除绑定。如无解绑入口，请联系管理员。</p></html>"))
+			return
+
 		}
 		// Never put the provider's error text, access token, code or state in HTML.
 		w.WriteHeader(status)

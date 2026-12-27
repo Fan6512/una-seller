@@ -474,6 +474,11 @@ jobs:
             verify_migrations_0047_0049 fresh_test
             verify_migration_0050 fresh_test 0
             verify_migrations_0051_0052 fresh_test
+            pg -d fresh_test -At <<'SQL' | grep -qx 't'
+          SELECT (SELECT count(*)=3 FROM information_schema.columns WHERE table_schema='app' AND table_name='meli_store_connections'
+            AND column_name IN ('archived_seller_id','unbound_at','last_unbound_at') AND is_nullable='YES')
+            AND EXISTS(SELECT 1 FROM pg_constraint WHERE conrelid='app.meli_store_connections'::regclass AND conname='store_unbound_guard' AND convalidated);
+          SQL
             verify_migrations_0053_0054 fresh_test
             verify_migration_0055 fresh_test
             verify_migration_0057 fresh_test
@@ -586,7 +591,8 @@ jobs:
             pg -d synthetic_0049 -Atc "SELECT to_regclass('app.meli_after_sales_unread_hints') IS NULL" | grep -qx 't'
             previous_rows() {
               pg -d "$1" -At <<'SQL'
-          SELECT to_jsonb(x)-ARRAY['operations_enabled','messages_enabled','read_only_protection','publication_enabled'] FROM app.meli_store_connections x ORDER BY id;
+          -- Pre-0060 rows must acquire exactly three NULL fields. Actual values win and must match.
+          SELECT '{"archived_seller_id":null,"unbound_at":null,"last_unbound_at":null}'::jsonb || (to_jsonb(x)-ARRAY['operations_enabled','messages_enabled','read_only_protection','publication_enabled']) FROM app.meli_store_connections x ORDER BY id;
           SELECT to_jsonb(x) FROM app.meli_orders x ORDER BY store_id,site_id,order_id;
           SELECT to_jsonb(x)-'published_listing_source' FROM app.own_products x ORDER BY id;
           SELECT to_jsonb(x) FROM app.meli_copy_tasks x ORDER BY id;
@@ -728,7 +734,8 @@ jobs:
                 WHERE table_schema='app' AND table_name='meli_item_notifications' AND column_name='listing_patch')" | grep -qx 't'
             beta5_rows() {
               pg -d synthetic_0052 -At <<'SQL'
-          SELECT to_jsonb(x) FROM app.meli_store_connections x ORDER BY id;
+          -- Pre-0060 rows must acquire exactly three NULL fields. Actual values win and must match.
+          SELECT '{"archived_seller_id":null,"unbound_at":null,"last_unbound_at":null}'::jsonb || (to_jsonb(x)) FROM app.meli_store_connections x ORDER BY id;
           SELECT to_jsonb(x) FROM app.own_products x ORDER BY id;
           SELECT to_jsonb(x) FROM app.meli_orders x ORDER BY store_id,site_id,order_id;
           SELECT to_jsonb(x) FROM app.meli_published_listings x ORDER BY listing_id;
@@ -837,7 +844,8 @@ jobs:
             rows_0057() {
               pg -d synthetic_0057 -At <<'SQL'
           SELECT to_jsonb(x) FROM app.users x ORDER BY id;
-          SELECT to_jsonb(x) FROM app.meli_store_connections x ORDER BY id;
+          -- Pre-0060 rows must acquire exactly three NULL fields. Actual values win and must match.
+          SELECT '{"archived_seller_id":null,"unbound_at":null,"last_unbound_at":null}'::jsonb || (to_jsonb(x)) FROM app.meli_store_connections x ORDER BY id;
           SELECT to_jsonb(x) FROM app.own_products x ORDER BY id;
           SELECT to_jsonb(x) FROM app.meli_orders x ORDER BY store_id,site_id,order_id;
           SELECT to_jsonb(x) FROM app.user_product_pricing_settings x ORDER BY owner_user_id;

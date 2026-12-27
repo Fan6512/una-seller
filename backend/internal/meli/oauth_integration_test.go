@@ -772,6 +772,111 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
  FROM app.meli_store_connections WHERE id=$1::uuid`, store.ID).Scan(new(bool)); err != nil {
 		t.Fatal(err)
 	}
+	sellerSite.Store("CBT")
+	startGrant := func(owner string) func() (Store, error) {
+		link, e := service.Start(ctx, owner)
+		if e != nil {
+			t.Fatal(e)
+		}
+		u, e := urlParse(link)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return func() (Store, error) {
+			challenge.Store(u.Query().Get("code_challenge"))
+			return service.Complete(ctx, u.Query().Get("state"), "code_test", "")
+		}
+	}
+	version := stores[0].UpdatedAt
+	if e := service.Unbind(ctx, owner1, store.ID, version); !errors.Is(e, ErrStoreNotFound) {
+		t.Fatalf("default gate: %v", e)
+	}
+	service.cfg.StoreUnbindEnabled = true
+	if e := service.Unbind(ctx, owner2, store.ID, version); !errors.Is(e, ErrStoreNotFound) {
+		t.Fatalf("foreign release: %v", e)
+	}
+	if e := service.Unbind(ctx, owner1, store.ID, version.Add(-time.Second)); !errors.Is(e, ErrBindingChanged) {
+		t.Fatalf("stale release: %v", e)
+	}
+	seedPurchase := func(id string) {
+		if _, e := db.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,order_items)
+ VALUES($1::uuid,'MLB','remote','987654','555','paid','USD',12.34,now(),now(),'[{"item_id":"MLB1","quantity":2}]')`, id); e != nil {
+			t.Fatal(e)
+		}
+		if _, e := db.Exec(ctx, `INSERT INTO app.meli_order_purchases(store_id,site_id,logistic_type,seller_id,order_id,purchase_order_id,cost_cny)
+ VALUES($1,'MLB','remote','987654','555','12345678',39.99)`, id); e != nil {
+			t.Fatal(e)
+		}
+	}
+	checkPurchase := func(id string, want bool) {
+		var found bool
+		if e := db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.meli_order_purchases WHERE store_id=$1 AND order_id='555' AND cost_cny=39.99)`, id).Scan(&found); e != nil || found != want {
+			t.Fatalf("purchase present=%v, want %v: %v", found, want, e)
+		}
+	}
+	seedPurchase(store.ID)
+	lateGrant := startGrant(owner1)
+	staleGrant := startGrant(owner1)
+	if e := service.Unbind(ctx, owner1, store.ID, version); e != nil {
+		t.Fatal(e)
+	}
+	if _, e := staleGrant(); !errors.Is(e, ErrInvalidState) {
+		t.Fatalf("old grant: %v", e)
+	}
+	if list, e := service.List(ctx, owner1); e != nil || len(list) != 0 {
+		t.Fatalf("visible archive: %d %v", len(list), e)
+	}
+	service.cfg.StoreUnbindEnabled = false
+	if _, e := startGrant(owner1)(); !errors.Is(e, ErrInvalidState) {
+		t.Fatalf("disabled restoration: %v", e)
+	}
+	service.cfg.StoreUnbindEnabled = true
+	reboundStore, e := startGrant(owner1)()
+	if e != nil || reboundStore.ID != store.ID || reboundStore.OperationsEnabled || !reboundStore.ReadOnlyProtection {
+		t.Fatalf("restore: %v", e)
+	}
+	if _, e := lateGrant(); !errors.Is(e, ErrInvalidState) {
+		t.Fatalf("pre-release grant after recovery: %v", e)
+	}
+	checkPurchase(reboundStore.ID, true)
+	if e := service.Unbind(ctx, owner1, store.ID, reboundStore.UpdatedAt); e != nil {
+		t.Fatal(e)
+	}
+	var at time.Time
+	if e := db.QueryRow(ctx, "SELECT unbound_at FROM app.meli_store_connections WHERE id=$1", store.ID).Scan(&at); e != nil {
+		t.Fatal(e)
+	}
+	if ok, e := service.purgeStoreArchive(ctx, owner1, store.ID, at); ok || e != nil {
+		t.Fatalf("early purge: %v", e)
+	}
+	newStore, e := startGrant(owner2)()
+	if e != nil || newStore.ID == store.ID || newStore.DisplayName != "" {
+		t.Fatalf("fresh binding: %v", e)
+	}
+	if _, e := startGrant(owner1)(); !errors.Is(e, ErrSellerOwned) {
+		t.Fatalf("takeover: %v", e)
+	}
+	checkPurchase(newStore.ID, false)
+	seedPurchase(newStore.ID)
+	var expired time.Time
+	if e := db.QueryRow(ctx, "UPDATE app.meli_store_connections SET unbound_at=now()-interval '721 hours' WHERE id=$1 RETURNING unbound_at", store.ID).Scan(&expired); e != nil {
+		t.Fatal(e)
+	}
+	if ok, e := service.purgeStoreArchive(ctx, owner2, store.ID, expired); ok || e != nil {
+		t.Fatalf("foreign purge: %v", e)
+	}
+	if ok, e := service.purgeStoreArchive(ctx, owner1, store.ID, at); ok || e != nil {
+		t.Fatalf("stale purge: %v", e)
+	}
+	if ok, e := service.purgeStoreArchive(ctx, owner1, store.ID, expired); !ok || e != nil {
+		t.Fatalf("expired purge: %v", e)
+	}
+	if list, e := service.List(ctx, owner2); e != nil || len(list) != 1 || list[0].ID != newStore.ID {
+		t.Fatalf("new binding lost: %v", e)
+	}
+	checkPurchase(store.ID, false)
+	checkPurchase(newStore.ID, true)
+	_, _ = db.Exec(ctx, "DELETE FROM app.meli_store_connections WHERE id=$1", newStore.ID)
 	// Clean only the synthetic fixtures belonging to this test.
 	_, _ = db.Exec(ctx, "DELETE FROM app.meli_store_connections WHERE id=$1::uuid", store.ID)
 	_, _ = db.Exec(ctx, "DELETE FROM app.meli_oauth_states WHERE owner_user_id IN ($1::uuid,$2::uuid)", owner1, owner2)
