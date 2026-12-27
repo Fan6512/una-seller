@@ -6,6 +6,7 @@ import { Button } from "./ui";
 type Props={store:string;site:string;logistic:string;item:string;disabled?:boolean;onOpenProduct:(id:string)=>void};
 type Result={product_id:string;created:boolean};
 const errors:Record<string,string>={
+  product_archived:"原商品已移入回收站。请从产品库的回收站恢复，不要重新导入。",
   store_operations_paused:"店铺已停用，请启用后再导入。",
   listing_import_not_found:"未在当前授权店铺与站点找到此商品。",
   listing_import_identity:"来源商品身份无法确认，请先核实已刊登资料。",

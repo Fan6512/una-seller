@@ -240,6 +240,21 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatalf("local import %+v %v calls=%d", imported, e, calls.Load())
 				}
 				product = imported.ProductID
+				replay, e := s.ImportPublishedListingDraft(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, "MLB999")
+				if e != nil || replay.Created || replay.ProductID != product {
+					t.Fatal("active source replay", replay, e)
+				}
+				if _, e = db.Exec(ctx, "UPDATE app.own_products SET archived_at=now() WHERE owner_user_id=$1 AND id=$2", owner, product); e != nil {
+					t.Fatal(e)
+				}
+				replay, e = s.ImportPublishedListingDraft(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, "MLB999")
+				if !errors.Is(e, collections.ErrProductArchived) || replay.Created || replay.ProductID != product {
+					t.Fatal("archived source replay", replay, e)
+				}
+				if _, e = db.Exec(ctx, "UPDATE app.own_products SET archived_at=NULL WHERE owner_user_id=$1 AND id=$2", owner, product); e != nil {
+					t.Fatal(e)
+				}
+
 			} else if err = db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,notes,listing_fields)
  VALUES($1::uuid,'amazon','US','https://example.invalid/product','source','saved','中文备注',$2::jsonb) RETURNING id::text`, owner, string(fields)).Scan(&product); err != nil {
 				t.Fatal(err)

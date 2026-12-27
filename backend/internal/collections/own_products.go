@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -13,6 +14,8 @@ import (
 )
 
 type OwnProduct struct {
+	ProductNumber   string        `json:"product_number"`
+	Archived        bool          `json:"archived"`
 	ID              string        `json:"id"`
 	SourceProductID *string       `json:"source_product_id"`
 	SourcePlatform  string        `json:"source_platform"`
@@ -38,6 +41,9 @@ type OwnProduct struct {
 }
 
 type OwnProductSummary struct {
+	Revision        int64     `json:"revision"`
+	ProductNumber   string    `json:"product_number"`
+	Archived        bool      `json:"archived"`
 	ID              string    `json:"id"`
 	SourceProductID *string   `json:"source_product_id"`
 	Title           string    `json:"title"`
@@ -51,6 +57,7 @@ type OwnProductSummary struct {
 }
 
 type OwnProductListFilter struct {
+	Archived      bool
 	CreatedFrom   *time.Time
 	CreatedBefore *time.Time
 	Sort          string
@@ -83,7 +90,7 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	var p OwnProduct
 	var bullets, images, variants, listingJSON, publishedSource []byte
 	var sourceStoreName string
-	err := s.DB.QueryRow(ctx, `SELECT id::text,source_product_id::text,source_platform,source_site,source_url,source_title,
+	err := s.DB.QueryRow(ctx, `SELECT id::text,product_number::text,archived_at IS NOT NULL,source_product_id::text,source_platform,source_site,source_url,source_title,
     title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
     EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed'), published_listing_source,
     COALESCE((SELECT COALESCE(NULLIF(BTRIM(c.display_name),''),NULLIF(BTRIM(c.nickname),''),'')
@@ -91,7 +98,7 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
         AND c.id::text=p.published_listing_source->>'store_id'
         AND c.seller_id=p.published_listing_source->>'merchant_id'),'')
     FROM app.own_products p WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
-		Scan(&p.ID, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
+		Scan(&p.ID, &p.ProductNumber, &p.Archived, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
 			&p.Title, &p.Description, &p.Notes, &p.Price, &p.Currency, &p.Category, &bullets, &images, &variants,
 			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &publishedSource, &sourceStoreName)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -127,8 +134,19 @@ func (s *Store) ListOwnProducts(ctx context.Context, owner, q string, filter Own
 	return listOwnProducts(ctx, s.DB, owner, q, filter, limit, offset)
 }
 
+// Use typed exact keys without casting indexed columns. A number is not authorization.
+func productSearchKeys(q string) (number *int64, id *string) {
+	if ValidUserID(q) {
+		return nil, &q
+	}
+	if n, err := strconv.ParseInt(q, 10, 64); err == nil && n >= 100001 && strconv.FormatInt(n, 10) == q {
+		return &n, nil
+	}
+	return nil, nil
+}
+
 const ownProductListPredicate = `FROM app.own_products
-    WHERE owner_user_id=$1::uuid AND ($2='' OR title ILIKE '%'||$2||'%')
+    WHERE owner_user_id=$1::uuid AND (archived_at IS NOT NULL)=$5::bool AND ($2='' OR product_number=$6::bigint OR id=$7::uuid OR ($6 IS NULL AND $7 IS NULL AND strpos(lower(title),lower($2))>0))
       AND ($3::timestamptz IS NULL OR created_at >= $3::timestamptz)
       AND ($4::timestamptz IS NULL OR created_at < $4::timestamptz)`
 
@@ -160,11 +178,12 @@ func listOwnProducts(ctx context.Context, db productGroupQuerier, owner, q strin
 	// Keep optional date bounds in one parameterized query for now. A generic
 	// plan may scan more owner rows for a narrow date range; use conditional
 	// predicates only if measured product-library scale warrants it.
-	rows, err := db.Query(ctx, `SELECT id::text,source_product_id::text,title,source_platform,source_site,price::text,
+	number, id := productSearchKeys(q)
+	rows, err := db.Query(ctx, `SELECT id::text,product_number::text,archived_at IS NOT NULL,source_product_id::text,title,source_platform,source_site,price::text,
     currency,CASE WHEN listing_fields ? 'images'
       THEN NULLIF(listing_fields->'images'->0->>'url','')
-      ELSE images->0->>'url' END,updated_at,created_at `+ownProductListPredicate+`
-    ORDER BY `+orderBy+` LIMIT $5 OFFSET $6`, owner, q, createdFrom, createdBefore, limit, offset)
+      ELSE images->0->>'url' END,updated_at,created_at,revision `+ownProductListPredicate+`
+    ORDER BY `+orderBy+` LIMIT $8 OFFSET $9`, owner, q, createdFrom, createdBefore, filter.Archived, number, id, limit, offset)
 	if err != nil {
 		return nil, err
 	}
@@ -172,8 +191,8 @@ func listOwnProducts(ctx context.Context, db productGroupQuerier, owner, q strin
 	result := []OwnProductSummary{}
 	for rows.Next() {
 		var item OwnProductSummary
-		if err = rows.Scan(&item.ID, &item.SourceProductID, &item.Title, &item.SourcePlatform, &item.SourceSite,
-			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt, &item.CreatedAt); err != nil {
+		if err = rows.Scan(&item.ID, &item.ProductNumber, &item.Archived, &item.SourceProductID, &item.Title, &item.SourcePlatform, &item.SourceSite,
+			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt, &item.CreatedAt, &item.Revision); err != nil {
 			return nil, err
 		}
 		result = append(result, item)
@@ -195,8 +214,9 @@ func (s *Store) ListOwnProductPage(ctx context.Context, owner, q string, filter 
 	if err != nil {
 		return nil, nil, err
 	}
+	number, id := productSearchKeys(q)
 	var total int64
-	err = tx.QueryRow(ctx, `SELECT count(*) `+ownProductListPredicate, owner, q, filter.CreatedFrom, filter.CreatedBefore).Scan(&total)
+	err = tx.QueryRow(ctx, `SELECT count(*) `+ownProductListPredicate, owner, q, filter.CreatedFrom, filter.CreatedBefore, filter.Archived, number, id).Scan(&total)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -282,11 +302,15 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	}
 
 	var existingID string
-	err = tx.QueryRow(ctx, `SELECT id::text FROM app.own_products WHERE source_product_id=$1::uuid AND owner_user_id=$2::uuid`, sourceID, owner).Scan(&existingID)
+	var archived bool
+	err = tx.QueryRow(ctx, `SELECT id::text,archived_at IS NOT NULL FROM app.own_products WHERE source_product_id=$1::uuid AND owner_user_id=$2::uuid FOR SHARE`, sourceID, owner).Scan(&existingID, &archived)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return OwnProduct{}, false, err
 	}
 	if existingID != "" {
+		if archived {
+			return OwnProduct{ID: existingID}, false, ErrProductArchived
+		}
 		// Older rows may already have an OwnProduct while their group member is
 		// still active. An idempotent Promote repairs that lifecycle without
 		// changing the approved OwnProduct contents.
@@ -403,7 +427,7 @@ func (s *Store) UpdateOwnProduct(ctx context.Context, owner, id string, in OwnPr
 		if err != nil {
 			return OwnProduct{}, err
 		}
-		if current.Revision != in.ExpectedRevision {
+		if current.Archived || current.Revision != in.ExpectedRevision {
 			return OwnProduct{}, ErrDraftConflict
 		}
 		next, err := in.ListingFields.prepareForSave(current.ListingFields)
@@ -438,7 +462,7 @@ func (s *Store) UpdateOwnProduct(ctx context.Context, owner, id string, in OwnPr
           'variants',listing_fields->'variants')) || $7::jsonb,
         listing_fields),
       revision=revision+1,updated_at=now()
-    WHERE id=$1::uuid AND owner_user_id=$2::uuid AND revision=$6 RETURNING revision`,
+    WHERE id=$1::uuid AND owner_user_id=$2::uuid AND archived_at IS NULL AND revision=$6 RETURNING revision`,
 		id, owner, in.Title, in.Description, in.Notes, in.ExpectedRevision, listingValue).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) {
 		var exists bool

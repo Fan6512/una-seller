@@ -49,7 +49,7 @@ func (a collectionAPI) copyImageRoute(gate copyImageGate, assets *media.AssetSer
 				writeError(w, http.StatusUnsupportedMediaType, "expected JPEG or PNG bytes")
 				return
 			}
-			if _, err := a.store.GetCopyImageState(r.Context(), owner, id); err != nil {
+			if err := a.store.CheckCopyImageUpload(r.Context(), owner, id); err != nil {
 				writeCopyImageError(w, err)
 				return
 			}
@@ -130,6 +130,8 @@ func writeCopyImageError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, collections.ErrNotFound):
 		writeError(w, http.StatusNotFound, "copied product not found")
+	case errors.Is(err, collections.ErrProductArchived):
+		writeError(w, http.StatusConflict, "请先恢复产品库商品，再上传或编辑图片。")
 	case errors.Is(err, collections.ErrDraftConflict):
 		writeError(w, http.StatusConflict, "product changed; reload before editing images")
 	case errors.Is(err, collections.ErrCopyImageEditInvalid):

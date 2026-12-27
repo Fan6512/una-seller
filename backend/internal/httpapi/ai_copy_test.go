@@ -437,6 +437,23 @@ func TestAICopyOwnedProductGenerationAndSaveReadback(t *testing.T) {
 		t.Fatalf("promotion dropped adopted or legacy description: %v", err)
 	}
 	ownInput := `{"own_product_id":"` + own.ID + `","operation":"titles","expected_revision":1}`
+	if _, err := store.DB.Exec(ctx, "UPDATE app.own_products SET archived_at=now() WHERE owner_user_id=$1 AND id=$2", owner, own.ID); err != nil {
+		t.Fatal(err)
+	}
+	priorCalls := calls.Load()
+	for _, op := range []string{"titles", "english", "translate"} {
+		w := call(ctx, handler, "POST", genPath, strings.Replace(ownInput, "titles", op, 1), origin, access)
+		if w.Code != 409 || !strings.Contains(w.Body.String(), "请先恢复") {
+			t.Fatalf("archived AI %s: %d %s", op, w.Code, w.Body)
+		}
+	}
+	if calls.Load() != priorCalls {
+		t.Fatal("archived product reached AI provider")
+	}
+	if _, err := store.DB.Exec(ctx, "UPDATE app.own_products SET archived_at=NULL WHERE owner_user_id=$1 AND id=$2", owner, own.ID); err != nil {
+		t.Fatal(err)
+	}
+
 	if w := call(ctx, otherHandler, "POST", genPath, ownInput, origin, access); w.Code != 404 {
 		t.Fatalf("foreign own product generation status=%d", w.Code)
 	}

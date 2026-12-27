@@ -62,7 +62,7 @@ func InsertPublishedListingDraft(ctx context.Context, tx pgx.Tx, owner string, p
 }
 
 func insertIndependentDraft(ctx context.Context, tx pgx.Tx, owner string, p OwnProduct) (OwnProduct, error) {
-	if !ValidUserID(owner) || p.ID != "" || p.SourceProductID != nil || p.Revision != 0 ||
+	if !ValidUserID(owner) || p.ID != "" || p.ProductNumber != "" || p.Archived || p.SourceProductID != nil || p.Revision != 0 ||
 		!p.CreatedAt.IsZero() || !p.UpdatedAt.IsZero() || p.Price != nil || p.Currency != nil ||
 		p.SourcePlatform != "mercadolibre" || (p.PublishedListingSource == nil && strings.TrimSpace(p.SourceURL) == "") ||
 		strings.TrimSpace(p.Title) == "" || utf8.RuneCountInString(p.Title) > 500 ||
@@ -163,8 +163,8 @@ func insertIndependentDraft(ctx context.Context, tx pgx.Tx, owner string, p OwnP
 	err = tx.QueryRow(ctx, `INSERT INTO app.own_products
  (owner_user_id,source_platform,source_site,source_url,source_title,title,description,category,bullet_points,variants,listing_fields,published_listing_source,images)
  VALUES ($1::uuid,$2,$3,$4,$5,$6,$7,$8,$9::jsonb,$10::jsonb,$11::jsonb,$12::jsonb,$13::jsonb)
- RETURNING id::text,revision,created_at,updated_at`, owner, p.SourcePlatform, p.SourceSite, p.SourceURL, p.SourceTitle, p.Title, p.Description, p.Category,
-		string(bullets), string(variants), string(fields), sourceJSON, string(imageJSON)).Scan(&p.ID, &p.Revision, &p.CreatedAt, &p.UpdatedAt)
+ RETURNING id::text,product_number::text,revision,created_at,updated_at`, owner, p.SourcePlatform, p.SourceSite, p.SourceURL, p.SourceTitle, p.Title, p.Description, p.Category,
+		string(bullets), string(variants), string(fields), sourceJSON, string(imageJSON)).Scan(&p.ID, &p.ProductNumber, &p.Revision, &p.CreatedAt, &p.UpdatedAt)
 	if err != nil {
 		return OwnProduct{}, err
 	}

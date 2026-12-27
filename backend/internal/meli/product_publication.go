@@ -307,7 +307,7 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	}
 	var revision int64
 	err = tx.QueryRow(ctx, `SELECT revision FROM app.own_products
- WHERE id=$1::uuid AND owner_user_id=$2::uuid FOR UPDATE`, product, owner).Scan(&revision)
+ WHERE id=$1::uuid AND owner_user_id=$2::uuid AND archived_at IS NULL FOR UPDATE`, product, owner).Scan(&revision)
 	if errors.Is(err, pgx.ErrNoRows) || (err == nil && revision != in.Revision) {
 		return publicationAttempt{}, ErrPublicationConflict
 	}
