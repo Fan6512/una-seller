@@ -1,7 +1,8 @@
+import { imageProcessing, subscribeImageProcessing } from "./localImageProcessing";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Button, Field, NumberInput, Select } from "./ui";
 import { Dialog } from "./uiInteractions";
-import { decodeLocal, drawEdit, exportPng, imageProcessing, subscribeImageProcessing, invalidEdit, original, record, redo, sameEdit, undo, type Edit, type History } from "./localImageEdit";
+import { decodeLocal, drawEdit, exportPng, invalidEdit, original, record, redo, sameEdit, undo, type Edit, type History } from "./localImageEdit";
 import "./localImageEditor.css";
 
 const controls = [

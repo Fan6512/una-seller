@@ -1,3 +1,5 @@
+import { runImageProcessing } from "./localImageProcessing.ts";
+
 // This module only understands local pixels. No owner, gallery, URL input, or storage contract.
 export const imageLimits = { bytes: 16 * 1024 * 1024, side: 4096, pixels: 12_000_000, history: 20 } as const;
 export type Geometry = { width: number; height: number };
@@ -8,22 +10,6 @@ export type History = { past: Edit[]; current: Edit; future: Edit[] };
 export function validSize(w: number, h: number) {
   return Number.isSafeInteger(w) && Number.isSafeInteger(h) && w > 0 && h > 0 &&
     w <= imageLimits.side && h <= imageLimits.side && w * h <= imageLimits.pixels;
-}
-
-// One in-flight decode or full-size encode per webview, including after dialog close.
-// Result invalidation belongs to the UI; it never releases the native operation's slot.
-let operation: symbol|null = null;
-const listeners = new Set<() => void>();
-export const imageProcessing = () => operation!==null;
-export function subscribeImageProcessing(listener: () => void) {
-  listeners.add(listener); return () => { listeners.delete(listener); };
-}
-function notifyImageProcessing() { listeners.forEach(listener=>listener()); }
-async function singleFlight<T>(work:()=>Promise<T>):Promise<T> {
-  if(operation!==null) throw Error("上一次图片处理尚未结束，请稍后重试。");
-  const token=Symbol();operation=token;
-  try { notifyImageProcessing();return await work(); }
-  finally { if(operation===token){operation=null;notifyImageProcessing();} }
 }
 
 const badFile = "仅支持完整的单帧 PNG 或 JPEG 原图。";
@@ -107,7 +93,7 @@ export function redo(h:History):History {
   return h.future.length?{past:[...h.past,h.current],current:h.future[0],future:h.future.slice(1)}:h;
 }
 export function decodeLocal(file:File):Promise<ImageBitmap> {
-  return singleFlight(()=>decodeFile(file));
+  return runImageProcessing(()=>decodeFile(file));
 }
 async function decodeFile(file:File):Promise<ImageBitmap> {
   if(!file.size || file.size>imageLimits.bytes) throw Error("文件为空或超过 16 MiB。");
@@ -137,7 +123,7 @@ export function drawEdit(canvas:HTMLCanvasElement, bitmap:ImageBitmap, edit:Edit
   ctx.drawImage(bitmap,edit.x,edit.y,edit.cropW,edit.cropH,-w/2,-h/2,w,h);
 }
 export function exportPng(bitmap:ImageBitmap, edit:Edit):Promise<Blob> {
-  return singleFlight(()=>encodePng(bitmap,edit));
+  return runImageProcessing(()=>encodePng(bitmap,edit));
 }
 async function encodePng(bitmap:ImageBitmap, edit:Edit):Promise<Blob> {
   const canvas=document.createElement("canvas");

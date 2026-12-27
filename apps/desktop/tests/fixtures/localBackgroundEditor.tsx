@@ -1,3 +1,4 @@
+import { imageProcessing } from "../../src/localImageProcessing";
 import React from "react";
 import {createRoot} from "react-dom/client";
 import {flushSync} from "react-dom";
@@ -6,7 +7,6 @@ import {createProductDraftStore} from "../../src/productDraftStore";
 import {initialListingFields} from "../../src/listingFields";
 import {OperationFeedbackContext} from "../../src/operationFeedbackContext";
 import {createFeedback} from "../../src/operationFeedback";
-import {backgroundBusy} from "../../src/localBackground";
 import "../../src/styles.css";
 
 const report=window.fetch.bind(window);
@@ -75,7 +75,7 @@ async function run(){
   window.createImageBitmap=(async(src:ImageBitmapSource)=>{decoded=await nativeDecode(src);return new Promise<ImageBitmap>(r=>{solve=()=>r(decoded!);});}) as typeof window.createImageBitmap;
   click("本地背景去除");choose(file);await wait(()=>solve,"deferred decode missing");
   click("关闭");click("放弃并关闭");click("本地背景去除");
-  assert(input().disabled&&backgroundBusy(),"overlapping decode admitted");
+  assert(input().disabled&&imageProcessing(),"overlapping decode admitted");
   solve!();await wait(()=>!input().disabled&&decoded!.width===0,"stale decode not closed");assert(!canvas("原图预览"),"old result entered new session");
   window.createImageBitmap=nativeDecode;choose(file);await wait(()=>canvas("原图预览"),"fresh source failed");
   click("分析背景");await wait(()=>canvas("背景去除预览")&&!find("生成 PNG 副本").disabled,"fresh mask failed");
@@ -83,12 +83,41 @@ async function run(){
   let release:(()=>void)|undefined;
   HTMLCanvasElement.prototype.toBlob=function(callback,type,quality){nativeEncode.call(this,b=>{release=()=>callback(b);},type,quality);};
   click("生成 PNG 副本");await wait(()=>release,"deferred encode missing");
-  field("颜色容差","3");assert(find("分析背景").disabled&&backgroundBusy(),"parameter change released physical encode");
+  field("颜色容差","3");assert(find("分析背景").disabled&&imageProcessing(),"parameter change released physical encode");
   click("关闭");click("放弃并关闭");click("本地背景去除");assert(input().disabled,"reopened during physical encode");
   release!();await wait(()=>!input().disabled,"encoder lock not released");assert(!link()&&!canvas("原图预览"),"stale encode populated new session");
   HTMLCanvasElement.prototype.toBlob=nativeEncode;
   choose(new File([await blob(src,"image/jpeg")],"synthetic.jpg",{type:"image/jpeg"}));await wait(()=>canvas("原图预览"),"JPEG native decode failed");
   assert(canvas("原图预览").width===7&&canvas("原图预览").height===7,"JPEG decoded geometry");click("关闭");click("放弃并关闭");
+  // Switch between the two real launchers while an abandoned native operation is still pending.
+  // Even a synthetic change event on a disabled input must not admit a second decoder.
+  let decodeCount=0,finishG:(()=>void)|undefined,staleG:ImageBitmap|undefined;
+  window.createImageBitmap=(async(src:ImageBitmapSource)=>{
+    decodeCount++;staleG=await nativeDecode(src);
+    return new Promise<ImageBitmap>(r=>{finishG=()=>r(staleG!);});
+  }) as typeof window.createImageBitmap;
+  click("本地图片编辑");choose(file);await wait(()=>finishG,"G deferred decode missing");click("关闭");
+  click("本地背景去除");assert(input().disabled,"M accepted pending G decode");choose(file);
+  click("关闭");assert(!document.querySelector("dialog[open]"),"empty M mistook G's work for its own");
+  click("本地背景去除");assert(input().disabled&&decodeCount===1,"switching released G's slot");
+  finishG!();await wait(()=>!input().disabled&&staleG!.width===0,"abandoned G bitmap not closed or M not woken");
+  assert(!canvas("原图预览")&&!link(),"G output leaked to M");
+  window.createImageBitmap=nativeDecode;choose(file);await wait(()=>canvas("原图预览"),"M did not recover");
+  click("分析背景");await wait(()=>canvas("背景去除预览")&&!find("生成 PNG 副本").disabled,"M analysis failed after handoff");
+  let finishM:(()=>void)|undefined,encodeCount=0;
+  HTMLCanvasElement.prototype.toBlob=function(callback,type,quality){
+    encodeCount++;nativeEncode.call(this,b=>{finishM=()=>callback(b);},type,quality);
+  };
+  click("生成 PNG 副本");await wait(()=>finishM,"M deferred encoder missing");
+  click("关闭");click("放弃并关闭");click("本地图片编辑");
+  assert(input().disabled&&imageProcessing(),"G accepted pending M encoder");
+  let spurious=0;
+  window.createImageBitmap=(async(src:ImageBitmapSource)=>{spurious++;return nativeDecode(src);}) as typeof window.createImageBitmap;
+  choose(file);click("关闭");click("本地图片编辑");assert(input().disabled,"reopened G released M's slot");
+  finishM!();await wait(()=>!input().disabled,"M physical completion did not wake G");
+  assert(!link()&&!canvas("编辑结果预览")&&spurious===0&&encodeCount===1,"stale M output or overlapping operation");
+  window.createImageBitmap=nativeDecode;HTMLCanvasElement.prototype.toBlob=nativeEncode;
+  choose(file);await wait(()=>canvas("编辑结果预览"),"G did not recover");click("关闭");
   const after=new Uint8Array(await file.arrayBuffer());assert(original.length===after.length&&original.every((v,i)=>v===after[i]),"original file changed");
   assert(network===0&&JSON.stringify(store.getSnapshot())===before,"network or product draft changed");
   return {name,bytes:result.b.size};

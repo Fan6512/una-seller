@@ -1,8 +1,9 @@
+import { imageProcessing } from "../../src/localImageProcessing";
 import React from "react";
 import {createRoot} from "react-dom/client";
 import {flushSync} from "react-dom";
 import ListingGalleryWall from "../../src/ListingGalleryWall";
-import {decodeLocal,exportPng,imageProcessing,original} from "../../src/localImageEdit";
+import {decodeLocal,exportPng,original} from "../../src/localImageEdit";
 import "../../src/styles.css";
 
 const report=window.fetch.bind(window);

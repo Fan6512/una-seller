@@ -1,8 +1,9 @@
+import { imageProcessing, subscribeImageProcessing } from "./localImageProcessing";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
 import { Button, Field, NumberInput, Select } from "./ui";
 import { Dialog } from "./uiInteractions";
-import { analyzeBackground, backgroundBusy, decodeBackground, encodeBackground, limits, renderBackgroundPreview,
-  sampleCorner, subscribeBackgroundBusy, type Background, type Corner, type Pixels, type Selection } from "./localBackground";
+import { analyzeBackground, decodeBackground, encodeBackground, limits, renderBackgroundPreview,
+  sampleCorner, type Background, type Corner, type Pixels, type Selection } from "./localBackground";
 import "./localBackgroundEditor.css";
 
 export default function LocalBackgroundEditor(){
@@ -14,8 +15,8 @@ export default function LocalBackgroundEditor(){
 }
 
 function BackgroundSession({trigger,close,unavailable}:{trigger:RefObject<HTMLButtonElement|null>;close:()=>void;unavailable:()=>void}){
-  const busy=useSyncExternalStore(subscribeBackgroundBusy,backgroundBusy);
-  const epoch=useRef(0),url=useRef<string|null>(null),originalCanvas=useRef<HTMLCanvasElement>(null),resultCanvas=useRef<HTMLCanvasElement>(null);
+  const busy=useSyncExternalStore(subscribeImageProcessing,imageProcessing);
+  const reading=useRef(false),epoch=useRef(0),url=useRef<string|null>(null),originalCanvas=useRef<HTMLCanvasElement>(null),resultCanvas=useRef<HTMLCanvasElement>(null);
   const [source,setSource]=useState<Pixels|null>(null),[corner,setCorner]=useState<Corner>("tl"),[tolerance,setTolerance]=useState("12");
   const [background,setBackground]=useState<Background>("transparent"),[selection,setSelection]=useState<Selection|null>(null);
   const [download,setDownload]=useState<{url:string;name:string}|null>(null),[error,setError]=useState(""),[showConfirm,setShowConfirm]=useState(false);
@@ -26,25 +27,26 @@ function BackgroundSession({trigger,close,unavailable}:{trigger:RefObject<HTMLBu
   }
   useLayoutEffect(()=>()=>invalidate(),[]);
   function change(){invalidate();setSelection(null);setDownload(null);setError("");}
-  function requestClose(){if(selection||source||backgroundBusy())setShowConfirm(true);else close();}
+  function requestClose(){if(source||reading.current)setShowConfirm(true);else close();}
   const threshold=/^\d{1,2}$/.test(tolerance)?Number(tolerance):NaN;
   const validThreshold=Number.isInteger(threshold)&&threshold>=0&&threshold<=limits.tolerance;
   let sample:[number,number,number]|null=null;
   if(source)try{sample=sampleCorner(source,corner);}catch{/* explicit message below */}
   async function choose(file?:File){
-    if(!file||backgroundBusy()||source||showConfirm)return;
-    change();const token=epoch.current;
+    if(!file||imageProcessing()||source||showConfirm)return;
+    change();const token=epoch.current;reading.current=true;
     try{const decoded=await decodeBackground(file,()=>epoch.current===token);if(epoch.current===token)setSource(decoded);}
     catch(e){if(epoch.current===token)setError(e instanceof Error?e.message:"无法读取原图。");}
+    finally{reading.current=false;}
   }
   async function analyze(){
-    if(!source||backgroundBusy()||!sample||!validThreshold||showConfirm)return;
+    if(!source||imageProcessing()||!sample||!validThreshold||showConfirm)return;
     change();const token=epoch.current;
     try{const result=await analyzeBackground(source,corner,threshold,()=>epoch.current===token);if(epoch.current===token)setSelection(result);}
     catch(e){if(epoch.current===token)setError(e instanceof Error?e.message:"无法分析背景。");}
   }
   async function generate(){
-    if(!source||!selection||!selection.removed||!selection.remaining||backgroundBusy()||showConfirm||paintError||download)return;
+    if(!source||!selection||!selection.removed||!selection.remaining||imageProcessing()||showConfirm||paintError||download)return;
     const token=epoch.current;setError("");
     try{
       const blob=await encodeBackground(source,selection,background,()=>epoch.current===token);

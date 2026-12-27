@@ -1,6 +1,8 @@
+import {decodeLocal,exportPng} from "../src/localImageEdit.ts";
+import { imageProcessing } from "../src/localImageProcessing.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
-import {analyzeBackground,backgroundBusy,inspectBackgroundFile,limits,sampleCorner} from "../src/localBackground.ts";
+import {analyzeBackground,inspectBackgroundFile,limits,sampleCorner} from "../src/localBackground.ts";
 
 function pixels(w=7,h=7) {
   const rgba=new Uint8ClampedArray(w*h*4);
@@ -18,7 +20,7 @@ test("edge-connected four-neighbor removal preserves enclosed matching color and
   assert.equal(s.mask[1],1);assert.equal(s.mask[3*7+3],0);assert.equal(s.mask[3*7+1],0);
   assert.equal(s.mask[3*7],1);assert.equal(s.removed,38);assert.equal(s.remaining,10);
   const exact=await analyzeBackground(p,"tl",0);assert.equal(exact.mask[1],0);assert.equal(exact.removed,37);
-  assert.deepEqual(p.rgba,before);assert.equal(backgroundBusy(),false);
+  assert.deepEqual(p.rgba,before);assert.equal(imageProcessing(),false);
 });
 test("never treats diagonal-only color as connected and identifies all-background",async()=>{
   const p=pixels(3,3);
@@ -27,13 +29,17 @@ test("never treats diagonal-only color as connected and identifies all-backgroun
   const s=await analyzeBackground(p,"tl",0);assert.equal(s.removed,1);assert.equal(s.mask[4],0);
   const blank=await analyzeBackground(pixels(2,2),"tl",0);assert.equal(blank.remaining,0);
   point(p,0,0,[0,0,0,0]);assert.throws(()=>sampleCorner(p,"tl"));
-  await assert.rejects(analyzeBackground(p,"tl",65));assert.equal(backgroundBusy(),false);
+  await assert.rejects(analyzeBackground(p,"tl",65));assert.equal(imageProcessing(),false);
 });
 test("bounded processing rejects overlap, releases cancelled operation and never mutates pixels",async()=>{
   const p=pixels(400,400);let current=true;
   const first=analyzeBackground(p,"tl",0,()=>current);
-  assert.equal(backgroundBusy(),true);await assert.rejects(analyzeBackground(p,"tl",0),/尚未结束/);
-  current=false;await assert.rejects(first,/已作废/);assert.equal(backgroundBusy(),false);
+  assert.equal(imageProcessing(),true);await assert.rejects(analyzeBackground(p,"tl",0),/尚未结束/);
+  // Pin both crop entry points while background segmentation has yielded but still owns the slot.
+  const noRead={get size(){throw Error("unexpected crop file access");}};
+  await assert.rejects(decodeLocal(noRead),/尚未结束/);
+  await assert.rejects(exportPng(null,null),/尚未结束/);
+  current=false;await assert.rejects(first,/已作废/);assert.equal(imageProcessing(),false);
   assert.equal((await analyzeBackground(p,"tl",0)).removed,160000);
 });
 test("strict input framing checks before decode and caps allocation geometry",()=>{

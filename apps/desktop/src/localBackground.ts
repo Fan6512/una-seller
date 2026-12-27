@@ -1,3 +1,5 @@
+import { runImageProcessing } from "./localImageProcessing.ts";
+
 // IMG-02 restricted local background removal. No remote input, storage, model or product reference.
 export const limits = {bytes:16*1024*1024, side:2048, pixels:2048*2048, preview:640, tolerance:64} as const;
 export type Pixels = {width:number;height:number;rgba:Uint8ClampedArray};
@@ -60,22 +62,10 @@ export function inspectBackgroundFile(bytes:Uint8Array) {
   throw Error(invalidFile);
 }
 
-// One physical decode, segmentation or encode per webview, even after a modal closes.
-let operation:symbol|null=null;
-const listeners=new Set<()=>void>();
-export const backgroundBusy=()=>operation!==null;
-export function subscribeBackgroundBusy(listener:()=>void) {listeners.add(listener);return()=>{listeners.delete(listener);};}
-function notify(){listeners.forEach(f=>f());}
-async function one<T>(work:()=>Promise<T>):Promise<T>{
-  if(operation)throw Error("上一项本地背景处理尚未结束。");
-  const token=Symbol();operation=token;
-  try{notify();return await work();}
-  finally{if(operation===token){operation=null;notify();}}
-}
 const cancelled=()=>Error("本次处理已作废。");
 const alive=()=>true;
 export function decodeBackground(file:File,current:()=>boolean=alive):Promise<Pixels>{
-  return one(async()=>{
+  return runImageProcessing(async()=>{
     if(!file.size||file.size>limits.bytes)throw Error(tooLarge);
     const bytes=await file.arrayBuffer(),head=inspectBackgroundFile(new Uint8Array(bytes));
     if(!current())throw cancelled();
@@ -102,7 +92,7 @@ export function sampleCorner(p:Pixels,corner:Corner):[number,number,number] {
 }
 const yieldTask=()=>new Promise<void>(resolve=>setTimeout(resolve,0));
 export function analyzeBackground(p:Pixels,corner:Corner,tolerance:number,current:()=>boolean=alive):Promise<Selection>{
-  return one(async()=>{
+  return runImageProcessing(async()=>{
     if(!Number.isSafeInteger(tolerance)||tolerance<0||tolerance>limits.tolerance)throw Error("颜色容差须为 0–64 整数。");
     const sample=sampleCorner(p,corner),{width:w,height:h,rgba}=p,n=w*h;
     if(!current())throw cancelled();
@@ -160,7 +150,7 @@ export function renderBackgroundPreview(canvas:HTMLCanvasElement,p:Pixels,s?:Sel
   ctx.putImageData(frame,0,0);
 }
 export function encodeBackground(p:Pixels,s:Selection,background:Background,current:()=>boolean=alive):Promise<Blob>{
-  return one(async()=>{
+  return runImageProcessing(async()=>{
     validateSelection(p,s,background);
     const canvas=document.createElement("canvas");
     try{
