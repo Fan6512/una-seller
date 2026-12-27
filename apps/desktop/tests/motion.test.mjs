@@ -37,7 +37,7 @@ test("motion tokens and reduced motion are shared and loaded after workbench sty
   assert.match(css, /--motion-ease:\s*cubic-bezier/);
   assertReducedMotion(css);
   assert.ok(read("main.tsx").indexOf('import "./motion.css"') > read("main.tsx").indexOf('import "./workbench.css"'));
-  for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css", "operations.css", "operationsInformation.css"]) {
+  for (const file of ["styles.css", "workbench.css", "orders.css", "publishedListings.css", "accountSettings.css", "titleModeSettings.css", "operations.css", "operationsInformation.css", "productWorkbook.css"]) {
     assert.doesNotMatch(read(file), /\b(?:animation|transition)\s*:/, file);
   }
 });
@@ -78,7 +78,7 @@ test("Ding is anchored to the responsive desktop content pane rather than the re
 // claiming browser rendering or accessibility acceptance.
 const visualStyles = ["styles.css", "desktopShell.css", "workbench.css", "orders.css",
   "publicationHistory.css", "publishedListings.css", "operations.css", "operationsInformation.css", "accountSettings.css",
-  "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css", "afterSales.css"];
+  "titleModeSettings.css", "productPricing.css", "productImage.css", "listingEditorTabs.css", "ui.css", "uiLab.css", "motion.css", "afterSales.css", "productWorkbook.css"];
 const rootTokens = () => new Map([...read("styles.css").matchAll(/(--ui-[\w-]+):\s*([^;]+);/g)]
   .map(([, name, value]) => [name, value.trim()]));
 function luminance(hex) {
@@ -390,6 +390,18 @@ test("DS-03B MotionValue remains static with unavailable or throwing motion APIs
     h.unmount();
     if (options.addThrows) assert.equal(h.removed.length, 1, "attempt partial registration cleanup");
   }
+});
+
+test("Product workbook reuses shared modal, controls and semantic table boundaries without custom motion", () => {
+  const css = read("productWorkbook.css");
+  const view = read("ProductWorkbookAction.tsx");
+  assert.match(css, /\.product-excel-panel fieldset,\.product-excel-diff\{[^}]*overflow:auto;[^}]*border:1px solid var\(--ui-control-border\)/);
+  assert.match(css, /\.product-excel-panel td,\.product-excel-panel th\{[^}]*white-space:pre-wrap/);
+  assert.doesNotMatch(css, /(?:animation|transition|will-change|outline)\s*:/);
+  assert.match(view, /import \{ Button \} from "\.\/ui"/);
+  assert.match(view, /import \{ Dialog \} from "\.\/uiInteractions"/);
+  assert.match(view, /returnFocusRef=\{trigger\}/);
+  assert.match(view, /<Button ref=\{trigger\} variant="outline" size="compact" disabled=\{disabled\}/);
 });
 
 test("DS-03B MotionValue cleanup attempts cancellation despite failing removal or cancellation", () => {
