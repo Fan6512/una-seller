@@ -7,12 +7,15 @@ import (
 	"io"
 	"mime"
 	"net/http"
+	"net/url"
 
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
 type copyTaskService interface {
 	CopyTasksEnabled() bool
+	GetCopyTaskReceipt(context.Context, string, meli.CopyTaskInput) (meli.CopyTaskStatus, error)
+	CopyWorkerReadiness(context.Context, string, string) (string, error)
 	StartCopyTask(context.Context, string, meli.CopyTaskInput) (meli.CopyTaskStatus, error)
 	GetCopyTask(context.Context, string, string) (meli.CopyTaskStatus, error)
 	CancelCopyTask(context.Context, string, string) (meli.CopyTaskStatus, error)
@@ -22,7 +25,7 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 	return func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		method := http.MethodPost
-		if action == "status" {
+		if action == "status" || action == "receipt" || action == "worker" {
 			method = http.MethodGet
 		}
 		if r.Method != method {
@@ -35,7 +38,7 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 			return
 		}
 		enabled := service != nil && service.CopyTasksEnabled()
-		if action == "status" || action == "cancel" {
+		if action == "status" || action == "cancel" || action == "receipt" || action == "worker" {
 			if local, ok := service.(interface{ CopyTaskLocalAPIsEnabled() bool }); ok {
 				enabled = local.CopyTaskLocalAPIsEnabled()
 			}
@@ -61,6 +64,34 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 				return
 			}
 			out, err = service.StartCopyTask(r.Context(), owner, in)
+		case "receipt", "worker":
+			fields := []string{"store_id"}
+			if action == "receipt" {
+				fields = append(fields, "site_id", "logistic_type", "item_id", "request_id")
+			}
+			if len(r.URL.RawQuery) > 640 {
+				writeError(w, http.StatusBadRequest, "invalid copy selection")
+				return
+			}
+			query, parseErr := url.ParseQuery(r.URL.RawQuery)
+			valid := parseErr == nil && len(query) == len(fields)
+			for _, key := range fields {
+				valid = valid && len(query[key]) == 1 && query.Get(key) != "" && len(query.Get(key)) <= 128
+			}
+			if !valid {
+				writeError(w, http.StatusBadRequest, "invalid copy selection")
+				return
+			}
+			if action == "worker" {
+				var state string
+				state, err = service.CopyWorkerReadiness(r.Context(), owner, query.Get("store_id"))
+				if err == nil {
+					writeJSON(w, http.StatusOK, map[string]string{"state": state})
+					return
+				}
+			} else {
+				out, err = service.GetCopyTaskReceipt(r.Context(), owner, meli.CopyTaskInput{StoreID: query.Get("store_id"), Site: query.Get("site_id"), Logistic: query.Get("logistic_type"), ItemID: query.Get("item_id"), RequestID: query.Get("request_id")})
+			}
 		case "status":
 			out, err = service.GetCopyTask(r.Context(), owner, r.PathValue("task"))
 		case "cancel":
@@ -70,6 +101,8 @@ func (a collectionAPI) copyTaskRoute(service copyTaskService, action string) htt
 			return
 		}
 		switch {
+		case errors.Is(err, meli.ErrCopyAdmissionUnavailable):
+			writeError(w, http.StatusServiceUnavailable, "copy_admission_unavailable")
 		case errors.Is(err, meli.ErrStoreOperationsPaused):
 			writeError(w, http.StatusConflict, "store_operations_paused")
 		case errors.Is(err, meli.ErrCopyTaskNotFound), errors.Is(err, meli.ErrStoreNotFound):

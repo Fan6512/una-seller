@@ -97,6 +97,8 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/stores/after-sales/translate", api.afterSalesDraftTranslation(resolveDraftTranslation))
 	mux.HandleFunc("/api/v1/categories/predict", s.predictCBTCategory)
 	mux.HandleFunc("/api/v1/stores/cbt-category-attributes", s.cbtCategoryRules)
+	mux.HandleFunc("/api/v1/stores/copy-request-receipt", api.copyTaskRoute(storeService, "receipt"))
+	mux.HandleFunc("/api/v1/stores/copy-worker-readiness", api.copyTaskRoute(storeService, "worker"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks", api.copyTaskRoute(storeService, "start"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}", api.copyTaskRoute(storeService, "status"))
 	mux.HandleFunc("/api/v1/stores/copy-tasks/{task}/cancel", api.copyTaskRoute(storeService, "cancel"))

@@ -1,6 +1,7 @@
 import { useRef, useState, useSyncExternalStore } from "react";
 import { cancelCopyTask, getCopyTask, startCopyTask, StoreRequestError } from "./stores";
 import { copyTaskPayload, copyTaskObservation, type CopyTaskSelection, type CopyTaskStatus } from "./copyTaskModel";
+import { getCopyReceipt, getCopyWorkerReadiness } from "./copyReceipt";
 import { Dialog } from "./uiInteractions";
 import { authLifetime } from "./auth";
 import type { CopyTaskStore } from "./copyTaskStore";
@@ -26,6 +27,8 @@ function stateLabel(state?: CopyTaskStatus["state"]) {
   }
 }
 function errorMessage(error: unknown) {
+  if(error instanceof StoreRequestError && error.code==="copy_admission_unavailable")
+    return "本次提交在创建任务前被拦截。请查看复制服务状态；已有请求仍可只读核实。";
   if (error instanceof Error && error.name === "TimeoutError")
     return "请求等待超时。服务器可能已接收任务，请用同一请求编号恢复，不要重新创建。";
   if (error instanceof TypeError || error instanceof Error && /Failed to fetch|无法连接/.test(error.message))
@@ -43,6 +46,9 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
   const stale=!!entry?.task_id&&snapshot.staleTaskIds.includes(entry.task_id);
   const [confirming,setConfirming]=useState(false);
   const [confirmAgain,setConfirmAgain]=useState<string|undefined>();
+  const [resumeRequest,setResumeRequest]=useState<string>();
+  const [checkedRequest,setCheckedRequest]=useState<string>();
+  const [workerNotice,setWorkerNotice]=useState<{store:string;note:string}>();
   const [confirmCancel,setConfirmCancel]=useState(false);
   const [busy,setBusy]=useState(false);
   const busyRef=useRef(false);
@@ -58,7 +64,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
 
   const canCopyAgain=state==="completed"&&!!productId&&!stale;
 
-  async function submit(reuse?:typeof entry, againFrom?:string) {
+  async function submit(reuse?:typeof entry, againFrom?:string, intent:"new"|"lookup"|"continue"="new") {
     if(busyRef.current)return;
     let current=reuse;
     let createdNow=false;
@@ -81,9 +87,11 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
     try {
       const {result,persisted}=await taskStore.requestStatus(current.request_id,()=>{
         lifetime.throwIfAborted();
-        return current!.task_id
-          ? getCopyTask(current!.task_id,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]))
-          : startCopyTask(copyTaskPayload(current!),AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
+        if(current!.task_id) return getCopyTask(current!.task_id,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));
+        // A restored key never POSTs simply because a read/poll/refresh was requested.
+        if((intent==="continue" && resumeRequest===current!.request_id) || (intent==="new" && createdNow))
+          return startCopyTask(copyTaskPayload(current!),AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
+        return getCopyReceipt(copyTaskPayload(current!),AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));
       });
       const latest=taskStore.getEntries().find(item=>item.request_id===current!.request_id);
       if(!persisted&&JSON.stringify(latest?.last_status)===JSON.stringify(result))
@@ -98,13 +106,21 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
       else setNotice("已提交后台复制任务，关闭客户端不会中断服务器任务。");
       setConfirming(false);
     } catch(e) {
-      // Only a first, definitively rejected POST may discard its recovery key.
-      // Never erase an ambiguous earlier request or a known task on readback failure.
-      if(createdNow&&!current.task_id&&e instanceof StoreRequestError &&
-        (e.code==="product copy disabled"||e.code==="invalid copy selection"))
-        taskStore.removeRequest(current.request_id);
+      if(lifetime.aborted)return;
+      // A missing receipt, denied readback or timeout cannot disprove a committed write.
+      // Continuing is a separately confirmed write; never discard the durable key here.
+      setConfirming(false);
+      if(intent==="lookup"&&!current.task_id)setCheckedRequest(e instanceof StoreRequestError&&e.status===404?current.request_id:undefined);
       setError(errorMessage(e));
-    } finally {busyRef.current=false;setBusy(false);}
+    } finally {setResumeRequest(undefined);busyRef.current=false;setBusy(false);}
+  }
+
+  async function checkWorker() {
+    if(busyRef.current)return;
+    const lifetime=authLifetime();busyRef.current=true;setBusy(true);setWorkerNotice(undefined);
+    try{const note=await getCopyWorkerReadiness(selection.store_id,AbortSignal.any([lifetime,AbortSignal.timeout(8_000)]));if(!lifetime.aborted)setWorkerNotice({store:selection.store_id,note});}
+    catch(e){if(!lifetime.aborted)setWorkerNotice({store:selection.store_id,note:errorMessage(e)});}
+    finally{busyRef.current=false;setBusy(false);}
   }
 
   async function cancel() {
@@ -162,7 +178,7 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         "任务已暂停，当前没有可安全继续的操作。"} </span>}
       {state==="failed"&&<span>{task?.error_code==="retry_exhausted"?"自动重试已达到上限。":
         "复制任务未完成。请先核对产品库，确认没有入库结果后再重新复制。"}</span>}
-      {pending&&<span>请求结果未确认。点击恢复会使用原请求编号，不会新建另一份复制任务。</span>}
+      {pending&&<span>请求结果未确认。先核实原请求：此操作只读，不会创建或重新提交任务。</span>}
       {stale&&<span>显示上次确认状态，等待后台重新读取。</span>}
       {missingProduct&&<span>原入库商品已不存在或待核实；可重新读取任务，不会创建新副本。</span>}
       {active&&entry?.task_id&&!confirmCancel&&<button type="button" className="copy-product-cancel" disabled={busy}
@@ -172,10 +188,20 @@ export default function CopyToOwnProductAction({taskStore,selection,sourceTitle,
         <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setConfirmCancel(false)}>保留任务</button></div>}
       {productId&&<button type="button" className="copy-product-open" onClick={()=>onOpenProduct(productId)}>查看产品库 <span aria-hidden="true">→</span></button>}
       {(pending||missingProduct)&&<button type="button" className="copy-product-open" disabled={disabled||busy}
-        onClick={()=>void submit(entry)}>{busy?"正在确认…":missingProduct?"刷新任务":"恢复并确认任务"}</button>}
+        onClick={()=>void submit(entry,undefined,"lookup")}>{busy?"正在确认…":missingProduct?"刷新任务":"核实原请求（只读）"}</button>}
+      {pending&&!entry?.task_id&&checkedRequest===entry?.request_id&&entry&&<button type="button" className="copy-product-cancel" disabled={disabled||busy}
+        onClick={()=>setResumeRequest(entry.request_id)}>继续提交原请求…</button>}
+      {resumeRequest&&entry&&!entry.task_id&&resumeRequest===entry.request_id&&<Dialog open title="确认继续提交原请求" closeDisabled={busy} returnFocusFallbackRef={focusFallbackRef}
+        onRequestClose={()=>setResumeRequest(undefined)} onUnavailable={()=>{setResumeRequest(undefined);setError("无法打开确认窗口，未提交请求");}} onCloseFailure={()=>setError("确认窗口无法关闭，请重试")}>
+        <p>如果原请求还没有任务，这一步会创建第一份复制任务。仍使用同一请求编号，不会另建第二份副本。</p>
+        <button type="button" className="copy-product-confirm-primary" disabled={disabled||busy} onClick={()=>void submit(entry,undefined,"continue")}>确认继续提交</button>
+        <button type="button" className="copy-product-cancel" disabled={busy} onClick={()=>setResumeRequest(undefined)}>取消</button>
+      </Dialog>}
       {notice&&<span>{notice}</span>}
     </div>}
     {error&&<p className="copy-product-error" role="alert">{error}</p>}
+    {(canStart||pending||active)&&<button type="button" className="copy-product-cancel" disabled={busy||disabled} onClick={()=>void checkWorker()}>查看复制服务状态</button>}
+    {workerNotice?.store===selection.store_id&&<span role="status">{workerNotice.note}</span>}
     {disabled&&<p className="copy-product-hint">请先完成当前编辑或等待商品列表读取结束。</p>}
   </div>;
 }

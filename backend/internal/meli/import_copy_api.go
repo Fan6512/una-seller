@@ -131,6 +131,10 @@ func (s *Service) GetCopyTask(ctx context.Context, owner, id string) (CopyTaskSt
 		}
 		q = tx
 	}
+	return scanSingleCopyStatus(ctx, q, owner, id)
+}
+
+func scanSingleCopyStatus(ctx context.Context, q copyTaskReader, owner, id string) (CopyTaskStatus, error) {
 	var out CopyTaskStatus
 	err := q.QueryRow(ctx, `SELECT t.id::text,t.state,t.product_id::text,t.error_code,t.publication_blocked,
  (SELECT count(*) FROM app.media_refs r WHERE r.owner_user_id=t.owner_user_id AND r.own_product_id=t.product_id),
@@ -258,7 +262,7 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 			return
 		}
 		if err := s.runCopyWorkerFormal(ctx, logger); err != nil && ctx.Err() == nil {
-			logger.Print("controlled copy worker stopped or unavailable")
+			logger.Printf("controlled copy worker stopped or unavailable reason=%s", copyWorkerStopReason(err))
 		}
 		return
 	}
@@ -266,7 +270,7 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 	// the root context. No deployment configuration opens the new contract.
 	if mode, isolated := ctx.Value(copyWorkerEpochModeKey{}).(copycontrol.SessionMode); isolated {
 		if err := s.runCopyWorkerWithEpoch(ctx, logger, mode); err != nil && ctx.Err() == nil {
-			logger.Print("controlled copy worker stopped or unavailable")
+			logger.Printf("controlled copy worker stopped or unavailable reason=%s", copyWorkerStopReason(err))
 		}
 		return
 	}

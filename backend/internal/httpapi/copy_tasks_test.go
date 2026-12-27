@@ -21,6 +21,14 @@ type copyRouteStub struct {
 }
 
 func (s *copyRouteStub) CopyTasksEnabled() bool { return s.enabled }
+func (s *copyRouteStub) CopyWorkerReadiness(_ context.Context, owner, store string) (string, error) {
+	s.owner, s.id = owner, store
+	return "unready", s.err
+}
+func (s *copyRouteStub) GetCopyTaskReceipt(_ context.Context, owner string, in meli.CopyTaskInput) (meli.CopyTaskStatus, error) {
+	s.owner, s.in = owner, in
+	return meli.CopyTaskStatus{ID: "observed", State: "queued"}, s.err
+}
 func (s *copyRouteStub) StartCopyTask(_ context.Context, owner string, in meli.CopyTaskInput) (meli.CopyTaskStatus, error) {
 	s.owner, s.in = owner, in
 	return meli.CopyTaskStatus{ID: "task", State: "queued"}, s.err
