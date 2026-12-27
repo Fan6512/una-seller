@@ -34,7 +34,7 @@ test("packaged CSP excludes plaintext dev API and HMR; dev and QA are separate",
   const prod = splitCsp(config.app.security.csp);
   const dev = splitCsp(config.app.security.devCsp);
   const loopback = splitCsp(qa.app.security.csp);
-  const base = ["'self'", "ipc:", "http://ipc.localhost", "https://mkd.186512.xyz", "https://rwktwfxzfkzglxwaulcm.supabase.co"];
+  const base = ["'self'", "ipc:", "http://ipc.localhost", "https://mkd.186512.xyz", "https://rwktwfxzfkzglxwaulcm.supabase.co", "https://http2.mlstatic.com"];
   assert.deepEqual(sorted(prod["connect-src"]), sorted(base));
   assert.deepEqual(sorted(dev["connect-src"]), sorted([...base, "http://127.0.0.1:8787", "http://localhost:8787", "ws://127.0.0.1:1420"]));
   assert.deepEqual(sorted(loopback["connect-src"]), sorted([...base, "http://127.0.0.1:8787"]));
