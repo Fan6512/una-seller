@@ -89,7 +89,7 @@ func (p *copyAccessPolicy) lockMode(ctx context.Context, tx pgx.Tx, execution, a
 	}
 	if execution {
 		if !healthy || pid == nil || backendStart == nil || len(p.keys) == 0 {
-			return disabled
+			return errors.Join(disabled, errCopyWorkerInactive)
 		}
 		if mode != "on" && !(allowDrain && mode == "drain") {
 			return disabled

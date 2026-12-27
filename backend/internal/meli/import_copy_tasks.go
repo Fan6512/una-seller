@@ -74,7 +74,9 @@ func (s *Service) enqueueCopyTask(ctx context.Context, owner, store, request str
 		}
 		defer tx.Rollback(ctx)
 		if err := p.lockExecution(ctx, tx, true, ErrCopyTasksDisabled); err != nil {
-			return copyTaskResult{}, err
+			// This invocation cannot have enqueued: no INSERT has been attempted.
+			// An earlier invocation of the same UUID can still have committed.
+			return copyTaskResult{}, errors.Join(ErrCopyAdmissionUnavailable, err)
 		}
 		ids := []string{store}
 		var priorStore, kind string

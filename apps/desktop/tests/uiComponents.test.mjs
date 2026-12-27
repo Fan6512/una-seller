@@ -1,3 +1,4 @@
+import "./copyReceiptRecovery.cases.mjs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
