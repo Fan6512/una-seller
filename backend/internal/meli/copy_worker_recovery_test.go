@@ -125,12 +125,14 @@ func TestWB06CopyRecoveryDisconnect(t *testing.T) {
 	if _, err := f.s.db.Exec(ctx, `UPDATE app.meli_copy_worker_epoch SET contract_version=1,maintenance=false,policy_version=$1,policy_digest=$2 WHERE singleton`, p.version, p.digest); err != nil {
 		t.Fatal(err)
 	}
+	f.s.apiURL = apiEndpoint
 	f.s.copyControl = &copyControlRuntime{mode: "on", sessionMode: copycontrol.SessionDirect, access: p}
 	worker, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		f.s.RunCopyWorker(worker, log.Default())
+		err := superviseCopyWorker(worker, log.Default(), f.s.runCopyWorkerFormal, waitForCopyRetry)
+		t.Logf("worker exit: %v", err)
 	}()
 	defer func() {
 		stop()
