@@ -1,0 +1,50 @@
+name: Desktop production API acceptance
+on:
+  push:
+    branches: [qa/desktop-production-api-d446ce30]
+    paths: [.github/workflows/desktop-acceptance.yml]
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d446ce307d5b405bfe80ff50183a7aff04c79a4e
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.x'
+      - name: Build exact source without updater or diagnostic flags
+        working-directory: apps/desktop
+        env:
+          VITE_API_BASE_URL: https://mkd.186512.xyz
+          VITE_COPY_BATCH_ENABLED: 'false'
+          VITE_UNA_SELLER_DEV_DIAGNOSTICS: '0'
+        run: |
+          if ((git rev-parse HEAD) -ne 'd446ce307d5b405bfe80ff50183a7aff04c79a4e' -or (git status --porcelain)) {throw 'Source mismatch'}
+          npm ci
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          npm run tauri:build -- --bundles nsis -- --locked
+          if ($LASTEXITCODE) {exit $LASTEXITCODE}
+          $js = (Get-Content dist/assets/*.js -Raw) -join ''
+          if (!$js.Contains($env:VITE_API_BASE_URL) -or $js.Contains('http://127.0.0.1:8787') -or !$js.Contains('https://rwktwfxzfkzglxwaulcm.supabase.co')) {throw 'Check built frontend endpoints'}
+          $setup = @(Get-ChildItem src-tauri/target/release/bundle/nsis/*_x64-setup.exe)
+          if ($setup.Count -ne 1) {throw 'Installer count'}
+          $out = New-Item -ItemType Directory "$env:GITHUB_WORKSPACE/package"
+          Copy-Item $setup[0].FullName $out
+          Push-Location $out
+          $file=Get-ChildItem *.exe
+          $hash=(Get-FileHash $file.FullName).Hash
+          Write-Output "NSIS SHA256 $hash"
+          "$hash  $($file.Name)" | Set-Content SHA256SUMS.txt
+          @('d446ce307d5b405bfe80ff50183a7aff04c79a4e',$env:VITE_API_BASE_URL,'QA only. No OTA. No batch pilot.') | Set-Content source.txt
+          Pop-Location
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Una-Seller-Windows-x64-QA-d446ce30
+          path: package/
+          if-no-files-found: error
+          retention-days: 14
