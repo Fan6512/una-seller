@@ -50,7 +50,7 @@
   color: var(--ui-muted); font-size: 13px; font-weight: 500; white-space: nowrap;
 }
 .orders-tabs button { border-bottom: 2px solid transparent; }
-.orders-tabs button[aria-pressed="true"] { border-color: var(--ui-primary); color: var(--ui-text); font-weight: 700; }
+.orders-tabs button[aria-pressed="true"] { border-color: var(--ui-accent); color: var(--ui-accent-text); font-weight: 700; }
 .orders-filter-bar button:hover:not([aria-pressed="true"]):not(:disabled) { background: var(--ui-hover); }
 .orders-procurement-toolbar { padding: 3px; background: var(--ui-canvas); border-radius: var(--ui-radius-control); }
 .orders-procurement-toolbar strong { padding: 0 6px; color: var(--ui-muted); font-size: 12px; font-weight: 500; }
