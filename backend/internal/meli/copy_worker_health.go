@@ -138,6 +138,10 @@ func (h *copyWorkerLaneHealth) failure(now time.Time) error {
 // exact policy and unique owning session are confirmed may health be
 // published. This never sets the legacy public admission pointer.
 func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.Logger, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy, batch bool) error {
+	return s.runCopyWorkerPolicyLanesReady(parent, logger, session, policy, batch, nil)
+}
+
+func (s *Service) runCopyWorkerPolicyLanesReady(parent context.Context, logger *log.Logger, session *copycontrol.WorkerSession, policy copycontrol.ExecutionPolicy, batch bool, readyEpoch func(int64)) error {
 	client, err := s.copyWorkerHTTPClient()
 	if err != nil {
 		return err
@@ -213,6 +217,9 @@ func (s *Service) runCopyWorkerPolicyLanes(parent context.Context, logger *log.L
 		return err
 	}
 	health.initialize(time.Now())
+	if readyEpoch != nil {
+		readyEpoch(session.Epoch().Number)
+	}
 	close(start)
 
 	// On retirement the existing holder withdraws readiness. The separate

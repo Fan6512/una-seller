@@ -52,6 +52,19 @@ type WorkerSession struct {
 // is open. Acquisition never sets healthy_until or enables batch admission.
 // The caller must prove old-process isolation and session affinity before use.
 func AcquireWorkerSession(ctx context.Context, pool *pgxpool.Pool, mode SessionMode) (*WorkerSession, error) {
+	return acquireSession(ctx, pool, mode, 0, ExecutionPolicy{})
+}
+
+// RecoverWorkerSession is only for a retired, previously healthy generation.
+// A different owner, policy, maintenance window or unresolved send fences it.
+func RecoverWorkerSession(ctx context.Context, pool *pgxpool.Pool, mode SessionMode, previous int64, policy ExecutionPolicy) (*WorkerSession, error) {
+	if previous <= 0 || !policy.valid() {
+		return nil, ErrWorkerPolicyStale
+	}
+	return acquireSession(ctx, pool, mode, previous, policy)
+}
+
+func acquireSession(ctx context.Context, pool *pgxpool.Pool, mode SessionMode, previous int64, policy ExecutionPolicy) (*WorkerSession, error) {
 	if mode != SessionDirect && mode != SessionVerified {
 		return nil, ErrSessionMode
 	}
@@ -74,11 +87,18 @@ func AcquireWorkerSession(ctx context.Context, pool *pgxpool.Pool, mode SessionM
 		return nil, err
 	}
 	var number int64
-	err = conn.QueryRow(ctx, `UPDATE app.meli_copy_worker_epoch
+	query := `UPDATE app.meli_copy_worker_epoch
  SET epoch=epoch+1,holder_pid=$1,holder_backend_start=$2,
  mode='off',healthy_until=NULL
- WHERE singleton AND NOT maintenance AND contract_version=$3
- RETURNING epoch`, id.PID, id.BackendStart, WorkerContractVersion).Scan(&number)
+ WHERE singleton AND NOT maintenance AND contract_version=$3`
+	args := []any{id.PID, id.BackendStart, WorkerContractVersion}
+	if previous > 0 {
+		query += ` AND epoch=$4 AND policy_version=$5 AND policy_digest=$6 AND mode=$7
+ AND pending_attempt_id IS NULL AND pending_epoch IS NULL AND pending_lane IS NULL
+ AND pending_task_id IS NULL AND pending_started_at IS NULL`
+		args = append(args, previous, policy.Version, policy.Digest, policy.Mode)
+	}
+	err = conn.QueryRow(ctx, query+" RETURNING epoch", args...).Scan(&number)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrWorkerContractClosed
 	}
