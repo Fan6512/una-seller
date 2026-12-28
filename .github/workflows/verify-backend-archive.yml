@@ -1,0 +1,41 @@
+name: Verify archived backend
+on:
+  push:
+    branches: [qa/backend-preflight-d0923a80]
+    paths: [.github/workflows/verify-backend-archive.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: d0923a8075416b39400b0ad6b4bea96fda46092c
+          persist-credentials: false
+      - name: Verify ZIP
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$GITHUB_REPOSITORY/actions/artifacts/18053658357/zip > candidate.zip
+          echo 'a35c49c888f5e9bb832ac3f118f4074744684f59558b31705be430f4e30d412f  candidate.zip' | sha256sum -c -
+      - name: Compare source migrations and binary with manifest
+        run: |
+          set -euo pipefail
+          unzip -q candidate.zip -d audit
+          test "$(cat audit/source-sha.txt)" = "$(git rev-parse HEAD)"
+          sha256sum backend/migrations/*.sql | cmp - audit/migration-source-sha256.txt
+          test ! -s audit/source-status.txt
+          cd audit
+          head -1 build-info.txt
+          grep -F "GOARCH=amd64" build-info.txt
+          grep -F "GOOS=linux" build-info.txt
+          grep -F "CGO_ENABLED=0" build-info.txt
+          sha256sum -c SHA256SUMS
+          sha256sum una-seller-api
+          go version -m una-seller-api | grep -F 'vcs.revision=d0923a8075416b39400b0ad6b4bea96fda46092c'
+          go version -m una-seller-api | grep -F 'vcs.modified=false'
+          grep -F 'Joint 0059 -> 0060 -> 0061 commerce and archive replay passed' rehearsal.txt
+          grep -hE '^--- SKIP:' *.log | sort -u || true
