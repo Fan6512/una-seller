@@ -3,6 +3,7 @@ package meli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"sync"
@@ -196,8 +197,12 @@ func (s *Service) checkCopyWorkerEpochSchema(ctx context.Context) error {
   AND tgname='meli_copy_batches_control_guard' AND NOT tgisinternal AND tgenabled IN ('O','A'))
  AND EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid=to_regclass('app.meli_copy_batches')
   AND conname='meli_copy_batches_control_shape' AND contype='c' AND convalidated),false)`).Scan(&ready)
+	return copyWorkerEpochPreflightResult(ready, err)
+}
+
+func copyWorkerEpochPreflightResult(ready bool, err error) error {
 	if err != nil {
-		return errors.Join(errCopyWorkerEpochSchema, err)
+		return fmt.Errorf("copy worker epoch schema preflight query failed: %w", err)
 	}
 	if !ready {
 		return errCopyWorkerEpochSchema
@@ -223,7 +228,12 @@ func (s *Service) runCopyWorkerFormal(parent context.Context, logger *log.Logger
 	if err := s.checkCopyWorkerEpochSchema(start); err != nil {
 		return err
 	}
-	batch := s.checkBatchWorkerSchema(start) == nil
+	batchErr := s.checkBatchWorkerSchema(start)
+	// A transient failure during recovery must not permanently drop two lanes.
+	if previous > 0 && batchErr != nil && retryCopySession(batchErr) {
+		return batchErr
+	}
+	batch := batchErr == nil
 	s.copyBatchUnavailable.Store(!batch)
 	policy := copycontrol.ExecutionPolicy{Version: ctrl.access.version, Digest: ctrl.access.digest, Mode: ctrl.mode}
 	var session *copycontrol.WorkerSession
