@@ -1,0 +1,67 @@
+name: Webhook attempt proof check
+
+# No deployment, signing, production database, secrets or real platform access.
+on:
+  push:
+    branches: [qa/backend-preflight-d0923a80]
+    paths: [.github/workflows/qa-backend-proof.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  isolated-backend:
+    name: Disposable PG17 committed reply lost
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17.11
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      CANDIDATE_SHA: d0923a8075416b39400b0ad6b4bea96fda46092c
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          ref: d0923a8075416b39400b0ad6b4bea96fda46092c
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Record and verify exact candidate source
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="$RUNNER_TEMP/una-release-candidate"
+          mkdir -p "$out"
+          test "$(git rev-parse HEAD)" = "$CANDIDATE_SHA"
+          printf '%s\n' "$CANDIDATE_SHA" > "$out/source-sha.txt"
+          git log -1 --format='%H%n%ad%n%s' --date=iso-strict > "$out/source-commit.txt"
+          git status --porcelain=v1 > "$out/source-status.txt"
+          test ! -s "$out/source-status.txt"
+          sha256sum backend/migrations/*.sql > "$out/migration-source-sha256.txt"
+          for migration in 0047_store_mode_evidence.sql 0048_wb06e_worker_control_foundation.sql 0049_wb06e_batch_continuation.sql 0050_after_sales_unread_hints.sql 0051_store_operation_settings.sql 0052_published_listing_drafts.sql 0053_order_listing_backfills.sql 0054_listing_notification_patch.sql 0055_operating_reminders.sql 0056_operating_reminder_robots.sql 0057_user_title_preferences.sql 0058_store_information.sql; do
+            grep -Eq "  backend/migrations/$migration$" "$out/migration-source-sha256.txt"
+          done
+          sha256sum -c "$out/migration-source-sha256.txt" >/dev/null
+          git diff --exit-code
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version-file: backend/go.mod
+          cache: false
+      - name: Verify original readback path
+        working-directory: backend
+        run: |
+          set -euo pipefail
+          go test -v -count=3 -run '^TestPERFC2DBRevisionFence$/^durable_attempt_proof$' ./internal/notifications | tee /tmp/proof.log
+          test "$(grep -c -- '--- PASS: TestPERFC2DBRevisionFence/durable_attempt_proof/committed_reply_lost' /tmp/proof.log)" = 3
