@@ -78,6 +78,7 @@ type OrderRecord struct {
 	CurrencyID               string         `json:"currency_id"`
 	TotalAmount              string         `json:"total_amount"` // Raw upstream field; its currency label can disagree with its value.
 	SalesAmountUSD           string         `json:"sales_amount_usd,omitempty"`
+	ExpectedMarginPercent    *string        `json:"expected_margin_percent,omitempty"`
 	OrderItemsReviewRequired bool           `json:"order_items_review_required,omitempty"`
 	DateCreated              time.Time      `json:"date_created"`
 	LastUpdated              time.Time      `json:"last_updated"`
@@ -553,7 +554,8 @@ func orderItemsWithSavedImages(incoming, stored string) string {
      ) spec ON true)`
 }
 
-const orderConnection = `SELECT c.id,c.status,m.value->>'user_id' AS child_id
+const orderConnection = `SELECT ` + orderConnectionFields
+const orderConnectionFields = `c.id,c.status,m.value->>'user_id' AS child_id
  FROM app.meli_store_connections c
  LEFT JOIN LATERAL jsonb_array_elements(c.marketplaces) m(value)
    ON c.marketplaces_status='verified' AND m.value->>'site_id'=$3 AND m.value->>'logistic_type'=$4
@@ -1054,7 +1056,7 @@ const orderDetailColumns = orderColumnsStart + `,'purchase_listing',image.confir
 
 const orderSelectPrefix = `WITH connection AS (` + orderConnection + `)
  SELECT `
-const orderSelectFrom = `
+const orderSelectBase = `
  FROM app.meli_orders o
  JOIN connection c ON c.id=o.store_id AND c.child_id=o.seller_id
  LEFT JOIN app.meli_order_purchases p
@@ -1064,7 +1066,31 @@ const orderSelectFrom = `
    ON sla.store_id=o.store_id AND sla.site_id=o.site_id AND sla.logistic_type=o.logistic_type
    AND sla.seller_id=o.seller_id AND sla.order_id=o.order_id
    AND sla.shipment_id=o.shipment_id
- WHERE c.status<>'disconnected' AND o.site_id=$3 AND o.logistic_type=$4`
+`
+const orderSelectScope = ` WHERE c.status<>'disconnected' AND o.site_id=$3 AND o.logistic_type=$4`
+const orderSelectFrom = orderSelectBase + orderSelectScope
+
+// Reuse the detail calculator in the same snapshot as the page. Both queries
+// already match the owner and child seller; finance additionally requires a
+// connected store with a single current child for this site and logistics mode.
+const orderMarginColumns = `, c.status='connected' AND
+ (SELECT count(DISTINCT m.value->>'user_id') FROM jsonb_array_elements(c.marketplaces) m(value)
+  WHERE m.value->>'site_id'=o.site_id AND m.value->>'logistic_type'=o.logistic_type)=1,` + expectedProfitFields
+const orderPageSelect = `WITH connection AS (SELECT c.seller_id,c.marketplaces,` + orderConnectionFields + `)
+ SELECT ` + orderColumns + orderMarginColumns + orderSelectBase + expectedProfitFXJoin + orderSelectScope
+
+func scanOrderWithMargin(rows pgx.Rows, extra ...any) (OrderRecord, error) {
+	var allowed bool
+	var input expectedProfitInput
+	dest := append(extra, &allowed)
+	order, err := scanOrder(rows, append(dest, input.scanArgs()...)...)
+	if err == nil && allowed {
+		if profit := input.result().Profit; profit != nil {
+			order.ExpectedMarginPercent = profit.MarginPercent
+		}
+	}
+	return order, err
+}
 
 const orderSelect = orderSelectPrefix + orderColumns + orderSelectFrom
 const orderDetailSelect = orderSelectPrefix + orderDetailColumns + orderSelectFrom
@@ -1184,7 +1210,7 @@ func (s *Service) ListOrders(ctx context.Context, owner, store string,
 	if err := s.authorizeOrderRead(ctx, owner, store, scope); err != nil {
 		return OrderPage{}, err
 	}
-	rows, err := s.db.Query(ctx, orderSelect+` AND `+orderStatusFilterSQL+`
+	rows, err := s.db.Query(ctx, orderPageSelect+` AND `+orderStatusFilterSQL+`
  AND ($8='' OR ($8='linked' AND p.purchase_order_id IS NOT NULL)
    OR ($8='unlinked' AND p.purchase_order_id IS NULL))
  ORDER BY o.date_created DESC,o.order_id DESC LIMIT $6 OFFSET $7`,
@@ -1195,7 +1221,7 @@ func (s *Service) ListOrders(ctx context.Context, owner, store string,
 	defer rows.Close()
 	page := OrderPage{Items: []OrderRecord{}, PurchaseFilter: purchaseLink}
 	for rows.Next() {
-		o, e := scanOrder(rows)
+		o, e := scanOrderWithMargin(rows)
 		if e != nil {
 			return OrderPage{}, e
 		}

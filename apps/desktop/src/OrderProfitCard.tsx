@@ -39,12 +39,13 @@ function signedUSD(value: string | undefined, sign = "") {
   return (cents === 0n ? "" : negative ? "-" : sign) + amount;
 }
 
-export default function OrderProfitCard({ order, scope, disabled, rateLimit, protectedManual=false }: {
+export default function OrderProfitCard({ order, scope, disabled, rateLimit, onMargin, protectedManual=false }: {
   order: OrderRecord;
   scope: OrderScope | null;
   disabled: boolean;
   protectedManual?: boolean;
   rateLimit: {until:number};
+  onMargin?: (order: OrderRecord, scope: OrderScope, margin: string | null) => void;
 }) {
   const [preview, setPreview] = useState<BillingEntry | null>(null);
   const [cacheError, setCacheError] = useState("");
@@ -189,7 +190,7 @@ export default function OrderProfitCard({ order, scope, disabled, rateLimit, pro
       {preview?.checked != null && <><dt>账单最近成功保存</dt><dd title="北京时间">{orderDate(new Date(preview.checked).toISOString())}</dd></>}
       {preview && preview.checked === null && billing?.available && <><dt>账单保存状态</dt><dd>本次预览未保存</dd></>}
     </dl>
-    <ExpectedProfitPanel order={order} scope={scope} disabled={disabled || busy || loadingCache} protectedManual={protectedManual} billingChecked={preview?.checked ?? null}/>
+    <ExpectedProfitPanel onMargin={onMargin} order={order} scope={scope} disabled={disabled || busy || loadingCache} protectedManual={protectedManual} billingChecked={preview?.checked ?? null}/>
     {billing?.available && <>
       <h4>官方费用、退款及冲正明细</h4>
       {!otherCharges.length && !billing.taxes.length && !hasUnverifiedUSDCharges && <p className="orders-muted">平台未返回其他费用或税务明细。</p>}

@@ -155,6 +155,41 @@ func TestOperationsDashboardOwnerRangeAndProfitPostgres(t *testing.T) {
 	if err != nil || confirmed.Profit == nil {
 		t.Fatalf("confirmed synthetic FIN-02A: %+v %v", confirmed, err)
 	}
+	// The order margin uses net proceeds, not the dashboard's sales denominator.
+	checkMargins := func(items []OrderRecord) {
+		t.Helper()
+		found := 0
+		for _, item := range items {
+			if item.ID != "901" {
+				if item.ExpectedMarginPercent != nil {
+					t.Fatalf("unverified order %s received a margin", item.ID)
+				}
+				continue
+			}
+			found++
+			if item.ExpectedMarginPercent == nil || confirmed.Profit.MarginPercent == nil ||
+				*item.ExpectedMarginPercent != *confirmed.Profit.MarginPercent {
+				t.Fatal("order list margin differs from FIN-02A")
+			}
+		}
+		if found != 1 {
+			t.Fatalf("expected exactly one owned order 901, got %d", found)
+		}
+	}
+	list, err := svc.ListOrders(ctx, owner, store, scope, "", "", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkMargins(list.Items)
+	search, err := svc.SearchOrders(ctx, owner, OrderSearchFilter{Store: "all", Site: "*", Logistic: "*"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var records []OrderRecord
+	for _, row := range search.Items {
+		records = append(records, row.OrderRecord)
+	}
+	checkMargins(records)
 	got, err := svc.OperationsDashboard(ctx, owner, store, "MLB", 7)
 	if err != nil {
 		t.Fatal(err)

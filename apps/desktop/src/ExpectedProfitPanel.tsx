@@ -26,7 +26,8 @@ const reasons: Record<string, string> = {
 
 const collectionReasons: Record<string, string> = {attempts_exhausted:"采集重试已耗尽",provider_read_failed:"平台读取失败",store_paused:"店铺已暂停",request_busy:"请求繁忙",rate_limited:"平台限流",request_interrupted:"请求中断",billing_unavailable:"账单尚不可用",invalid_saved_preview:"缓存证据无效",estimate_gate_rejected:"费用或归属证据不足"};
 
-export default function ExpectedProfitPanel({order, scope, disabled, billingChecked,protectedManual=false}: {
+export default function ExpectedProfitPanel({order, scope, disabled, billingChecked,onMargin,protectedManual=false}: {
+  onMargin?: (order: OrderRecord, scope: OrderScope, margin: string | null) => void;
   order: OrderRecord; scope: OrderScope | null; disabled: boolean; billingChecked: number | null; protectedManual?:boolean;
 }) {
   const [data,setData]=useState<ExpectedProfit|null>(null);
@@ -40,6 +41,10 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
   const [needsRefresh,setNeedsRefresh]=useState(false);
   const [loading,setLoading]=useState(false);
   const loadedPath=useRef("");
+  function applyProfit(value: ExpectedProfit) {
+    setData(value);
+    if (scope) onMargin?.(order, scope, value.profit?.margin_percent ?? null);
+  }
   const action=useRef<AbortController|null>(null);
   const store=scope?.storeId, site=scope?.site, logistic=scope?.logistic;
   const path=store && site && logistic ? "/api/v1/stores/"+encodeURIComponent(store)+"/orders/"+
@@ -56,7 +61,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
     setLoading(true);
     void storeRequest<ExpectedProfit>(path,"GET",AbortSignal.any([controller.signal,AbortSignal.timeout(10000)]),false,undefined,
       ()=>"预计利润暂不可用（可能尚未完成服务端升级）").then(value=>{
-      if (!controller.signal.aborted) {setData(value);setNeedsRefresh(false);setError("");}
+      if (!controller.signal.aborted) {applyProfit(value);setNeedsRefresh(false);setError("");}
     }).catch(problem=>{
       if (!controller.signal.aborted) {setError(problem instanceof Error?problem.message:"读取预计利润失败");setNeedsRefresh(true);}
     }).finally(()=>{if (!controller.signal.aborted) setLoading(false);});
@@ -79,7 +84,7 @@ export default function ExpectedProfitPanel({order, scope, disabled, billingChec
       const value=await storeRequest<ExpectedProfit>(path,"POST",AbortSignal.any([request.signal,AbortSignal.timeout(10000)]),false,
         JSON.stringify({revision:data.revision,net_usd:clear||onlyCost?"":net,packing_cost_cny:clear?"":extra,clear,confirmed:true,...(onlyCost?{packing_cost_only:true}:{})}),
         (code,status)=>code==="store_operations_paused"?"店铺已停用，本次未保存":code==="store_read_only"?"店铺处于只读保护，本次未保存": status===409?"订单、账单或确认记录已变化，请刷新核对":"预计净额保存未确认，请刷新核对");
-      if (!request.signal.aborted) {setData(value);setEditing(false);setCostOnly(false);}
+      if (!request.signal.aborted) {applyProfit(value);setEditing(false);setCostOnly(false);}
     } catch(problem) {
       if (!request.signal.aborted) {setError(problem instanceof Error?problem.message:"保存结果未确认，请刷新核对");setNeedsRefresh(true);}
     } finally {

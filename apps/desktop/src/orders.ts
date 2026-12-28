@@ -47,6 +47,7 @@ export type OrderRecord = {
   currency_id: string;
   total_amount: string;
   sales_amount_usd?: string;
+  expected_margin_percent?: string | null;
   order_items_review_required?: boolean;
   date_created: string;
   last_updated: string;
