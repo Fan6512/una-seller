@@ -122,7 +122,6 @@ func TestWB06CopyRecoveryDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.s.copyWorkerAccess = p
-	policy := copycontrol.ExecutionPolicy{Version: p.version, Digest: p.digest, Mode: "on"}
 	if _, err := f.s.db.Exec(ctx, `UPDATE app.meli_copy_worker_epoch SET contract_version=1,maintenance=false,policy_version=$1,policy_digest=$2 WHERE singleton`, p.version, p.digest); err != nil {
 		t.Fatal(err)
 	}
