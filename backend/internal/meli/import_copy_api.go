@@ -261,7 +261,7 @@ func (s *Service) RunCopyWorker(ctx context.Context, logger *log.Logger) {
 		if s.copyControl.mode == "off" {
 			return
 		}
-		if err := s.runCopyWorkerFormal(ctx, logger); err != nil && ctx.Err() == nil {
+		if err := superviseCopyWorker(ctx, logger, s.runCopyWorkerFormal, waitForCopyRetry); err != nil && ctx.Err() == nil {
 			logger.Printf("controlled copy worker stopped or unavailable reason=%s", copyWorkerStopReason(err))
 		}
 		return

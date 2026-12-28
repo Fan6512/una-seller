@@ -205,7 +205,7 @@ func (s *Service) checkCopyWorkerEpochSchema(ctx context.Context) error {
 	return nil
 }
 
-func (s *Service) runCopyWorkerFormal(parent context.Context, logger *log.Logger) error {
+func (s *Service) runCopyWorkerFormal(parent context.Context, logger *log.Logger, previous int64, ready func(int64)) error {
 	ctrl := s.copyControl
 	if ctrl == nil || ctrl.mode == "off" {
 		return nil
@@ -225,17 +225,25 @@ func (s *Service) runCopyWorkerFormal(parent context.Context, logger *log.Logger
 	}
 	batch := s.checkBatchWorkerSchema(start) == nil
 	s.copyBatchUnavailable.Store(!batch)
-	session, err := copycontrol.AcquireWorkerSession(start, s.db, ctrl.sessionMode)
+	policy := copycontrol.ExecutionPolicy{Version: ctrl.access.version, Digest: ctrl.access.digest, Mode: ctrl.mode}
+	var session *copycontrol.WorkerSession
+	var err error
+	if previous == 0 {
+		session, err = copycontrol.AcquireWorkerSession(start, s.db, ctrl.sessionMode)
+	} else {
+		session, err = copycontrol.RecoverWorkerSession(start, s.db, ctrl.sessionMode, previous, policy)
+	}
 	if err != nil {
 		return err
 	}
 	defer session.Close()
-	policy := copycontrol.ExecutionPolicy{Version: ctrl.access.version, Digest: ctrl.access.digest, Mode: ctrl.mode}
-	if err := session.InstallPolicyVersion(start, policy.Version, policy.Digest); err != nil {
-		return err
+	if previous == 0 {
+		if err := session.InstallPolicyVersion(start, policy.Version, policy.Digest); err != nil {
+			return err
+		}
 	}
 	cancel()
-	return s.runCopyWorkerPolicyLanes(parent, logger, session, policy, batch)
+	return s.runCopyWorkerPolicyLanesReady(parent, logger, session, policy, batch, ready)
 }
 
 func (s *Service) runCopyWorkerWithEpoch(parent context.Context, logger *log.Logger, mode copycontrol.SessionMode) error {
