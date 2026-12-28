@@ -38,8 +38,7 @@
   padding: 0 13px; color: var(--ui-accent-text); background: var(--ui-selection); font-weight: 650; font-size: 12px;
 }
 .orders-search-inner button:hover { background: var(--ui-hover); }
-.orders-filter-note { margin: 0; padding: 7px 15px; background: #f9fbfd; border-left: 1px solid var(--order-border);
-  border-right: 1px solid var(--order-border); font-size: 11px; color: #7b8999; }
+.orders-filter-note { margin: 0; padding: 4px 0 8px; font-size: 12px; color: var(--ui-muted); }
 .orders-tabs {
   display: flex; align-items: center; flex-wrap: wrap; gap: 4px; padding: 0 13px;
   box-sizing: border-box; min-width: 0; min-height: 46px; background: var(--order-surface);
@@ -48,7 +47,7 @@
 .orders-tabs button {
   border: 0; border-bottom: 2px solid transparent; align-self: stretch;
   flex: 0 0 auto; min-height: 38px; padding: 0 12px; white-space: nowrap;
-  background: transparent; color: #697789; font-size: 13px; font-weight: 550;
+  background: transparent; color: var(--ui-muted); font-size: 13px; font-weight: 550;
 }
 .orders-tabs button[aria-pressed="true"] { border-color: var(--ui-accent); color: var(--ui-accent-text); font-weight: 700; }
 .orders-tabs button:hover:not([aria-pressed="true"]) { background: #f7fafb; }
@@ -241,8 +240,8 @@
   border: 1px solid #c8d7e0; border-radius: 50%;
   background: #f2f7fa; color: #557084; font-size: 10px; font-weight: 650;
 }
-.orders-fulfillment-steps b { color: #435971; font-size: 11px; }
-.orders-fulfillment-steps small { color: #8593a2; font-size: 10px; line-height: 1.6; }
+.orders-fulfillment-steps b { color: var(--ui-text); font-size: 13px; }
+.orders-fulfillment-steps small { color: var(--ui-muted); font-size: 12px; line-height: 1.6; }
 
 .orders-shipping-disabled { margin-top: 18px; width: 100%; border: 0; border-radius: 7px; padding: 11px 16px;
   background: #e5eaef; color: #93a0af; font-size: 12px; }

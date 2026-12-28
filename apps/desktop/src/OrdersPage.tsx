@@ -1091,8 +1091,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
       <p className="orders-filter-note" role="status">
         {store ? "当前店铺：" + storeDisplayName(store) + " · " +
-          (storeStatusText[store.status] ?? "状态未知") : "当前查看：所有已验证店铺"}
-        {" · "}{marketplaces.length ? "可选站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
+          (storeStatusText[store.status] ?? "状态未知") : "全部已验证店铺"}
+        {" · "}{marketplaces.length ? "站点与物流组合 " + marketplaces.length + " 个" : "无可选站点"}
       </p>
       {store?.status === "token_expired" && <p className="orders-filter-note" role="status">
         美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请验证连接。{" "}
@@ -1106,7 +1106,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </p>}
       <div className="orders-filters orders-search-toolbar">
-        <label className="orders-filter-search">搜索订单或商品标题
+        <label className="orders-filter-search"><span className="una-visually-hidden">搜索订单或商品标题</span>
           <span className="orders-search-inner">
             <input type="search" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
               onChange={(event) => { setSearchText(event.target.value);

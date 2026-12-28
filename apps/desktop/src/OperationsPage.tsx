@@ -30,7 +30,7 @@ const date = (value: string | null | undefined) => value && Number.isFinite(Date
 
 function TrendChart({rows}: {rows:DashboardTrend[]}) {
   const geometry=dashboardTrendGeometry(rows);
-  if(!geometry) return <p className="operations-empty">尚无本期可核实的销售或预计利润。</p>;
+  if(!geometry) return <p className="operations-empty">本期暂无已核实的销售额或预计利润。</p>;
   const ticks=[geometry.max, (geometry.max+geometry.min)/2, geometry.min];
   const positions=[0,90,180];
   const plot=(segments:typeof geometry.sales,kind:string)=>segments.map((segment,i)=><g key={i} className={"operations-trend-"+kind}>
@@ -70,7 +70,19 @@ function Rankings({records, siteRecords, storeLabel:displayStoreName}: {records:
           <span className="operations-rank-track" aria-hidden="true"><span style={{width:(max>0?Math.max(0,(dashboardNumeric(row.sales_usd)??0)/max*100):0)+"%"}}/></span>
           <strong>{dashboardMoney(row.sales_usd)}</strong></li>;
       })}</ol>}
-    <p className="operations-note operations-site-share">站点占比（已核实销售额）{total>0?sites.map(row=><span key={row.id}>{SITE_NAMES[row.id]??row.label} {((dashboardNumeric(row.sales_usd)??0)/total*100).toFixed(1)}%</span>):"待核实"}</p>
+    <section className="operations-site-share">
+      <h3>站点占比 · 已核实销售额</h3>
+      {total > 0 ? <ul>{sites.map(row => {
+        const percent = (dashboardNumeric(row.sales_usd) ?? 0) / total * 100;
+        return <li key={row.id}>
+          <span>{SITE_NAMES[row.id] ?? row.label}</span>
+          <span className="operations-rank-track" aria-hidden="true">
+            <span style={{width: Math.min(100, Math.max(0, percent)) + "%"}}/>
+          </span>
+          <strong>{percent.toFixed(1)}%</strong>
+        </li>;
+      })}</ul> : <span>待核实</span>}
+    </section>
   </>;
 }
 
@@ -115,7 +127,7 @@ function DashboardView({data, stale, onNavigate, storeLabel, information}: {data
         <strong className={card.value==="—"||card.value==="待核实"?"operations-unknown":undefined}>{card.value}</strong>
         <small>{card.detail}</small>{card.note&&<small>{card.note}</small>}</article>)}
     </div>
-    {visible&&<p className="operations-coverage">按北京时间订单创建日 · 已纳入 {dashboardCount(visible.metrics.sales_orders)}/{dashboardCount(visible.metrics.order_count)} 笔已付款订单；退款排除 {dashboardCount(visible.metrics.refunded_orders)} · 已取消 {dashboardCount(visible.metrics.cancelled_orders)} · 其他状态 {dashboardCount(visible.metrics.other_orders)} · 销售额待核实 {dashboardCount(visible.metrics.review_orders)}</p>}
+    {visible&&<details className="operations-coverage"><summary>销售额统计范围 · 按北京时间订单创建日</summary>已纳入 {dashboardCount(visible.metrics.sales_orders)}/{dashboardCount(visible.metrics.order_count)} 笔已付款订单；退款排除 {dashboardCount(visible.metrics.refunded_orders)} · 已取消 {dashboardCount(visible.metrics.cancelled_orders)} · 其他状态 {dashboardCount(visible.metrics.other_orders)} · 销售额待核实 {dashboardCount(visible.metrics.review_orders)}</details>}
     <div className="operations-dashboard-middle">
       <section className="operations-panel"><header><h2>销售与利润趋势</h2><small>{data?data.from_day+" 至 "+data.to_day:"—"}</small></header><TrendChart rows={visible?.trend??[]}/></section>
       <section className="operations-panel"><header><h2>店铺销售排行</h2><small>按已核实销售额 · 前 8</small></header>
@@ -127,8 +139,8 @@ function DashboardView({data, stale, onNavigate, storeLabel, information}: {data
           <i className={"operations-todo-dot operations-todo-"+row.priority} aria-hidden="true"/><span>{row.label}</span><strong>{dashboardCount(row.count)}</strong><span aria-hidden="true">›</span>
         </button></li>)}</ul>:<p className="operations-empty">{unverified.length?"暂无可展示的已核实待办；不能视为平台无待办。":"当前已核实记录中没有待办；不代表平台没有待办。"}</p>}
         {unverified.length>0&&<p className="operations-note">尚待核实：{unverified.join("、")}</p>}
-        {data?.work?.truncated&&<p className="operations-note">当前订单待办范围超过有界上限，请缩小店铺或站点。</p>}
-        <small className="operations-note">待办为已同步记录，不是平台完整未读或待处理清单；点击进入业务页面后手动筛选。</small>
+        {data?.work?.truncated&&<p className="operations-note">待办订单过多，请减少所选店铺或站点。</p>}
+        <small className="operations-note">仅含已同步记录，平台可能还有待办。点击后请手动筛选。</small>
       </section>
       {information}
       <section className="operations-panel"><header><h2>畅销商品</h2><small>独立统计口径</small></header>{visible?.product_ranking_truncated?<p className="operations-empty">商品范围超过汇总上限，请缩小日期或店铺后查看。</p>:<Products sales={visible?.product_sales??[]} profit={visible?.product_profit??[]} storeLabel={storeLabel}/>}</section>
@@ -189,7 +201,7 @@ export default function OperationsPage({ onNavigate, availableVersion = null }: 
   const screenTitle=(data:Dashboard|null)=>"运营大屏 · "+(scope?(selected[0]?displayStoreName(selected[0].store_id,selected[0].nickname):displayStoreName(scope)):"全部店铺")+" · "+(site?(SITE_NAMES[site]??site):"全部站点")+" · "+(data?data.from_day+" 至 "+data.to_day:"当前筛选");
   return <section className="operations-page operations-dashboard">
     <div className="page-heading operations-heading">
-      <div><h1>经营概览</h1><p>一眼掌握销售、利润与运营风险</p></div>
+      <h1>经营概览</h1>
       <div className="operations-heading-controls">
         <DesktopToolbarScope>
           <label><span>店铺</span> <Select size="compact" aria-label="运营店铺" value={scope} onChange={e => { setScope(e.target.value); setSite(""); }}><option value="">全部店铺</option>{stores.map(store=><option key={store.store_id} value={store.store_id}>{displayStoreName(store.store_id,store.nickname)}</option>)}</Select></label>
@@ -202,12 +214,12 @@ export default function OperationsPage({ onNavigate, availableVersion = null }: 
       </div>
     </div>
     <StoreSitePreferenceStatus />
-    <div className="operations-data-time"><span role="status">{loading?"正在核实本地摘要…":current?"摘要读取："+date(current.checked_at):"尚未读取当前范围"}</span>
-      <span>订单本地最后更新时间：{date(current?.last_order_sync_at)}（非平台实时状态）</span></div>
+    <div className="operations-data-time"><span role="status">{loading?"正在更新…":current?"本地概览更新于 "+date(current.checked_at):"尚未读取当前范围"}</span>
+      <span>本地订单更新于 {date(current?.last_order_sync_at)} · 非平台实时数据</span></div>
     {error&&<p role="alert" className="operations-error">{error}{current?" 显示上次成功读取的数据。":""}</p>}
     {screenError&&<p role="alert" className="operations-error">{screenError}</p>}
-    {current?.truncated&&<p className="operations-note">记录超过有界汇总上限，金额与排名未展示；请缩小日期或店铺范围。</p>}
-    {summary&&stores.length===0&&<p className="operations-note">尚未发现绑定店铺。</p>}
+    {current?.truncated&&<p className="operations-note">记录过多，无法显示金额和排名。请缩短日期范围或减少店铺。</p>}
+    {summary&&stores.length===0&&<p className="operations-note">还没有绑定店铺。</p>}
     {/* Keep one network/data owner; the presentation mode renders the same
       locally read snapshot, never starts a second polling loop or provider read. */}
     <DashboardView data={current} stale={!!error} onNavigate={navigate} storeLabel={displayStoreName} information={informationPanel()}/>

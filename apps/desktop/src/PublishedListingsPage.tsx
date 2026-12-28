@@ -105,7 +105,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   }
   return <div className="published-page">
     <div className="page-heading">
-      <div><h1>已刊登商品</h1><p>按站点管理已同步的商品与 SKU</p></div>
+      <h1>已刊登商品</h1>
     </div>
     <StoreSitePreferenceStatus />
     {copyBatchEnabled&&copyTaskStore&&<CopyBatchActions store={copyTaskStore} disabled={installingUpdate||hasUnsaved()}
