@@ -880,7 +880,7 @@ export default function AfterSalesPage({ initialConversation = null, initialOpen
           className={kind === value ? "active" : ""}
           onClick={() => { if (kind !== value) { setConversation(null); setKind(value); } }}>{kindLabels[value]}</button>)}
     </div>
-    <p className="after-sales-data-note">仅显示本地已核实记录，平台可能还有待办。浏览列表不会标为已读，<strong>打开订单会话可能标为已读。</strong>回复、调解和退款需分别核验平台权限。</p>
+    <p className="after-sales-data-note">仅展示已核实本地记录，空列表不代表平台没有待办。页面不会自动标记已读；<strong>点击订单会话可能标为已读。</strong>回复、调解和退款操作均需单独核验平台权限。</p>
     {!conversation && kind === "message" && <div className="after-sales-inbox-tools">
       <Button variant="outline" disabled={!storeId || indexBusy || reading} onClick={() => void discover()}>检查所选店铺未读索引</Button>
       <input aria-label="已同步订单号" placeholder="输入已同步订单号" value={orderLookup} onChange={event=>setOrderLookup(event.currentTarget.value)} />
