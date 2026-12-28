@@ -1,0 +1,52 @@
+name: Copy recovery PG17
+on:
+  push:
+    branches: [qa/copy-recovery-369]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Verify actual checkout identity
+        shell: bash
+        run: |
+          set -euo pipefail
+          actual="$(git rev-parse HEAD)"
+          [[ "$actual" == "$GITHUB_SHA" ]]
+          printf 'ci_checkout=%s run=%s attempt=%s\n' "$actual" "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - name: Targeted test with disposable session
+        run: |
+          set -eo pipefail
+          gofmt -d internal/meli/copy_worker_recovery*.go
+          go test -v -count=1 -run '^Test(CopyRecoverySupervisor|WB06E1B1CopyRecoverySession|WB06CopyRecoveryDisconnect)$' ./internal/meli | tee /tmp/check.log
+          test "$(grep -c '^--- PASS:' /tmp/check.log)" = 3
