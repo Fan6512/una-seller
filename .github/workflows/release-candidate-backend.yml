@@ -2,17 +2,9 @@ name: Release candidate backend rehearsal
 
 # No deployment, signing, production database, secrets or real platform access.
 on:
-  pull_request:
-    branches: [main]
-    paths:
-      - '.github/workflows/release-candidate-backend.yml'
-      - 'backend/migrations/**'
-  workflow_dispatch:
-    inputs:
-      candidate_sha:
-        description: Exact 40-hex commit SHA to build and rehearse (defaults to the dispatched ref)
-        required: false
-        type: string
+  push:
+    branches: [qa/backend-preflight-d0923a80]
+    paths: [.github/workflows/release-candidate-backend.yml]
 
 permissions:
   contents: read
@@ -38,12 +30,12 @@ jobs:
           --health-timeout 5s
           --health-retries 10
     env:
-      CANDIDATE_SHA: ${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+      CANDIDATE_SHA: d0923a8075416b39400b0ad6b4bea96fda46092c
       TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
-          ref: ${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+          ref: d0923a8075416b39400b0ad6b4bea96fda46092c
           persist-credentials: false
           fetch-depth: 1
       - name: Record and verify exact candidate source
@@ -1056,7 +1048,7 @@ jobs:
         if: ${{ success() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: una-seller-linux-amd64-candidate-${{ github.event.inputs.candidate_sha || github.event.pull_request.head.sha || github.sha }}
+          name: una-seller-linux-amd64-candidate-d0923a8075416b39400b0ad6b4bea96fda46092c
           path: ${{ runner.temp }}/una-release-candidate/
           if-no-files-found: error
           retention-days: 7
