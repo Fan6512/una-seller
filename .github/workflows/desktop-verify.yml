@@ -1,0 +1,85 @@
+name: Installed client acceptance
+on:
+  push:
+    branches: [qa/desktop-production-api-d446ce30]
+    paths: [.github/workflows/desktop-verify.yml]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2025
+    timeout-minutes: 6
+    steps:
+      - name: Verify ZIP and source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api repos/$env:GITHUB_REPOSITORY/actions/artifacts/18023155441/zip > candidate.zip
+          if ((Get-FileHash candidate.zip).Hash -ne 'f390e27359b9b9774979b0016824a6853b9e56b71f1fed50c5787764ec7aef43') { throw 'Archive mismatch' }
+          Expand-Archive candidate.zip candidate
+          if ((Get-Content candidate/source.txt)[0] -ne 'd446ce307d5b405bfe80ff50183a7aff04c79a4e') {throw 'Source mismatch'}
+      - name: Verify NSIS installation and login without submitting credentials
+        run: |
+          $setup=@(Get-ChildItem candidate -Filter '*_x64-setup.exe')
+          if($setup.Count -ne 1 -or (Get-FileHash $setup[0].FullName).Hash -ne '93FB7B30D0AF1B421B1B91333974EA10D284E930DE09AD049A0A1A657D82DC87'){throw 'NSIS digest mismatch'}
+          7z x $setup[0].FullName -oextracted 'una-seller.exe' -y
+          if($LASTEXITCODE){exit $LASTEXITCODE}
+          $dir="$env:RUNNER_TEMP\UnaQA"
+          $p=Start-Process $setup[0].FullName -ArgumentList "/S /D=$dir" -PassThru -Wait
+          if($p.ExitCode -ne 0){throw 'Install failed'}
+          $client="$dir\una-seller.exe"
+          if ((Get-FileHash $client).Hash -ne (Get-FileHash extracted/una-seller.exe).Hash) {throw 'Binary mismatch'}
+          Write-Host 'PASS payload equality'
+          New-Item -ItemType Directory evidence | Out-Null
+          $app=Start-Process $client -PassThru
+          Start-Sleep 5
+          $ErrorActionPreference='Stop'
+          Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes,System.Windows.Forms,System.Drawing
+          $target = Get-Process una-seller | Select-Object -First 1
+          $root = [System.Windows.Automation.AutomationElement]::FromHandle($target.MainWindowHandle)
+          function ReadControls {
+            $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition) | ForEach-Object { if ($_.Current.ControlType.ProgrammaticName -in 'ControlType.Button','ControlType.Edit','ControlType.Text') { "$($_.Current.AutomationId) $($_.Current.Name) $($_.Current.IsEnabled)" } }
+          }
+          Start-Sleep 3
+          $bounds=$root.Current.BoundingRectangle
+          $bmp=New-Object Drawing.Bitmap ([int]$bounds.Width),([int]$bounds.Height)
+          $graphics=[Drawing.Graphics]::FromImage($bmp)
+          function Capture($name) {
+            $graphics.CopyFromScreen([int]$bounds.Left,[int]$bounds.Top,0,0,$bmp.Size)
+            $bmp.Save("$pwd\evidence\$name.png",[Drawing.Imaging.ImageFormat]::Png)
+          }
+          function RequireControl($pattern) {
+            for ($i=0;$i -lt 30;$i++) {
+              if (ReadControls | Where-Object { $_ -match $pattern }) { Write-Output "PASS $pattern";return }
+              Start-Sleep -Milliseconds 300
+            }
+            ReadControls
+            throw "Missing control $pattern"
+          }
+          RequireControl '^ 登录 False$'
+          Capture login
+          $sh=New-Object -ComObject WScript.Shell
+          $null=$sh.AppActivate($target.Id)
+          Start-Sleep 1
+          [System.Windows.Forms.SendKeys]::SendWait('qa@example.invalid{TAB}offline-fixture')
+          Start-Sleep 1
+          RequireControl '^ 登录 True$'
+          if ([System.Windows.Automation.AutomationElement]::FocusedElement.Current.AutomationId -ne 'login-password') { throw 'Tab focus' }
+          Capture filled
+          [System.Windows.Forms.SendKeys]::SendWait('{TAB} ')
+          RequireControl '^ 隐藏密码 True$'
+          Capture toggled
+          [System.Windows.Forms.SendKeys]::SendWait(' ')
+          RequireControl '^ 显示密码 True$'
+          Capture masked
+          $null=$app.CloseMainWindow()
+          if(!$app.WaitForExit(15000)){throw 'Shutdown failed'}
+          Write-Host 'PASS normal shutdown'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: desktop-webview2-evidence
+          path: evidence/*.png
+          retention-days: 7
+          if-no-files-found: error
