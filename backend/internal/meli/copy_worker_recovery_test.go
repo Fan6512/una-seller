@@ -7,10 +7,64 @@ import (
 	"log"
 	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/copycontrol"
 )
+
+func TestCopyRecoveryPreflight(t *testing.T) {
+	for _, cause := range []error{io.EOF, context.DeadlineExceeded} {
+		err := copyWorkerEpochPreflightResult(false, cause)
+		if !errors.Is(err, cause) || errors.Is(err, errCopyWorkerEpochSchema) || !retryCopySession(err) {
+			t.Fatalf("lost transient query error: %v", err)
+		}
+	}
+	if err := copyWorkerEpochPreflightResult(false, nil); !errors.Is(err, errCopyWorkerEpochSchema) || retryCopySession(err) {
+		t.Fatalf("missing schema must stop: %v", err)
+	}
+	if err := copyWorkerEpochPreflightResult(true, nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCopyRecoveryUnarmed(t *testing.T) {
+	err := superviseCopyWorker(t.Context(), log.Default(), func(context.Context, *log.Logger, int64, func(int64)) error {
+		return io.EOF
+	}, func(context.Context, time.Duration) error {
+		t.Fatal("retried before first healthy generation")
+		return nil
+	})
+	if !errors.Is(err, io.EOF) {
+		t.Fatal(err)
+	}
+}
+
+func TestCopyRecoveryStableReset(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var delays []time.Duration
+		err := superviseCopyWorker(t.Context(), log.New(io.Discard, "", 0), func(_ context.Context, _ *log.Logger, previous int64, ready func(int64)) error {
+			switch len(delays) {
+			case 0:
+				ready(4)
+			case 1:
+				return copyWorkerEpochPreflightResult(false, io.EOF)
+			case 2:
+				ready(5)
+				time.Sleep(time.Minute)
+			default:
+				return copycontrol.ErrWorkerPolicyStale
+			}
+			return copycontrol.ErrWorkerLockLost
+		}, func(_ context.Context, delay time.Duration) error {
+			delays = append(delays, delay/time.Second)
+			return nil
+		})
+		if !errors.Is(err, copycontrol.ErrWorkerPolicyStale) || !slices.Equal(delays, []time.Duration{5, 15, 5}) {
+			t.Fatal(delays, err)
+		}
+	})
+}
 
 func TestCopyRecoverySupervisor(t *testing.T) {
 	var delays []time.Duration
@@ -89,6 +143,19 @@ func TestWB06E1B1CopyRecoverySession(t *testing.T) {
 	if _, err := recoverSession(old, changed); !errors.Is(err, copycontrol.ErrWorkerContractClosed) {
 		t.Fatal("policy mismatch", err)
 	}
+	changed = policy
+	changed.Mode = "drain"
+	if _, err := recoverSession(old, changed); !errors.Is(err, copycontrol.ErrWorkerContractClosed) {
+		t.Fatal("mode mismatch", err)
+	}
+	changed = policy
+	changed.Digest = "a" + policy.Digest[1:]
+	if changed.Digest == policy.Digest {
+		changed.Digest = "b" + policy.Digest[1:]
+	}
+	if _, err := recoverSession(old, changed); !errors.Is(err, copycontrol.ErrWorkerContractClosed) {
+		t.Fatal("digest mismatch", err)
+	}
 	next, err := recoverSession(old, policy)
 	if err != nil {
 		t.Fatal(err)
@@ -110,9 +177,25 @@ func TestWB06E1B1CopyRecoverySession(t *testing.T) {
 	if _, err := recoverSession(old+1, policy); !errors.Is(err, copycontrol.ErrWorkerContractClosed) {
 		t.Fatal("maintenance", err)
 	}
+	if _, err := f.s.db.Exec(ctx, `UPDATE app.meli_copy_worker_epoch SET maintenance=false,mode='on',
+ pending_attempt_id=gen_random_uuid(),pending_epoch=epoch,pending_lane='single',
+ pending_task_id=gen_random_uuid(),pending_started_at=clock_timestamp() WHERE singleton`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := recoverSession(old+1, policy); !errors.Is(err, copycontrol.ErrWorkerContractClosed) {
+		t.Fatal("pending send", err)
+	}
 }
 
 func TestWB06CopyRecoveryDisconnect(t *testing.T) {
+	for _, mode := range []copycontrol.SessionMode{copycontrol.SessionDirect, copycontrol.SessionVerified} {
+		t.Run(string(mode), func(t *testing.T) {
+			qaRecoveryDisconnect(t, mode)
+		})
+	}
+}
+
+func qaRecoveryDisconnect(t *testing.T, mode copycontrol.SessionMode) {
 	f := wb06PrepareBatchShape(t, 2, 2, 4, 1, nil)
 	ctx := t.Context()
 	first := f.input.Selections[0]
@@ -126,7 +209,7 @@ func TestWB06CopyRecoveryDisconnect(t *testing.T) {
 		t.Fatal(err)
 	}
 	f.s.apiURL = apiEndpoint
-	f.s.copyControl = &copyControlRuntime{mode: "on", sessionMode: copycontrol.SessionDirect, access: p}
+	f.s.copyControl = &copyControlRuntime{mode: "on", sessionMode: mode, access: p}
 	worker, stop := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {

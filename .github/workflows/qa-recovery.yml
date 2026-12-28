@@ -47,6 +47,7 @@ jobs:
       - name: Targeted test with disposable session
         run: |
           set -eo pipefail
-          gofmt -d internal/meli/copy_worker_recovery*.go
-          go test -v -count=1 -run '^Test(CopyRecoverySupervisor|WB06E1B1CopyRecoverySession|WB06CopyRecoveryDisconnect)$' ./internal/meli | tee /tmp/check.log
-          test "$(grep -c '^--- PASS:' /tmp/check.log)" = 3
+          test -z "$(gofmt -l internal/meli/copy_worker_recovery*.go internal/meli/copy_worker_epoch.go)"
+          go test -v -count=1 -run '^Test(CopyRecovery(Supervisor|Preflight|Unarmed|StableReset)|WB06E1B1CopyRecoverySession|WB06CopyRecoveryDisconnect)$' ./internal/meli | tee /tmp/check.log
+          test "$(grep -c '^--- PASS:' /tmp/check.log)" = 6
+          ! grep -q -- '--- SKIP:' /tmp/check.log
