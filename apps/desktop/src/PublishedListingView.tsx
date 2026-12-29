@@ -144,8 +144,7 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
         <p>刊登 ID：{selected.id}</p>
       </div>
       <div>
-        <span className={"published-state " + (lifecycle.active ? "is-active" : "")} title={lifecycle.raw ?? undefined}>平台状态（缓存）：{lifecycle.label}</span>
-        <p>子状态：{lifecycle.sub}</p>
+        <span className={"published-state " + (lifecycle.active ? "is-active" : "")}>平台状态（缓存）：{lifecycle.label}</span>
       </div>
     </header>
     {selected.detail_unavailable_at && <p className="published-warning">平台当前无法取得详情，下方展示上次保存的信息。</p>}
@@ -168,7 +167,7 @@ function ListingFacts({ item, site }: { item: Listing; site: string }) {
   return <span className="published-facts">
     <b>{item.price == null ? "—" : [item.currency_id, priceFormat.format(item.price)].filter(Boolean).join(" ")}</b>
     <span className={item.available_quantity === 0 ? "is-empty" : ""}>库存 {item.available_quantity ?? "—"}</span>
-    <span title={state.raw ?? undefined} className={state.active ? "is-active" : ""}>{state.label}</span>
+    <span className={state.active ? "is-active" : ""}>{state.label}</span>
   </span>;
 }
 

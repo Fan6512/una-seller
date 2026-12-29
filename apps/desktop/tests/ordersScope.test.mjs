@@ -1592,7 +1592,7 @@ try {
     .find(label => label.textContent.trim() === text).querySelector("input").click());
   chooseView("刊登视图");
   const listingRow = document.querySelector('.published-wall[data-layout="rows"] .published-cover-button');
-  assert(["MLB123", "USD 12.00", "库存 10", "在售"].every(value => listingRow?.textContent.includes(value)), "cached listing row missing");
+  assert(["MLB123", "USD 12.00", "库存 10", "在售 · 平台警告"].every(value => listingRow?.textContent.includes(value)), "cached listing row missing");
   chooseView("图片墙");
   assert(document.querySelector('.published-wall[data-layout="grid"] .published-cover-button'), "listing gallery missing");
   chooseView("家族视图");
@@ -1603,7 +1603,8 @@ try {
   flushSync(() => document.querySelector(".published-cover-button").click());
   await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
   const platformState=()=>document.querySelector(".published-state");
-  assert(platformState()?.textContent.includes("在售")&&document.body.textContent.includes("warning"),"platform lifecycle state missing");
+  assert(platformState()?.textContent.includes("在售 · 平台警告") && !platformState().hasAttribute("title") &&
+    !document.querySelector(".published-detail-header").textContent.includes("子状态"), "expected localized platform status only");
   const retryDescription=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="仅重试描述读取");
   await waitFor(()=>retryDescription(),"description read failure not independently retryable");
   assert(platformState()?.textContent.includes("在售"),"description read failure changed platform status");
