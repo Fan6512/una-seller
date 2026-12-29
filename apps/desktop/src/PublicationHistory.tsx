@@ -1,5 +1,6 @@
 import { useEffect, useId, useState } from "react";
-import { publicationHistory, publicationRejectionReason } from "./ownProducts";
+import { authLifetime } from "./auth";
+import { retryPublicationSite, confirmPublication, publicationHistory, publicationRejectionReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
 import { ProductImage } from "./ProductImage";
 import { marketDetails, PublicationMarketDetails } from "./PublicationMarketDetails";
@@ -15,7 +16,7 @@ type Props = { open: (id: string, guard: () => boolean) => void };
 const filters = [
   { id: "", label: "全部" }, { id: "success", label: "成功" },
   { id: "submitting", label: "提交中" }, { id: "pending_verify", label: "待核实" },
-  { id: "confirmed_not_created", label: "失败 · 确认未创建" }, { id: "unknown", label: "未知" },
+  { id:"site_failed",label:"站点失败" }, { id: "confirmed_not_created", label: "失败 · 确认未创建" }, { id: "unknown", label: "未知" },
 ];
 
 type HistoryRecord = Page["records"][number];
@@ -24,10 +25,25 @@ function canRetry(r: HistoryRecord) {
     Boolean(r.product_id && r.store_id && r.site_id && r.request_id && r.parent_seller_id && r.site_seller_id);
 }
 
-function HistoryRow({ record: r, open, selected, toggle }: Props & {
-  record: HistoryRecord; selected: boolean; toggle: () => void;
+function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
+  refresh:()=>void; record: HistoryRecord; selected: boolean; toggle: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
+  const [progress,setProgress]=useState("");
+  const failures=Object.entries(r.site_errors??{});
+  const retry=r.state==="site_failed"&&failures.length>0;
+  async function reconcile(add:boolean){
+    if(progress||add&&!window.confirm("确认仅补刊 "+r.store_name+" · "+r.site_id+" 的 "+failures.length+" 个失败变体？将沿用原刊登条件。"))return;
+    setProgress("处理中…");
+    const signal=AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]);
+    try{
+      const result=add?await retryPublicationSite(r,signal):await confirmPublication(r.product_id,r,signal);
+      if(result.request_id!==r.request_id||result.site_id!==r.site_id)throw Error("回执与记录不符");
+      refresh();
+    }catch(e){
+      setProgress((e instanceof Error?e.message:"操作未确认")+"，请刷新记录并核实结果。");
+    }
+  }
   const detailsId = useId();
   const show = () => open(r.product_id, () => true);
   const reason = r.platform_http_status === 429 && r.state !== "success" ? "平台限流"
@@ -52,10 +68,15 @@ function HistoryRow({ record: r, open, selected, toggle }: Props & {
       <td>{r.store_name}<small>{marketplaceScopeLabel(r.site_id, r.logistic_type)}</small>
         {!r.scope_current && <small className="history-warning">当前映射未确认</small>}</td>
       <td><strong>{publicationRecordLabel(r)}</strong>
-        {reason && <small className="history-warning">{reason}</small>}</td>
+        {reason && <small className="history-warning">{reason}</small>}
+        {failures.map(([id,code])=><small key={id}>{id} · {code}</small>)}
+        {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>
-      <td><Button size="compact" variant="ghost" aria-expanded={expanded}
+      <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||r.state==="pending_verify")&&<>
+        {retry&&<Button size="compact" disabled={!!progress} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
+        <Button size="compact" variant="ghost" disabled={!!progress} onClick={()=>void reconcile(false)}>核实结果</Button>
+      </>}<Button size="compact" variant="ghost" aria-expanded={expanded}
         aria-controls={expanded ? detailsId : undefined} aria-label={(expanded ? "收起" : "查看") + title + "的刊登明细"}
         onDoubleClick={e => e.stopPropagation()} onClick={() => setExpanded(value => !value)}>
         {expanded ? "收起" : "明细"}
@@ -123,7 +144,7 @@ export default function PublicationHistory({open}: Props) {
       : !page.records.length ? <p role="status">{filter.query || filter.state ? "没有匹配的刊登记录" : "本页暂无刊登记录"}</p>
       : <div className="history-scroll" tabIndex={0} role="region" aria-label="刊登明细">
         <table><thead><tr><th>商品</th><th>店铺 / 站点</th><th>提交结果</th><th>提交时间</th><th>操作</th></tr></thead>
-          <tbody>{page.records.map(record => <HistoryRow key={record.request_id} record={record} open={open}
+          <tbody>{page.records.map(record => <HistoryRow refresh={()=>move(0)} key={record.request_id} record={record} open={open}
             selected={checked.includes(record.request_id)}
             toggle={()=>setChecked(ids=>ids.includes(record.request_id)?ids.filter(id=>id!==record.request_id):[...ids,record.request_id])}/>)}</tbody>
         </table></div>}

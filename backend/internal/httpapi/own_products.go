@@ -329,7 +329,9 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 		var input struct {
 			meli.PublicationConfirmation
-			Verify bool `json:"verify"`
+			Verify  bool   `json:"verify"`
+			Retry   string `json:"retry_request_id"`
+			Version *int   `json:"retry_version"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 		dec.DisallowUnknownFields()
@@ -338,12 +340,20 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 			return
 		}
 		var result meli.PublicationResult
-		if input.Verify {
-			if input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil {
+		if (input.Retry != "") != (input.Version != nil) {
+			writeError(w, 400, "invalid retry version")
+			return
+		}
+		if input.Verify || input.Retry != "" {
+			if input.Sites != nil || input.Verify && input.Retry != "" || input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil {
 				writeError(w, 400, "invalid verification request")
 				return
 			}
-			result, err = service.VerifyPublication(ctx, owner, p.ID, input.StoreID, input.Site)
+			if input.Verify {
+				result, err = service.VerifyPublication(ctx, owner, p.ID, input.StoreID, input.Site)
+			} else {
+				result, err = service.RetryPublicationSite(ctx, owner, p, input.StoreID, input.Site, input.Retry, *input.Version)
+			}
 		} else {
 			result, err = service.SubmitPublication(ctx, owner, p, input.PublicationConfirmation)
 		}

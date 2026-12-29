@@ -117,7 +117,7 @@ export type ProductPublicationTarget = {
   store_name: string;
   site_id: string;
   listing_type_id?: string;
-  state?: "submitting" | "pending_verify" | "success" | "rejected";
+  state?: "site_failed" | "submitting" | "pending_verify" | "success" | "rejected";
   platform_http_status?: number;
   platform_error_code?: string;
 };
@@ -125,7 +125,7 @@ export type ProductPublicationRecord = {
   request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
   parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
   scope_current:boolean; platform_http_status?:number; platform_error_code?:string;
-  submitted_at:string; completed_at?:string;
+  submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
 };
 type ProductPublicationResult = {
   request_id: string;
@@ -133,6 +133,7 @@ type ProductPublicationResult = {
   platform_http_status?: number;
   platform_error_code?: string;
   state: NonNullable<ProductPublicationTarget["state"]>;
+  site_results?:ProductPublicationResult[];
   pending: string[];
   variants: { Key: string; TitleVerified: boolean; Listing: { SKU: string; ItemID: string } }[];
 };
@@ -174,8 +175,13 @@ export function productCharts(id:string,signal:AbortSignal,input:{
   return request<ChartCatalog>("/api/v1/products/"+encodeURIComponent(id)+"/size-charts",signal,"POST",input,!input.create);
 }
 
-export function confirmPublication(id: string, target: ProductPublicationTarget, signal: AbortSignal,
-  confirmation?: { chart?:ChartSelection; rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
+export function retryPublicationSite(record:ProductPublicationRecord & {product_id:string}, signal:AbortSignal) {
+  return request<ProductPublicationResult>(publicationPath(record.product_id),signal,"POST",{
+    store_id:record.store_id, site_id:record.site_id, retry_request_id:record.request_id, retry_version:record.retry_version??0,
+  });
+}
+export function confirmPublication(id: string, target: Pick<ProductPublicationTarget,"store_id"|"site_id">, signal: AbortSignal,
+  confirmation?: { site_ids?:string[]; chart?:ChartSelection; rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });

@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -71,6 +72,61 @@ type Prepared struct {
 	Variants []ExpectedVariant
 	Target   Target
 	Copy     Copy
+}
+
+// JoinSites preserves one UP per SKU. Only site-local fields may differ.
+func JoinSites(plans []Prepared) ([]byte, error) {
+	var items []up
+	for i, p := range plans {
+		var rows []up
+		data := p.Body
+		if p.Path == SinglePath {
+			data = append(append([]byte{'['}, data...), ']')
+		}
+		if json.Unmarshal(data, &rows) != nil || len(rows) == 0 || (i > 0 && len(rows) != len(items)) {
+			return nil, fmt.Errorf("invalid publication items")
+		}
+		if i == 0 {
+			items = rows
+			continue
+		}
+		for j, row := range rows {
+			dest := row.Sites
+			row.Sites = items[j].Sites
+			if !reflect.DeepEqual(row, items[j]) {
+				return nil, fmt.Errorf("各站点的商品资料或获批图片不一致")
+			}
+			items[j].Sites = append(items[j].Sites, dest...)
+		}
+	}
+	if len(items) == 1 {
+		return json.Marshal(items[0])
+	}
+	return json.Marshal(items)
+}
+
+// AdditionalSite builds only the destination sales conditions from the frozen SKU.
+func AdditionalSite(body []byte, sku, target, listingType string) ([]byte, error) {
+	if len(body) > 0 && body[0] != '[' {
+		body = append(append([]byte{'['}, body...), ']')
+	}
+	var rows []up
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		for _, attr := range row.Attributes {
+			if attr.ID != "SELLER_SKU" || attr.ValueName != sku {
+				continue
+			}
+			for _, d := range row.Sites {
+				if d.ID == target && d.ListingType == listingType && d.Logistic == "remote" && moneyPattern.MatchString(row.NetProceeds.String()) {
+					return json.Marshal(map[string]any{"sites_to_sell": []map[string]any{{"site_id": target, "logistic_type": d.Logistic, "listing_type_id": d.ListingType, "net_proceeds": row.NetProceeds}}})
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("missing destination")
 }
 
 type site struct {
