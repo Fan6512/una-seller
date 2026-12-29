@@ -145,6 +145,51 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  button("重试读取").click();
  await wait(()=>button("Sample"),"retry");
  assert(historyCalls.at(-1).get("state")==="" && posts===1,"reset read only");
+ // Both entry points require explicit final confirmation. Only a current, released failure
+ // may preselect an exact approved remote target, regardless of other stores returned.
+ const originalFetch=window.fetch;
+ const failure={...records[0],product_id:"p",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
+ const historyRows=[failure,...["pending_verify","unknown","success","submitting","confirmed_not_created"].map((state,i)=>({...failure,state,request_id:"hold"+i,scope_current:i!==4}))];
+ let retryWrites=0,stale=true,accept=false;
+ window.confirm=()=>accept;
+ window.fetch=async(url,opt={})=>{
+   const path=new URL(String(url),location.href).pathname;
+   if(path.endsWith("/publication-records"))return Response.json({records:historyRows,more:false});
+   if(path.endsWith("/products/p"))return Response.json({...product,title:"Retry item",revision:3});
+   if(path.endsWith("/products/p/publication")){
+     if(opt.method==="POST"){
+       retryWrites++;
+       const body=JSON.parse(opt.body);
+       assert(body.expected_revision===3&&body.store_id==="one"&&body.site_id==="MLB"&&!body.verify,"incorrect retry target");
+       return Response.json({site_id:"MLB",state:"success",variants:[],pending:[]});
+     }
+     return Response.json({targets:[{store_id:"other",store_name:"Other",site_id:"MLM"},{store_id:"one",store_name:"Shop",site_id:"MLB"}],
+       records:[{...failure,request_id:stale?"newer":failure.request_id}]});
+   }
+   throw Error("unexpected retry request");
+ };
+ flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"retry",open:()=>{}})));
+ const retryBoxes=()=>[...document.querySelectorAll(".history-product input:enabled")];
+ await wait(()=>retryBoxes().length===1,"unsafe retry selection");
+ const enter=()=>{flushSync(()=>retryBoxes()[0].click());flushSync(()=>button("重新上架（1）").click());};
+ enter();
+ await wait(()=>document.body.textContent.includes("原记录或店铺映射已变化"),"stale retry was accepted");
+ assert(!button("确认上传")&&!retryWrites,"stale retry exposed submit");
+ stale=false;
+ flushSync(()=>document.querySelector("dialog[open] .una-dialog-header button").click());
+ await wait(()=>retryBoxes().length===1&&!retryBoxes()[0].checked,"close must refresh");
+ enter();
+ await wait(()=>button("确认上传"),"approved retry target missing");
+ assert(document.querySelectorAll(".up-targets button").length===1&&!retryWrites,"retry switched stores or auto-posted");
+ flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
+ flushSync(()=>button("确认上传").click());
+ assert(!retryWrites,"cancelled retry dispatched");
+ accept=true;
+ flushSync(()=>button("确认上传").click());
+ await wait(()=>retryWrites===1&&!button("确认上传"),"retry write missing or repeatable");
+ flushSync(()=>button("查看刊登记录").click());
+ await wait(()=>!document.querySelector("dialog[open]")&&retryBoxes().length===1,"return to history failed");
+ window.fetch=originalFetch;
  await (await import("/tests/fixtures/productTrash.exercise.mjs")).exerciseProductTrash({root,wait,assert,button,flushSync});
  document.body.dataset.result="pass";
 })().catch(e=>{document.body.dataset.result="fail";document.body.append(String(e.stack||e))});

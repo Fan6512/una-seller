@@ -51,6 +51,14 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   let confirm=false;window.confirm=()=>confirm;
   flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
   await wait(()=>button("移入回收站（1）"),"no batch archive action");
+  flushSync(()=>button("上传（1）").click());
+  await wait(()=>document.querySelector(".up-targets button"),"UP product target missing");
+  assert(!publishRequests && !button("确认上传"),"opening UP selected a target or submitted");
+  flushSync(()=>document.querySelector(".up-targets button").click());
+  await wait(()=>button("确认上传"),"UP did not show confirmation");
+  flushSync(()=>document.querySelector("dialog[open] .una-dialog-header button").click());
+  await wait(()=>!document.querySelector("dialog[open]")&&button("准备刊登")&&!button("准备刊登").disabled&&!document.querySelector('[aria-label="选择 Cleaner 200ml"]').disabled,"UP close failed");
+  if(!document.querySelector('[aria-label="选择 Cleaner 200ml"]').checked)flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
   flushSync(()=>button("移入回收站（1）").click());
   assert(writes.length===0,"cancelled archive wrote a product");
   confirm=true;
@@ -122,3 +130,4 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   assert(writes.join(",")==="archive,archive,restore","cancelled read triggered an unexpected write");
 
 }
+

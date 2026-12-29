@@ -3,7 +3,8 @@ import { publicationHistory, publicationRejectionReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
 import { ProductImage } from "./ProductImage";
 import { marketDetails, PublicationMarketDetails } from "./PublicationMarketDetails";
-import { Button, Input } from "./ui";
+import { PublicationQueue } from "./OwnProductsPage";
+import { Button, Checkbox, Input } from "./ui";
 import { SegmentedControl } from "./uiInteractions";
 import { marketplaceScopeLabel } from "./marketplaceLabels";
 import "./publicationHistory.css";
@@ -14,10 +15,18 @@ type Props = { open: (id: string, guard: () => boolean) => void };
 const filters = [
   { id: "", label: "全部" }, { id: "success", label: "成功" },
   { id: "submitting", label: "提交中" }, { id: "pending_verify", label: "待核实" },
-  { id: "confirmed_not_created", label: "确认未创建" }, { id: "unknown", label: "未知" },
+  { id: "confirmed_not_created", label: "失败 · 确认未创建" }, { id: "unknown", label: "未知" },
 ];
 
-function HistoryRow({ record: r, open }: Props & { record: Page["records"][number] }) {
+type HistoryRecord = Page["records"][number];
+function canRetry(r: HistoryRecord) {
+  return r.state==="confirmed_not_created" && r.scope_current===true && r.logistic_type==="remote" &&
+    Boolean(r.product_id && r.store_id && r.site_id && r.request_id && r.parent_seller_id && r.site_seller_id);
+}
+
+function HistoryRow({ record: r, open, selected, toggle }: Props & {
+  record: HistoryRecord; selected: boolean; toggle: () => void;
+}) {
   const [expanded, setExpanded] = useState(false);
   const detailsId = useId();
   const show = () => open(r.product_id, () => true);
@@ -29,6 +38,10 @@ function HistoryRow({ record: r, open }: Props & { record: Page["records"][numbe
   return <>
     <tr className="history-record" data-state={r.state} data-expanded={expanded} onDoubleClick={show}>
       <td><div className="history-product">
+        <span onDoubleClick={e=>e.stopPropagation()}>
+          <Checkbox label={null} aria-label={"选择重新上架 "+title+" "+r.store_name+" "+r.site_id}
+            checked={selected} disabled={!canRetry(r)} onChange={toggle}/>
+        </span>
         <ProductImage src={thumbnail} alt={title} className="history-cover"/>
         <div>
         <Button size="compact" variant="ghost" className="history-title" title={title}
@@ -59,8 +72,13 @@ export default function PublicationHistory({open}: Props) {
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState({query:"",state:"",offset:0});
   const [page,setPage] = useState<Page>();
+  const [checked,setChecked] = useState<string[]>([]);
+  const [queue,setQueue] = useState<HistoryRecord[]>([]);
+  const eligible = page?.records.filter(canRetry) ?? [];
+  const selected = eligible.filter(row=>checked.includes(row.request_id));
   const [error,setError] = useState(false);
   function search(state=filter.state, offset=0, text=query.trim()) {
+    setChecked([]);
     setPage(undefined);
     setError(false);
     setFilter({query:text,state,offset});
@@ -79,6 +97,9 @@ export default function PublicationHistory({open}: Props) {
 
   const move = (delta:number)=>search(filter.state,filter.offset+delta,filter.query);
   return <section className="publication-history" aria-label="刊登记录">
+    {queue.length>0 && <PublicationQueue items={queue.map(retry=>({id:retry.product_id,title:retry.product_title,retry}))}
+      close={()=>{setQueue([]);move(0);}} viewRecords={()=>{setQueue([]);setQuery("");search("",0,"");}}
+      edit={id=>{setQueue([]);open(id,()=>true);}}/>}
     <h1 className="una-visually-hidden">刊登记录</h1>
     <header className="history-filters">
       <SegmentedControl label="提交状态" items={filters} value={filter.state} onChange={state=>search(state,0,filter.query)}/>
@@ -89,13 +110,22 @@ export default function PublicationHistory({open}: Props) {
         <Button type="button" variant="ghost" size="compact" onClick={()=>{setQuery("");search("",0,"");}}>重置筛选</Button>
       </form>
     </header>
+    {eligible.length>0 && <div className="history-retry">
+      <Checkbox label="全选本页失败记录" checked={selected.length===eligible.length}
+        indeterminate={selected.length>0 && selected.length<eligible.length}
+        onChange={e=>setChecked(e.target.checked?eligible.map(r=>r.request_id):[])}/>
+      <Button size="compact" disabled={!selected.length} onClick={()=>setQueue(selected)}>重新上架（{selected.length}）</Button>
+      <span>进入 UP 刊登后逐件确认</span>
+    </div>}
     {filter.query && <p className="history-query" role="status">搜索“{filter.query}”</p>}
     {error ? <p role="alert">刊登记录读取失败 <Button onClick={()=>move(0)}>重试读取</Button></p>
       : !page ? <p role="status">正在读取刊登记录…</p>
       : !page.records.length ? <p role="status">{filter.query || filter.state ? "没有匹配的刊登记录" : "本页暂无刊登记录"}</p>
       : <div className="history-scroll" tabIndex={0} role="region" aria-label="刊登明细">
         <table><thead><tr><th>商品</th><th>店铺 / 站点</th><th>提交结果</th><th>提交时间</th><th>操作</th></tr></thead>
-          <tbody>{page.records.map(record => <HistoryRow key={record.request_id} record={record} open={open}/>)}</tbody>
+          <tbody>{page.records.map(record => <HistoryRow key={record.request_id} record={record} open={open}
+            selected={checked.includes(record.request_id)}
+            toggle={()=>setChecked(ids=>ids.includes(record.request_id)?ids.filter(id=>id!==record.request_id):[...ids,record.request_id])}/>)}</tbody>
         </table></div>}
     {page && <footer><span>本页 {page.records.length} 条</span><Button variant="secondary" size="compact" disabled={!filter.offset} onClick={()=>move(-50)}>上一页</Button>
       第 {filter.offset/50+1} 页
