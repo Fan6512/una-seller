@@ -492,9 +492,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const stores=new Map(visible.map(t=>[t.store_id,t.store_name]));
   const destination=scope?.destination;
   const sites=visible.filter(t=>t.store_id===destination?.store);
-  // Until the server accepts a multi-site request, never fan out or silently submit a subset.
   const target=destination
-    ? sites.find(t=>!scope?.outcome && !staleRevision && destination.sites.length===1 && t.site_id===destination.sites[0])
+    ? sites.find(t=>!scope?.outcome && !staleRevision && destination.sites.every(id=>sites.some(s=>s.site_id===id)) && t.site_id===destination.sites[0])
     : targets.find(t=>key(t)===selection);
   const localOptions=usePublicationOptions();
   const options=scope?.options??localOptions;
@@ -578,10 +577,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,open,refresh]);
-  const regional=target?.site_id==="MLB"?"pt":"es";
   const fields=product.listing_fields;
-  const title=fields.titles?.[regional];
-  const regionalDescription=fields.descriptions?.[regional];
   const submit=async()=>{
     if(suspended||!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision||!mode||rulesBlocked)))return;
     const livePreference=getTitlePreferenceSnapshot();
@@ -589,8 +585,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     if(!target.state&&!selectedMode&&(livePreference.phase!=="ready"||livePreference.mode!==mode))return;
     const createInput=target.state||!mode?undefined:{expected_revision:product.revision,title_mode:mode,rules_revision:draft.data.revision,
       stock_override:overrides.stockOn?Number(overrides.stock):undefined,
-      brand_override:brand,chart};
-    if(!target.state&&!window.confirm("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+marketplaceSiteLabel(target.site_id)+" / 自发货？"))return;
+      brand_override:brand,chart,site_ids:chartSites.length>1?chartSites:undefined};
+    if(!target.state&&!window.confirm("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+chartSites.map(id=>marketplaceSiteLabel(id)).join("、")+" / 自发货？"))return;
     if(onMutation&&!onMutation(true))return;
     const selectedKey=key(target);
     setBusy(true);setLoadMessage("");
@@ -601,7 +597,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
       if(complete){
         if(next.state==="rejected")setStaleRevision(true);
-        complete(next.state==="success"?"刊登成功":next.state==="rejected"?"未创建，需修正后再申请":next.state==="submitting"?"正在提交":"结果待核实，请勿重发");
+        const receipts=chartSites.length>1?next.site_results:[next];
+        if(!receipts||receipts.length!==chartSites.length||!chartSites.every(id=>receipts.some(r=>r.site_id===id)))throw Error("回执站点不完整");
+        complete(receipts.map(r=>marketplaceSiteLabel(r.site_id)+" · "+(r.state==="success"?"刊登成功":r.state==="site_failed"?"站点失败，请到刊登记录补刊":r.state==="rejected"?"未创建，需修正后再申请":r.state==="submitting"?"正在提交":"结果待核实，请勿重发")).join(" / "));
         return;
       }
       setResults(old=>({...old,[selectedKey]:next}));
@@ -679,7 +677,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           <p role="alert">所选站点不适用于当前商品。
             <Button variant="ghost" disabled={busy} onClick={()=>scope.change({...scope.destination,sites:[]})}>清空站点</Button>
           </p>
-        : scope.destination.sites.length>1&&<p role="status">当前服务仅支持单站点确认，多站点暂不可提交。</p>}
+        : null}
     </div> : complete ? <div className="up-targets" role="group" aria-label="店铺和站点">
       <strong>{retry?"原店铺和站点":"选择店铺和站点"}</strong>
       {loading && <span role="status">正在核实授权…</span>}
@@ -737,7 +735,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           <button type="button" className="refresh-button" onClick={()=>void reloadTitlePreference()}>重新读取标题偏好</button>}
       </p>}
       <p>英文 Family 名 · {previewTitle(fields.titles?.en)||"待填写"}</p>
-      {mode==="localized"&&<p>站点标题 · {previewTitle(title)||"待填写"}。{regionalDescription?.trim()?"使用已保存的站点描述。":"沿用英文描述。"}</p>}
+      {mode==="localized"&&chartSites.map(id=>{
+        const lang=id==="MLB"?"pt":"es";
+        return <p key={id}>{marketplaceSiteLabel(id)}站点标题 · {previewTitle(fields.titles?.[lang])||"待填写"}。{fields.descriptions?.[lang]?.trim()?"使用已保存的站点描述。":"沿用英文描述。"}</p>;
+      })}
     </>}
     {target?.state&&target.state!=="rejected"&&<p role="status">{target.state==="success"?"官方商品身份已确认":target.state==="submitting"?"正在提交":"刊登结果待核实"}</p>}
     {target?.state==="rejected"&&<p role="alert">刊登失败：{publicationRejectionReason(target)}。已确认未创建，请重新加载商品、修正资料并取得新修订的刊登授权后，再主动刊登。</p>}
@@ -814,7 +815,7 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
         {item.retry && outcomes[outcomeKey(index)] ? <p role="status">{outcomes[outcomeKey(index)]}，请查看刊登记录。</p> :
           <QueueProduct key={index} item={item} mutation={mutation}
             scope={item.retry?undefined:{options,destination,change,outcome:outcomes[outcomeKey(index)]}}
-            complete={message=>setOutcomes(old=>({...old,[outcomeKey(index)]:item.retry?message:marketplaceSiteLabel(destination.sites[0])+" · "+message}))}/>}
+            complete={message=>setOutcomes(old=>({...old,[outcomeKey(index)]:message}))}/>}
         <footer>
           <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>edit(item.id))}>编辑商品</Button>
           <Button variant="secondary" disabled={busy} onClick={()=>exit(viewRecords)}>查看刊登记录</Button>

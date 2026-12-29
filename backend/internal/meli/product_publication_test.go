@@ -171,6 +171,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "family_global_rejected_then_retry", mode: publication.PlatformAuto, family: true, globalRejected: true, rejectedRetry: true},
 		{name: "single_timeout_no_resend", mode: publication.PlatformAuto, lost: true, timedOut: true},
 		{name: "family_rules", mode: publication.Localized, family: true},
+		{name: "multi_unknown", mode: publication.PlatformAuto, family: true},
+		{name: "multi_rejected", mode: publication.PlatformAuto, family: true},
+		{name: "multi", mode: publication.PlatformAuto, family: true},
 		{name: "family_auto", mode: publication.PlatformAuto, family: true},
 		{name: "family_localized", mode: publication.Localized, family: true},
 		{name: "partial", mode: publication.PlatformAuto, family: true, partial: true},
@@ -304,6 +307,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 
 			const globalFamily = "9007199254740993"
+			multi := strings.HasPrefix(scenario.name, "multi")
+			var added atomic.Int32
 			const siteFamily = "9007199254740995"
 			var posts atomic.Int32
 			var restrictionCase, restrictionCalls atomic.Int32
@@ -314,6 +319,22 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Error("missing scoped OAuth token")
 				}
 				if r.Method == http.MethodPost {
+					if multi && r.URL.Path == "/global/user-products/U1" {
+						b, _ := io.ReadAll(r.Body)
+						if added.Add(1) != 1 || bytes.Contains(b, []byte("MLB")) || bytes.Count(b, []byte("MLM")) != 1 || !bytes.Contains(b, []byte(`"net_proceeds":25.125`)) {
+							t.Errorf("bad retry %s", b)
+						}
+						if scenario.name == "multi_unknown" {
+							http.Error(w, "unknown", 500)
+							return
+						}
+						if scenario.name == "multi_rejected" {
+							fmt.Fprintf(w, `{"site_id":"CBT","seller_id":%s,"siteless_user_product_id":"U1","site_items":[{"site_id":"MLM","error":{"status":400,"error":"validation_error"}}]}`, parent)
+							return
+						}
+						fmt.Fprintf(w, `{"site_id":"CBT","seller_id":%s,"siteless_user_product_id":"U1","site_items":[{"site_id":"MLM","item_id":"MLM1"}]}`, parent)
+						return
+					}
 					post := posts.Add(1)
 					if post != 1 && !(post == 2 && scenario.rejectedRetry && retryApproved.Load()) {
 						t.Error("duplicate official POST")
@@ -330,6 +351,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					body, err := io.ReadAll(r.Body)
 					if err != nil {
 						t.Error(err)
+					}
+					if multi && bytes.Count(body, []byte(`"site_id":"MLM"`)) != 2 {
+						t.Errorf("missing destination %s", body)
 					}
 					var persisted []byte
 					var digest, state, mode string
@@ -399,6 +423,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						if site {
 							dest = fmt.Sprintf(`{"item_id":"MLB%d","site_id":"MLB","seller_id":%s,"user_product_id":"MLBU%d","logistic_type":"remote"}`, n, child, n)
 						}
+						if multi {
+							if n == 1 {
+								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"error":{"error":"validation_error","status":400,"cause":[{"code":"item.invalid"}]}}`
+							} else {
+								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"item_id":"MLM2","user_product_id":"MLMU2"}`
+							}
+						}
 						return fmt.Sprintf(`{"seller_id":%s,"site_id":"CBT","siteless_user_product_id":"U%d","siteless_family_id":%s,"site_items":[%s]}`, parent, n, globalFamily, dest)
 					}
 					w.WriteHeader(http.StatusCreated)
@@ -419,7 +450,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if restrictionCase.Load() == 7 {
 						model = ""
 					}
-					fmt.Fprintf(w, `{"user_id":%s,"site_id":"CBT","marketplaces":[{"user_id":%s,"site_id":"MLB","logistic_type":"remote","business_model":%q,"pricing_model":"net_proceeds","user_product":true}]}`, parent, child, model)
+					if multi {
+						fmt.Fprintf(w, `{"user_id":%s,"site_id":"CBT","marketplaces":[{"user_id":987655,"site_id":"MLM","logistic_type":"remote","business_model":"CBT CN International Drop Shipping","pricing_model":"net_proceeds","user_product":true},{"user_id":%s,"site_id":"MLB","logistic_type":"remote","business_model":%q,"pricing_model":"net_proceeds","user_product":true}]}`, parent, child, model)
+					} else {
+						fmt.Fprintf(w, `{"user_id":%s,"site_id":"CBT","marketplaces":[{"user_id":%s,"site_id":"MLB","logistic_type":"remote","business_model":%q,"pricing_model":"net_proceeds","user_product":true}]}`, parent, child, model)
+					}
 				case "/categories/prohibited":
 					restrictionCalls.Add(1)
 					if r.Method != http.MethodGet || r.URL.RawQuery != "category_id="+category {
@@ -444,7 +479,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					case 6:
 						state = "future_unknown"
 					}
-					fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
+					if multi {
+						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"allowed"}]}]}`, returnedCategory, state)
+					} else {
+						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
+					}
 				case "/categories/" + category + "/technical_specs/input":
 					fmt.Fprint(w, `{"groups":[{"components":[{"component":"TEXT","attributes":[{"id":"UNIT_VOLUME","tags":["required"]}]}]}]}`)
 				case "/categories/" + category + "/attributes":
@@ -454,7 +493,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
  {"id":"COLOR","value_type":"list","hierarchy":"CHILD_PK","values":[{"id":"1","name":"Red"},{"id":"2","name":"Blue"}]},
  {"id":"UNIT_VOLUME","value_type":"number_unit","allowed_units":[{"id":"mL"}]}]`)
 				case "/marketplace/users/cap":
-					fmt.Fprintf(w, `[{"user_id":%s,"site_id":"MLB","logistic_type":"remote","quota":10,"total_items":1}]`, child)
+					if multi {
+						fmt.Fprintf(w, `[{"user_id":987655,"site_id":"MLM","logistic_type":"remote","quota":10,"total_items":1},{"user_id":%s,"site_id":"MLB","logistic_type":"remote","quota":10,"total_items":1}]`, child)
+					} else {
+						fmt.Fprintf(w, `[{"user_id":%s,"site_id":"MLB","logistic_type":"remote","quota":10,"total_items":1}]`, child)
+					}
 				case "/user-products/U1", "/user-products/U2":
 					if r.Header.Get("X-API-Version") != "2" {
 						t.Error("missing UP API version")
@@ -467,7 +510,18 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					fmt.Fprintf(w, `{"id":"U%s","user_id":%s,"family_id":%s,"attributes":[{"id":"SELLER_SKU","values":[{"name":%q}]}]}`, n, parent, globalFamily, sku)
 				case "/marketplace/user-products/U1/mapping", "/marketplace/user-products/U2/mapping":
 					n := strings.Split(r.URL.Path, "/")[3][1:]
-					fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U%s","site_items":[{"item_id":"MLB%s","site_id":"MLB","logistic_type":"remote"}]}]`, parent, n, n)
+					extra := ""
+					if multi && (n == "2" || scenario.name == "multi" && added.Load() > 0) {
+						extra = fmt.Sprintf(`{"item_id":"MLM%s","site_id":"MLM","logistic_type":"remote"},`, n)
+					}
+					fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U%s","site_items":[%s{"item_id":"MLB%s","site_id":"MLB","logistic_type":"remote"}]}]`, parent, n, extra, n)
+				case "/marketplace/items/MLM1", "/marketplace/items/MLM2":
+					n := r.URL.Path[len(r.URL.Path)-1:]
+					fmt.Fprintf(w, `{"id":"MLM%s","seller_id":987655,"site_id":"MLM","user_logistic_type":"remote","user_product_id":"MLMU%s","family_id":555}`, n, n)
+				case "/user-products/MLMU1", "/user-products/MLMU2":
+					fmt.Fprintf(w, `{"id":"MLMU%s","user_id":987655,"family_id":555,"family_name":"Automatic translation"}`, r.URL.Path[len(r.URL.Path)-1:])
+				case "/sites/MLM/user-products-families/555":
+					fmt.Fprint(w, `{"family_id":555,"user_id":987655,"user_products_ids":["MLMU1","MLMU2"]}`)
 				case "/marketplace/items/MLB1", "/marketplace/items/MLB2":
 					n := r.URL.Path[len(r.URL.Path)-1:]
 					seller := child
@@ -586,6 +640,49 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLM", Revision: p.Revision, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationNotReady) {
 				t.Fatalf("unapproved site: %v", err)
+			}
+			if multi {
+				if _, err = db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=marketplaces||'[{"site_id":"MLM","user_id":987655,"logistic_type":"remote"}]'::jsonb WHERE id=$1`, store); err != nil {
+					t.Fatal(err)
+				}
+				if _, err = db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,listing_type_id,pictures_by_variant,approved_until)
+ VALUES($1,$2,$3,1,'MLM',$4,'987655','gold_pro',$5,now()+interval '1 hour')`, owner, product, store, parent, string(img)); err != nil {
+					t.Fatal(err)
+				}
+				close(release)
+				in.Sites = []string{"MLB", "MLC"}
+				if _, e := s.SubmitPublication(ctx, owner, p, in); e == nil || posts.Load() != 0 {
+					t.Fatal("submitted unauthorized site subset")
+				}
+				in.Sites = []string{"MLB", "MLM"}
+				res, e := s.SubmitPublication(ctx, owner, p, in)
+				if e != nil || len(res.Results) != 2 || res.Results[0].State != "success" || res.Results[1].State != "site_failed" || posts.Load() != 1 {
+					t.Fatalf("submit %+v %v", res, e)
+				}
+				if _, e = s.SubmitPublication(ctx, owner, p, in); !errors.Is(e, ErrPublicationConflict) || posts.Load() != 1 {
+					t.Fatal("duplicate multi request accepted")
+				}
+				failed, e := s.PublicationHistory(ctx, owner, "", "site_failed", 0)
+				if e != nil || len(failed) != 1 || failed[0].Site != "MLM" || failed[0].SiteErrors["U1"] != "item.invalid" {
+					t.Fatalf("failed site history %+v %v", failed, e)
+				}
+				records, e := s.PublicationRecords(ctx, owner, p.ID)
+				if e != nil || len(records) != 2 {
+					t.Fatalf("records %+v %v", records, e)
+				}
+				if _, e = s.RetryPublicationSite(ctx, owner, p, store, "MLB", res.RequestID, 0); e == nil {
+					t.Fatal("successful site retried")
+				}
+				id := res.Results[1].RequestID
+				got, e := s.RetryPublicationSite(ctx, owner, p, store, "MLM", id, 0)
+				want := map[string]string{"multi": "success", "multi_unknown": "pending_verify", "multi_rejected": "site_failed"}[scenario.name]
+				if e != nil || got.State != want || added.Load() != 1 {
+					t.Fatalf("retry %+v %v count=%d", got, e, added.Load())
+				}
+				if _, e = s.RetryPublicationSite(ctx, owner, p, store, "MLM", id, 0); e == nil || added.Load() != 1 || posts.Load() != 1 {
+					t.Fatal("repeated")
+				}
+				return
 			}
 			if scenario.name == "single_auto" {
 				for _, check := range []struct {

@@ -27,7 +27,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
       return Response.json({domain:"PANTS",headers:[],limit:5,created:data.create?"89":undefined,
         fields:[{id:"SIZE",tags:["main_attribute_candidate"],value_type:"string"}],
         charts:[{id:"67",names:{CBT:"Pants"},type:"SPECIFIC",main_attribute_id:"SIZE",measure_type:"BODY_MEASURE",
-          attributes:[],rows:[{id:"67:1",sites:["MLB"],attributes:[{id:"SIZE",values:[{name:"M"}]}]}]}]});
+          attributes:[],rows:[{id:"67:1",sites:["MLB","MLM"],attributes:[{id:"SIZE",values:[{name:"M"}]}]}]}]});
     }
     if(u.pathname==="/api/v1/account/publication-rules"){
       const shop=u.searchParams.get("store_id");
@@ -67,8 +67,8 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
         const body=JSON.parse(options.body);
         assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
         assert(body.chart?.id==="67"&&body.chart.rows.single==="67:1","manual chart missing");
-        pageWrites.push([body.store_id,body.site_id]);
-        return Response.json({site_id:"MLB",state:"success",variants:[],pending:[]});
+        pageWrites.push([body.store_id,...body.site_ids]);
+        return Response.json({site_id:"MLB",state:"success",site_results:[{site_id:"MLB",state:"success"},{site_id:"MLM",state:"site_failed"}]});
       }
       publishRequests++;return new Promise(resolve=>{completePublish=()=>resolve(Response.json({site_id:"MLB",state:"success",variants:[],pending:[]}))});
     }
@@ -97,7 +97,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   choose("fixture");
   assert(sites().length===3&&!sites().some(s=>s.checked),"store switch auto-selected sites");
   flushSync(()=>sites()[0].click());
-  assert(sites().every(s=>s.checked)&&!button("确认上传")&&!publishRequests,"multi-site allowed a partial write");
+  assert(sites().every(s=>s.checked)&&button("确认上传")&&!publishRequests,"multi-site allowed a partial write");
   choose("second");
   assert(sites()[1].checked&&!sites()[2].checked,"shared site was lost or extra site silently added");
   await wait(()=>button("确认上传"),"UP did not show confirmation");
@@ -162,12 +162,13 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(!chartField("查看尺码表"),"cross-store selection");
   choose("fixture");
   assert(chartField("尺码行 SKU").value==="67:1"&&chartRequests.length===4,"lost selection");
+  flushSync(()=>sites()[2].click());
   flushSync(()=>button("确认上传").click());
   assert(!pageWrites.length,"cancelled confirmation wrote");
   confirm=true;
   flushSync(()=>button("确认上传").click());
   await wait(()=>document.querySelector(".up-page")?.textContent.includes("刊登成功"),"page receipt missing");
-  assert(JSON.stringify(pageWrites)==='[["fixture","MLB"]]'&&!button("确认上传"),"wrong destination or duplicate write enabled");
+  assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&document.body.textContent.includes("站点失败")&&!button("确认上传"),"wrong destination or duplicate write enabled");
   choose("second");
   assert(button("确认上传")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
   choose("fixture");
