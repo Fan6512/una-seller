@@ -1,7 +1,8 @@
 import { useEffect, useId, useState } from "react";
 import { publicationHistory, publicationRejectionReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
-import { PublicationMarketDetails } from "./PublicationMarketDetails";
+import { ProductImage } from "./ProductImage";
+import { marketDetails, PublicationMarketDetails } from "./PublicationMarketDetails";
 import { Button, Input } from "./ui";
 import { SegmentedControl } from "./uiInteractions";
 import { marketplaceScopeLabel } from "./marketplaceLabels";
@@ -23,14 +24,18 @@ function HistoryRow({ record: r, open }: Props & { record: Page["records"][numbe
   const reason = r.platform_http_status === 429 && r.state !== "success" ? "平台限流"
     : publicationRejectionReason({ ...r, state: r.state === "success" ? "success" : undefined }, true);
   const date = new Date(r.submitted_at);
+  const thumbnail = r.main_image_url || marketDetails(r).find(item => item.thumbnail)?.thumbnail;
   const title = r.product_title || r.product_number || "查看商品";
   return <>
     <tr className="history-record" data-state={r.state} data-expanded={expanded} onDoubleClick={show}>
-      <td>
+      <td><div className="history-product">
+        <ProductImage src={thumbnail} alt={title} className="history-cover"/>
+        <div>
         <Button size="compact" variant="ghost" className="history-title" title={title}
           onClick={show} onDoubleClick={e => e.stopPropagation()}>{title}</Button>
         <small>{r.product_number && r.product_title ? r.product_number + " · " : ""}版本 {r.product_revision}</small>
-      </td>
+        </div>
+      </div></td>
       <td>{r.store_name}<small>{marketplaceScopeLabel(r.site_id, r.logistic_type)}</small>
         {!r.scope_current && <small className="history-warning">当前映射未确认</small>}</td>
       <td><strong>{publicationRecordLabel(r)}</strong>

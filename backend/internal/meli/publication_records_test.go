@@ -17,7 +17,7 @@ func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
 	if err := db.QueryRow(ctx, `SELECT seller_id FROM app.meli_store_connections WHERE id=$1`, store).Scan(&parent); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title) VALUES($1,'mercadolibre','MLB','https://example.invalid/records','source','saved') RETURNING id::text,revision`, owner).Scan(&product, &revision); err != nil {
+	if err := db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,images,listing_fields) VALUES($1,'mercadolibre','MLB','https://example.invalid/records','source','saved','[{"url":"https://example.invalid/source.jpg"}]','{"images":[{"url":"https://example.invalid/cover.jpg"}]}') RETURNING id::text,revision`, owner).Scan(&product, &revision); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -72,8 +72,16 @@ func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
 	if rows, err := s.PublicationHistory(ctx, store, "", "", 0); err != nil || len(rows) != 0 {
 		t.Fatal("history scope", err)
 	}
+	for _, r := range history {
+		if r.MainImageURL != "https://example.invalid/cover.jpg" {
+			t.Fatalf("missing product cover for %s", r.State)
+		}
+	}
 	bySite := map[string]PublicationRecord{}
 	for _, r := range records {
+		if r.MainImageURL != "" {
+			t.Fatal("cover leaked into target lookup")
+		}
 		bySite[r.Site] = r
 	}
 	a, b := bySite["MLB"], bySite["MLM"]

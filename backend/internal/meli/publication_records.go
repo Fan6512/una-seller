@@ -10,6 +10,7 @@ import (
 type PublicationRecord struct {
 	ProductID          string     `json:"product_id"`
 	ProductNumber      string     `json:"product_number"`
+	MainImageURL       string     `json:"main_image_url,omitempty"`
 	ProductTitle       string     `json:"product_title"`
 	RequestID          string     `json:"request_id"`
 	StoreID            string     `json:"store_id"`
@@ -31,7 +32,7 @@ type PublicationRecord struct {
 // Latest durable record per exact target. A currently active attempt wins over
 // released history even if a prior revision had a different timestamp.
 func (s *Service) PublicationRecords(ctx context.Context, owner, product string) ([]PublicationRecord, error) {
-	return s.readPublicationRecords(ctx, publicationColumns+` FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
+	return s.readPublicationRecords(ctx, publicationColumns+`, ''::text FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
  WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid
  ORDER BY store_id,site_id,logistic_type,(released_at IS NULL) DESC,submitted_at DESC,request_id DESC) a
 `+publicationJoins+` ORDER BY 3,4,5,2`, owner, product)
@@ -39,7 +40,10 @@ func (s *Service) PublicationRecords(ctx context.Context, owner, product string)
 
 // PublicationHistory includes previous attempts, with no new platform reads.
 func (s *Service) PublicationHistory(ctx context.Context, owner, query, state string, offset int) ([]PublicationRecord, error) {
-	return s.readPublicationRecords(ctx, publicationColumns+` FROM app.cbt_publication_attempts a `+publicationJoins+`
+	return s.readPublicationRecords(ctx, publicationColumns+`,
+ COALESCE(CASE WHEN p.listing_fields ? 'images' THEN p.listing_fields->'images'->0->>'url'
+               ELSE p.images->0->>'url' END,'')
+ FROM app.cbt_publication_attempts a `+publicationJoins+`
  WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
  AND ($3='' OR (`+publicationState+`)=$3)
  ORDER BY a.submitted_at DESC,a.request_id DESC LIMIT 51 OFFSET $4`, owner, query, state, offset)
@@ -67,7 +71,7 @@ func (s *Service) readPublicationRecords(ctx context.Context, query string, args
 	records := []PublicationRecord{}
 	for rows.Next() {
 		var r PublicationRecord
-		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber); err != nil {
+		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber, &r.MainImageURL); err != nil {
 			return nil, err
 		}
 		// Guidance is informational; even confirmed absence is not an approval.

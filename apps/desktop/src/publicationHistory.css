@@ -20,6 +20,9 @@
 .history-record td:last-child button { padding-inline:8px; white-space:nowrap; }
 .history-record:hover, .history-detail { background:var(--ui-elevated); }
 .history-record[data-expanded="true"] { background:var(--ui-selection); }
+.history-product { display:grid; grid-template-columns:40px minmax(0,1fr); align-items:center; gap:10px; }
+.history-product .history-cover { width:40px; height:40px; object-fit:contain; background:var(--ui-elevated); border-radius:6px; }
+.history-product .product-image-failure span { display:none; }
 .history-record td .history-title { height:auto; min-height:0; max-width:100%; padding:0; border:0; text-align:left; white-space:normal; font-weight:600; }
 .history-title .una-button-label { display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
 .history-record td .history-title:hover, .history-record td:last-child button { color:var(--ui-accent-text); }

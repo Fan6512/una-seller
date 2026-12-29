@@ -180,6 +180,6 @@ export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
 
 export function publicationHistory(query:string,state:string,offset:number,signal:AbortSignal) {
   const params = new URLSearchParams({q:query,state,offset:String(offset)});
-  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string;product_number?:string})[];more:boolean}>(
+  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string;product_number?:string;main_image_url?:string})[];more:boolean}>(
     "/api/v1/products/publication-records?"+params,signal);
 }

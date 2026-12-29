@@ -14,7 +14,7 @@ const records=[
   {...base,request_id:"r2",product_title:"Family",market_items:[exact,partial]},
   {...base,request_id:"r3",product_title:"Old mapping",scope_current:false,market_items:[{...exact,sku:"foreign-private"}]},
   {...base,request_id:"r4",product_title:"No cache",market_items:[partial]},
-  {...base,request_id:"r5",product_title:"Pending",state:"pending_verify",market_items:[{...exact,sku:"pending-private"}]},
+  {...base,request_id:"r5",product_title:"Pending",main_image_url:"https://example.invalid/cover.jpg",state:"pending_verify",market_items:[{...exact,sku:"pending-private"}]},
   {...base,request_id:"r6",product_title:"Legacy API"},
 ];
 async function run(){
@@ -35,6 +35,9 @@ async function run(){
   await wait(()=>document.querySelectorAll("tbody tr").length===6);
   const recordsUI=[...document.querySelectorAll("tbody > tr")];
   check(!document.querySelector(".history-market-item"),"details initially expanded");
+  check(recordsUI[0].querySelector(".history-cover:not(.image-fallback),.history-cover.product-image-failure"),"verified SKU thumbnail fallback missing");
+  check(recordsUI[4].querySelector(".history-cover:not(.image-fallback),.history-cover.product-image-failure"),"pending product cover missing");
+  check(recordsUI[2].querySelector(".history-cover.image-fallback:not(.product-image-failure)") && recordsUI[5].querySelector(".history-cover.image-fallback:not(.product-image-failure)"),"old mapping or missing cover reused a listing");
   for(const row of recordsUI) row.querySelector("button[aria-expanded]").click();
   await wait(()=>document.querySelectorAll(".history-detail").length===6);
   const rows=recordsUI.map(row=>row.nextElementSibling);
