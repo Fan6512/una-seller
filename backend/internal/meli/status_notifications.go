@@ -286,7 +286,7 @@ func (s *Service) prepareMarketplaceStatusNotification(ctx context.Context, job 
 				return err
 			}
 			if job.Topic == "marketplace_items" {
-				return writeListingNoticePatch(ctx, tx, job, n, auth)
+				return writeListingNoticePatch(ctx, tx, job, n, auth, s.cfg.ListingContinuityEnabled && s.ListingTasksEnabled())
 			}
 			return nil
 		},

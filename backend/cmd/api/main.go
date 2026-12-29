@@ -151,6 +151,7 @@ func main() {
 			RedirectURI:                       redirect,
 			TokenEncryptionKey:                key,
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			ListingContinuityEnabled:          os.Getenv("MELI_LISTING_CONTINUITY_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
 			BatchCopyTasksEnabled:             batchRequested || formalBatch,
 			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",

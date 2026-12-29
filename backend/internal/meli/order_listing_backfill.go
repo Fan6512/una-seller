@@ -67,7 +67,8 @@ func enqueueOrderListingBackfills(ctx context.Context, tx orderWriter, store str
 
 type orderListingBackfillClaim struct {
 	listingTaskClaim
-	ItemID string
+	ItemID       string
+	RefreshAfter *time.Time
 }
 
 func (s *Service) claimOrderListingBackfill(ctx context.Context) (orderListingBackfillClaim, error) {
@@ -82,8 +83,8 @@ func (s *Service) claimOrderListingBackfill(ctx context.Context) (orderListingBa
  lease_token=gen_random_uuid(),lease_until=clock_timestamp()+interval '60 seconds',updated_at=clock_timestamp()
  FROM candidate c WHERE t.id=c.id
  RETURNING t.id::text,t.owner_user_id::text,t.store_id::text,t.parent_seller_id,t.seller_id,
- t.site_id,t.logistic_type,t.listing_id,t.lease_token::text,t.failures`).
-		Scan(&c.ID, &c.Owner, &c.Store, &c.ParentSeller, &c.Seller, &c.Scope.Site, &c.Scope.Logistic, &c.ItemID, &c.LeaseToken, &c.Failures)
+ t.site_id,t.logistic_type,t.listing_id,t.lease_token::text,t.failures,t.refresh_after`).
+		Scan(&c.ID, &c.Owner, &c.Store, &c.ParentSeller, &c.Seller, &c.Scope.Site, &c.Scope.Logistic, &c.ItemID, &c.LeaseToken, &c.Failures, &c.RefreshAfter)
 	return c, err
 }
 
@@ -174,7 +175,7 @@ func (s *Service) runAuthorizedOrderListingBackfill(ctx, parent context.Context,
 	if e != nil {
 		return e
 	}
-	if exists {
+	if exists && c.RefreshAfter == nil {
 		return s.persistOrderListingBackfill(ctx, c, row, nil)
 	}
 	ctx = context.WithValue(ctx, listingReadPermitKey{}, listingReadPermit(func(ctx context.Context) error {
@@ -190,6 +191,18 @@ func (s *Service) runAuthorizedOrderListingBackfill(ctx, parent context.Context,
 			if market.SiteID == c.Scope.Site && market.UserID.String() == c.Seller && market.LogisticType != c.Scope.Logistic {
 				return s.finishOrderListingFailure(parent, c, ErrListingIdentity, "detail_logistic_unverified", &timing)
 			}
+		}
+	}
+	if c.RefreshAfter != nil {
+		var updated time.Time
+		if detail.LastUpdated != nil {
+			updated, _ = time.Parse(time.RFC3339, *detail.LastUpdated)
+		}
+		if updated.Before(*c.RefreshAfter) {
+			if c.Failures+1 >= maxOrderListingBackfillFailures {
+				return s.finishOrderListingBackfill(parent, c, "failed", "listing_before_notice", 0, true)
+			}
+			return s.finishOrderListingBackfill(parent, c, "retry_wait", "listing_before_notice", listingRetryDelay(c.Failures, ""), true)
 		}
 	}
 	return s.persistOrderListingBackfill(ctx, c, row, &detail)
@@ -260,8 +273,7 @@ func (s *Service) finishOrderListingBackfill(ctx context.Context, c orderListing
 	return nil
 }
 
-// The existing full-scan writer owns cache updates. This path only fills an
-// absent row, so a concurrent full scan or an existing snapshot wins.
+// Orders only fill missing rows. Verified change notices request a fresh snapshot.
 func (s *Service) persistOrderListingBackfill(ctx context.Context, c orderListingBackfillClaim, row tokenSnapshot, detail *listingDetail) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
@@ -283,7 +295,11 @@ func (s *Service) persistOrderListingBackfill(ctx context.Context, c orderListin
 	if err != nil {
 		return err
 	}
-	if detail != nil {
+	if detail != nil && c.RefreshAfter != nil {
+		if err = saveListingDetail(ctx, tx, c.Store, c.Scope, detail); err != nil {
+			return err
+		}
+	} else if detail != nil {
 		raw, e := json.Marshal(detail)
 		if e != nil {
 			return e

@@ -1273,13 +1273,14 @@ func (s *Service) readProductPublication(ctx context.Context, owner, store strin
 	if err != nil {
 		return PublicationResult{}, err
 	}
+	details := make(map[string]listingDetail)
 	var verified []publication.VerifiedListing
 	var issue string
 	for _, hint := range a.hints.Candidates {
 		if read.Err() != nil {
 			break
 		}
-		listing, reason := s.verifyProductCandidate(read, auth.AccessToken, a.scope, hint, bindings)
+		listing, reason := s.verifyProductCandidate(read, auth.AccessToken, a.scope, hint, bindings, details)
 		if reason == "" {
 			verified = append(verified, listing)
 			continue
@@ -1292,7 +1293,7 @@ func (s *Service) readProductPublication(ctx context.Context, owner, store strin
 	finish, cancelFinish := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancelFinish()
 	if len(verified) > 0 {
-		if err := s.savePublicationReadback(finish, owner, store, a, auth, verified); err != nil {
+		if err := s.savePublicationReadback(finish, owner, store, a, auth, verified, details); err != nil {
 			return PublicationResult{}, ErrPublicationReadback
 		}
 	}
@@ -1318,7 +1319,7 @@ type publicationUP struct {
 	Attributes []publication.Attribute `json:"attributes"`
 }
 
-func (s *Service) verifyProductCandidate(ctx context.Context, token string, scope publication.ReadbackScope, h publication.CreateCandidate, bindings map[string]chartBinding) (publication.VerifiedListing, string) {
+func (s *Service) verifyProductCandidate(ctx context.Context, token string, scope publication.ReadbackScope, h publication.CreateCandidate, bindings map[string]chartBinding, details map[string]listingDetail) (publication.VerifiedListing, string) {
 	issue := "identity"
 	var zero publication.VerifiedListing
 	get := func(path string, result any) bool {
@@ -1398,7 +1399,8 @@ func (s *Service) verifyProductCandidate(ctx context.Context, token string, scop
 		return zero, issue
 	}
 	var item listingDetail
-	if !get("/marketplace/items/"+itemID+"?include_attributes=all", &item) || item.ID != itemID ||
+	var raw json.RawMessage
+	if !get("/marketplace/items/"+itemID+"?include_attributes=all", &raw) || json.Unmarshal(raw, &item) != nil || !validDetailFieldShapes(item) || item.ID != itemID ||
 		item.Seller.String() != scope.SiteSellerID || item.Site != scope.Site || item.Logistic != scope.Logistic ||
 		item.UserProduct == nil || (item.SitelessID != nil && *item.SitelessID != up.ID) ||
 		(item.SitelessFamily != nil && item.SitelessFamily.String() != up.Family.String()) {
@@ -1440,12 +1442,20 @@ func (s *Service) verifyProductCandidate(ctx context.Context, token string, scop
 			return zero, issue
 		}
 	}
+	if details != nil {
+		item.NetProceeds = confirmedHistoryProceeds(item, http.StatusOK)
+		item.CatalogEvidence = cachedCatalogEvidence(http.StatusOK, ListingScope{Site: scope.Site, Logistic: scope.Logistic}, itemID, scope.SiteSellerID, raw)
+		if item.CatalogEvidence != "unknown" {
+			item.CatalogObservedAt = catalogObservedAt(time.Now().UTC().Format(time.RFC3339))
+		}
+		details[itemID] = item
+	}
 	return publication.VerifiedListing{Scope: scope, SKU: sku, SitelessUPID: up.ID, SitelessFamilyID: up.Family.String(), SiteUPID: siteUPID,
 		SiteFamilyID: siteUP.Family.String(), ItemID: itemID, SiteFamilyName: siteUP.FamilyName}, ""
 }
 
 func (s *Service) savePublicationReadback(ctx context.Context, owner, store string, a publicationAttempt, auth AuthorizedStore,
-	verified []publication.VerifiedListing) error {
+	verified []publication.VerifiedListing, details map[string]listingDetail) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -1525,6 +1535,11 @@ func (s *Service) savePublicationReadback(ctx context.Context, owner, store stri
 		if conflict {
 			return ErrPublicationConflict
 		}
+		if item, ok := details[v.Listing.ItemID]; ok {
+			if err = saveListingDetail(ctx, tx, store, ListingScope{Site: a.scope.Site, Logistic: a.scope.Logistic}, &item); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.Exec(ctx, `UPDATE app.cbt_publication_attempts SET site_errors=site_errors-$2::text WHERE request_id=$1 AND site_errors ? $2`, a.id, v.Listing.SitelessUPID); err != nil {
 			return err
 		}
@@ -1603,7 +1618,7 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 			return empty, PublicationInputError{errors.New("请先核实成功站点的商品身份，并检查原商品版本、授权及最新刊登记录")}
 		}
 		hint := publication.CreateCandidate{SitelessUPID: id, SitelessFamilyID: source.SitelessFamilyID, ItemID: source.ItemID, SiteUPID: source.SiteUPID}
-		live, issue := s.verifyProductCandidate(ctx, auth.AccessToken, source.Scope, hint, bindings)
+		live, issue := s.verifyProductCandidate(ctx, auth.AccessToken, source.Scope, hint, bindings, nil)
 		if issue != "" || live.SKU != sku || live.SiteFamilyID != source.SiteFamilyID {
 			return empty, ErrPublicationReadback
 		}

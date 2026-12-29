@@ -24,6 +24,27 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 		return
 	}
 	var workers sync.WaitGroup
+	if s.cfg.ListingContinuityEnabled {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for ctx.Err() == nil {
+				tick, cancel := context.WithTimeout(ctx, 30*time.Second)
+				err := s.scheduleListingContinuity(tick)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					logger.Printf("listing continuity: %s", listingWorkerErrorCode(err))
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
 	for i := 0; i < listingWorkerMaxInFlight; i++ {
 		workers.Add(1)
 		go func(preferBackfill bool) {
@@ -402,4 +423,45 @@ func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTas
 		return errListingTaskLease
 	}
 	return nil
+}
+
+// Schedule local work only. All provider traffic stays on the two paced slots.
+func (s *Service) scheduleListingContinuity(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, `SELECT c.owner_user_id::text,c.id::text FROM app.meli_store_connections c
+ WHERE c.status='connected' AND c.operations_enabled AND c.unbound_at IS NULL AND c.marketplaces_status='verified'
+ AND EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.marketplaces)='array' THEN c.marketplaces ELSE '[]' END) m
+ WHERE NOT EXISTS(SELECT FROM app.meli_listing_tasks t WHERE t.store_id=c.id
+ AND t.site_id=m->>'site_id' AND t.logistic_type=m->>'logistic_type'))
+ ORDER BY c.id`)
+	if err != nil {
+		return err
+	}
+	type target struct{ owner, store string }
+	stores, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (target, error) { var v target; e := r.Scan(&v.owner, &v.store); return v, e })
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, v := range stores {
+		if _, err = s.startListingInitialization(ctx, v.owner, v.store, true); err != nil && first == nil {
+			first = err
+		}
+	}
+	// Reuse a completed scope only. Recycle its temporary discovery set in
+	// the same statement; neither listing data nor interrupted work is cleared.
+	_, err = s.db.Exec(ctx, `WITH due AS (
+ SELECT t.id FROM app.meli_listing_tasks t JOIN app.meli_store_connections c
+ ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id AND c.seller_id=t.parent_seller_id
+ WHERE t.state='completed' AND t.finished_at<now()-interval '24 hours'
+ AND c.status='connected' AND c.operations_enabled AND c.unbound_at IS NULL AND c.marketplaces_status='verified'
+ AND EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.marketplaces)='array' THEN c.marketplaces ELSE '[]' END) m WHERE m->>'site_id'=t.site_id
+ AND m->>'user_id'=t.seller_id AND m->>'logistic_type'=t.logistic_type)
+ ORDER BY t.finished_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+ ), scheduled AS (
+ UPDATE app.meli_listing_tasks t SET incremental=true,state='queued',scan_complete=false,finished_at=NULL,
+ reported_total=NULL,scroll_id='',scroll_id_updated_at=NULL,next_due_at=now(),updated_at=now(),
+ consecutive_failures=0,scan_restarts=0,incomplete_scan_retries=0,cursor_expiry_restarts=0,error_code='',review=NULL
+ FROM due WHERE t.id=due.id RETURNING t.id)
+ DELETE FROM app.meli_listing_task_items i USING scheduled WHERE i.task_id=scheduled.id`)
+	return errors.Join(first, err)
 }

@@ -344,3 +344,72 @@ func TestListingInitializationWorkerCompletesAllScopes(t *testing.T) {
 		}
 	}
 }
+
+func TestListingContinuityPostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	s.cfg.ListingTasksEnabled = true
+	s.cfg.ListingContinuityEnabled = true
+	ctx := t.Context()
+	if _, e := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_expires_at=now()+interval '1 hour',marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"}]',marketplaces_status='verified' WHERE id=$1`, store); e != nil {
+		t.Fatal(e)
+	}
+	tick := func() {
+		if e := s.scheduleListingContinuity(ctx); e != nil {
+			t.Fatal(e)
+		}
+	}
+	tick()
+	initial, e := s.GetListingInitializationStatus(ctx, owner, store)
+	if e != nil || len(initial.Items) != 1 {
+		t.Fatal(initial, e)
+	}
+	tick()
+	if _, e = db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='completed',scan_complete=true,finished_at=now()-interval '25 hours' WHERE store_id=$1`, store); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details,checked_at)
+        VALUES($1,'MLB','remote','MLB100','{"id":"MLB100","seller_id":987654,"title":"Keep"}',now())`, store); e != nil {
+		t.Fatal(e)
+	}
+	tick()
+	calls := make(chan string, 6)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls <- r.URL.Path
+		switch r.URL.Path {
+		case "/marketplace/users/987654/items/search":
+			if r.URL.Query().Get("scroll_id") == "cursor" {
+				fmt.Fprint(w, `{"seller_id":987654,"results":[],"paging":{"total":2}}`)
+				return
+			}
+			fmt.Fprint(w, `{"seller_id":987654,"results":["MLB100","MLB101"],"scroll_id":"cursor","paging":{"total":2}}`)
+		case "/marketplace/items/MLB101":
+			fmt.Fprint(w, `{"id":"MLB101","seller_id":987654,"site_id":"MLB","user_logistic_type":"remote","title":"New"}`)
+		default:
+			t.Error("refetched unchanged item", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	for step := 0; step < 4; step++ {
+		tick()
+		if e := s.runListingTaskStep(ctx); e != nil {
+			t.Fatal(step, e)
+		}
+	}
+	after, e := s.GetListingInitializationStatus(ctx, owner, store)
+	if e != nil || after.ID != initial.ID || after.State != "completed" || after.Saved != 2 || len(calls) != 3 {
+		t.Fatalf("continuity %+v calls %d err %v", after, len(calls), e)
+	}
+	page, e := s.ListPublished(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, 0)
+	if e != nil || len(page.Items) != 2 {
+		t.Fatalf("cached items %d %v", len(page.Items), e)
+	}
+	if _, e = db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=marketplaces||'[{"user_id":987655,"site_id":"MLM","logistic_type":"remote"}]'::jsonb WHERE id=$1`, store); e != nil {
+		t.Fatal(e)
+	}
+	tick()
+	expanded, e := s.GetListingInitializationStatus(ctx, owner, store)
+	if e != nil || expanded.ID != initial.ID || expanded.TotalScopes != 2 || expanded.CompletedScopes != 1 || expanded.Saved != 2 || expanded.ScopesChanged {
+		t.Fatalf("added site %+v %v", expanded, e)
+	}
+}

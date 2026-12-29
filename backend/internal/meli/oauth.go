@@ -39,6 +39,7 @@ type Config struct {
 	PKCE                              bool
 	TokenEncryptionKey                string
 	ListingTasksEnabled               bool
+	ListingContinuityEnabled          bool
 	CopyTasksEnabled                  bool
 	BatchCopyTasksEnabled             bool
 	AfterSalesConversationSyncEnabled bool
