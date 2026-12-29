@@ -1588,6 +1588,14 @@ try {
   await waitFor(()=>document.querySelector(".published-cover-button:not(:disabled)")&&!listingSearchInput().value,"clear pending search");
   assert(catalogInitPosts===0,"search dispatched unexpected sync");
   stage("listing-editor-and-import");
+  const chooseView = text => flushSync(() => [...document.querySelectorAll(".published-browser-toolbar label")]
+    .find(label => label.textContent.trim() === text).querySelector("input").click());
+  chooseView("刊登视图");
+  const listingRow = document.querySelector('.published-wall[data-layout="rows"] .published-cover-button');
+  assert(["MLB123", "USD 12.00", "库存 10", "在售"].every(value => listingRow?.textContent.includes(value)), "cached listing row missing");
+  chooseView("图片墙");
+  assert(document.querySelector('.published-wall[data-layout="grid"] .published-cover-button'), "listing gallery missing");
+  chooseView("家族视图");
   // Resume regular legacy fixture for the remaining interaction regressions.
 
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
