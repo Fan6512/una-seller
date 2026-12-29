@@ -588,7 +588,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       stock_override:overrides.stockOn?Number(overrides.stock):undefined,
       brand_override:brand,chart,site_ids:chartSites.length>1?chartSites:undefined};
     const subject=batch?batch.items.length+" 件商品":"“"+product.title+"”";
-    if(!target.state&&!window.confirm("确认将 "+subject+" 刊登到 "+target.store_name+" · "+chartSites.map(id=>marketplaceSiteLabel(id)).join("、")+" / 自发货？"+(batch?" 未通过校验的站点将跳过，其他目标继续。":"")))return;
+    if(!target.state&&!window.confirm("确认将 "+subject+" 刊登到 "+target.store_name+" · "+chartSites.map(id=>marketplaceSiteLabel(id)).join("、")+" / 自发货？"+(batch?" 同店同站点已刊登成功的商品将直接跳过。":"")))return;
     if(onMutation&&!onMutation(true))return;
     const selectedKey=key(target);
     setBusy(true);setLoadMessage("");
@@ -829,13 +829,14 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
       for(const result of results){
         if(result.status==="rejected")continue;
         for(const t of result.value.targets){
-          if(!t.state&&!result.value.targets.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected"))
+          if(!t.state&&!result.value.targets.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected"&&other.state!=="success"))
             union.set(publicationTargetKey(t.store_id,t.site_id),t);
         }
       }
       setBatchTargets([...union.values()]);
       setReading(false);
-      if(!union.size)setTargetError("没有可用刊登目标，请检查授权或刷新目标。");
+      if(!union.size)setTargetError(results.every(r=>r.status==="fulfilled"&&r.value.targets.length>0&&r.value.targets.every(t=>t.state==="success"))
+        ?"所选商品的现有目标均已刊登成功，无需重复提交。":"没有可用刊登目标，请检查授权或刷新目标。");
       else if(results.some(r=>r.status==="rejected"))setTargetError("部分商品目标读取失败，提交时逐件核实。");
     });
     return ()=>controller.abort();

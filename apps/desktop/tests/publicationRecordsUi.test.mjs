@@ -173,6 +173,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const failure={...records[0],product_id:"p",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
  const historyRows=[failure,...["pending_verify","unknown","success","submitting","confirmed_not_created"].map((state,i)=>({...failure,state,request_id:"hold"+i,scope_current:i!==4}))];
  const rejectedSite={...failure,request_id:"mex",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
+ for(const verification of ["limited","timeout","candidate"])historyRows.push({...failure,request_id:verification,state:"failed_locked",verification,platform_http_status:0,platform_error_code:""});
  historyRows.push(rejectedSite,{...failure,request_id:"held",state:"failed_locked",verification:"missing",platform_http_status:400,platform_error_code:"item.size_chart_resolution.domain_chart_mismatch"});
  let siteCalls=0;
  let retryWrites=0,stale=true,accept=false;
@@ -204,6 +205,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"retry",open:()=>{}})));
  const retryBoxes=()=>[...document.querySelectorAll(".history-product input:enabled")];
  await wait(()=>retryBoxes().length===1,"unsafe retry selection");
+ assert(["平台查询限频","平台查询超时","查到同 SKU 商品"].every(text=>document.body.textContent.includes(text))&&document.querySelectorAll('tr[data-state="failed_locked"]').length===4&&button("重新提交核实"),"manual checks missing");
  assert(document.body.textContent.includes("尺码表与商品类目不匹配")&&document.body.textContent.includes("查询均无结果")&&document.querySelector('tr[data-state="failed_locked"] input').disabled,"missing verification evidence");
  assert(document.querySelectorAll('tr[data-state="site_failed"]').length===1&&button("仅补刊本站")&&document.body.textContent.includes("item.invalid"),"missing site failure");
  flushSync(()=>button("仅补刊本站").click());

@@ -44,6 +44,10 @@ func (s *Service) PublicationRecords(ctx context.Context, owner, product string)
 `+publicationJoins+` ORDER BY 3,4,5,2`, owner, product)
 }
 
+const targetSuccess = `EXISTS (SELECT FROM app.cbt_publication_attempts ok
+ WHERE ok.owner_user_id=a.owner_user_id AND ok.own_product_id=a.own_product_id AND ok.store_id=a.store_id
+ AND ok.site_id=a.site_id AND ok.logistic_type='remote' AND ok.state='success' AND ok.released_at IS NULL)`
+
 // PublicationHistory includes previous attempts, with no new platform reads.
 func (s *Service) PublicationHistory(ctx context.Context, owner, query, state string, offset int) ([]PublicationRecord, error) {
 	return s.readPublicationRecords(ctx, publicationColumns+`,
@@ -51,6 +55,7 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
                ELSE p.images->0->>'url' END,''), ''::text
  FROM app.cbt_publication_attempts a `+publicationJoins+`
  WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
+ AND ($3 NOT IN ('failed','publishing') OR NOT (`+targetSuccess+`))
  AND ($3='' OR (`+publicationState+`)=$3 OR ($3='failed' AND (`+publicationState+`) IN ('site_failed','confirmed_not_created','failed_locked'))
  OR ($3='publishing' AND (`+publicationState+`) IN ('pending_verify','unknown','submitting')))
  UNION ALL
@@ -58,7 +63,7 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
  a.site_id,'remote','','',a.product_revision,'not_submitted',false,0,'',a.submitted_at,a.submitted_at,
  p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,'',a.reason
  FROM app.cbt_publication_skips a `+publicationJoins+`
- WHERE a.owner_user_id=$1::uuid AND ($3 IN ('','not_submitted','failed'))
+ WHERE a.owner_user_id=$1::uuid AND ($3 IN ('','not_submitted','failed')) AND ($3<>'failed' OR NOT (`+targetSuccess+`))
  AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,'remote',a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
  UNION ALL
  SELECT j.batch_id::text||':'||p.id::text||':'||d.site,j.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),
@@ -66,16 +71,20 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
  true,0,'',j.created_at,NULL,p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,'',
  CASE WHEN j.done THEN COALESCE(j.reasons->>d.site,'后台任务已结束，未找到平台提交记录，请核实商品版本和店铺配置') ELSE '' END
  `+jobTargets+`
- WHERE j.owner_user_id=$1 AND c.unbound_at IS NULL AND (NOT j.done AND j.targets ? d.site AND j.lease IS NULL OR a.request_id IS NULL AND (j.done OR j.targets ? d.site))
+ WHERE j.owner_user_id=$1 AND c.unbound_at IS NULL AND NOT (`+otherSuccess+`) AND outcome<>'success' AND (NOT j.done AND j.targets ? d.site AND j.lease IS NULL OR a.request_id IS NULL AND (j.done OR j.targets ? d.site))
  AND (NOT j.done OR NOT EXISTS (SELECT FROM app.cbt_publication_skips s WHERE s.owner_user_id=j.owner_user_id AND s.batch_id=j.batch_id AND s.own_product_id=p.id AND s.site_id=d.site))
  AND ($3='' OR $3=CASE WHEN j.done THEN 'failed' ELSE 'publishing' END)
  AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,d.site,'remote',j.batch_id,p.id,j.store_id)),lower($2))>0)
  ORDER BY 13 DESC,1 DESC LIMIT 51 OFFSET $4`, owner, query, state, offset)
 }
 
+// These outcomes require an explicit user action. A failed search does not
+// establish that a second platform create is safe.
+const manualVerification = `a.verification IN ('missing','limited','unavailable','timeout','candidate')`
+
 const publicationState = `CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
  WHEN a.state='pending_verify' AND a.site_errors<>'{}'::jsonb THEN 'site_failed'
- WHEN a.state='pending_verify' AND (a.verification='missing' OR (a.platform_http_status IN (400,401,403,422,429) AND a.verification IN ('','empty'))) THEN 'failed_locked'
+ WHEN a.state='pending_verify' AND (` + manualVerification + ` OR (a.platform_http_status IN (400,401,403,422,429) AND a.verification IN ('','empty'))) THEN 'failed_locked'
  WHEN a.state='submitting' AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END`
 const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,a.product_revision,
  ` + publicationState + `,

@@ -50,13 +50,14 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
   const checks:Record<string,string>={
     empty:"按本站卖家和变体 SKU 查询无结果，需再次核实",
     missing:"多次按本站卖家和未确认变体 SKU 查询均无结果。为避免重复刊登，仅可核实",
-    limited:"查询被平台限频（HTTP 429），尚未确认是否创建",
+    limited:"平台查询限频（HTTP 429），自动核实已停止，请稍后手动重新提交核实",
+    timeout:"平台查询超时，自动核实已停止，请稍后手动重新提交核实",
     authorization:"无法核实店铺授权或站点卖家，请检查店铺连接",
-    candidate:"查到同 SKU 商品，未能确认属于本次刊登，请核对平台商品",
+    candidate:"查到同 SKU 商品，无法确认是否属于本次刊登。请核对平台商品后重新提交核实",
     not_found:"平台回读返回 HTTP 404，未能核实商品或关联信息",
     identity:"未能核对商品、变体或站点映射，请核实平台商品",
     incomplete:"平台查询结果不完整或卖家不符，无法判断是否创建",
-    unavailable:"平台查询未完成，暂时无法确认是否创建",
+    unavailable:"平台查询异常，已停止自动核实，请稍后手动重新提交核实",
   };
   const failed=r.state==="failed_locked";
   const pending=failed||r.state==="pending_verify";
@@ -65,7 +66,7 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
     : pending&&!status ? "未收到平台创建回执，无法确定原始原因"
     : pending&&status<400&&!r.verification ? "平台回执尚未核实全部变体和站点"
     : publicationRejectionReason({ ...r, state:undefined }, true);
-  const label=failed?"刊登失败（仅可核实）":r.state==="queued"?"刊登中 · 排队中":
+  const label=failed?"刊登失败":r.state==="queued"?"刊登中 · 排队中":
     r.state==="not_submitted"?"刊登失败 · 未提交":pending?"刊登中 · 待核实":publicationRecordLabel(r);
   const date = new Date(r.submitted_at);
   const thumbnail = r.main_image_url || marketDetails(r).find(item => item.thumbnail)?.thumbnail;
@@ -96,7 +97,7 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>
       <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||pending)&&<>
         {retry&&!r.single_site_failure&&<Button size="compact" disabled={!!progress} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
-        <Button size="compact" variant="ghost" disabled={!!progress} onClick={()=>void reconcile(false)}>核实结果</Button>
+        <Button size="compact" variant="ghost" disabled={!!progress} onClick={()=>void reconcile(false)}>{failed?"重新提交核实":"核实结果"}</Button>
       </>}<Button size="compact" variant="ghost" aria-expanded={expanded}
         aria-controls={expanded ? detailsId : undefined} aria-label={(expanded ? "收起" : "查看") + title + "的刊登明细"}
         onDoubleClick={e => e.stopPropagation()} onClick={() => setExpanded(value => !value)}>
@@ -146,7 +147,7 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
       item.sites[r.site_id]=r.retry;
       items.set(r.product_id,item);
     }
-    if(!window.confirm("确认按当前商品版本及原批次设置重试以下目标？\n"+rows.map(r=>r.title+" · "+r.site_id+" · 版本 "+r.revision).join("\n")))return;
+    if(!window.confirm((rows.some(r=>r.retry===-2)?"创建结果未确认的目标将重新核实，不会重复创建。":"")+"确认按当前商品版本及原批次设置重试以下目标？\n"+rows.map(r=>r.title+" · "+r.site_id+" · 版本 "+r.revision).join("\n")))return;
     setBusy(true);
     try{
       await queuePublication({batch_id:rows[0].batch_id,retry:[...items.values()]},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));

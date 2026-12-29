@@ -176,7 +176,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "multi_prohibited", mode: publication.PlatformAuto, family: true},
 		{name: "batch_failed", mode: publication.PlatformAuto, family: true},
 		{name: "batch", mode: publication.PlatformAuto, family: true},
+		{name: "job_reselect", mode: publication.PlatformAuto, family: true},
 		{name: "job_skipped", mode: publication.PlatformAuto, family: true},
+		{name: "multi_job_unknown", mode: publication.PlatformAuto, family: true},
 		{name: "multi_job", mode: publication.PlatformAuto, family: true},
 		{name: "multi_unknown", mode: publication.PlatformAuto, family: true},
 		{name: "multi_rejected", mode: publication.PlatformAuto, family: true},
@@ -316,7 +318,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 
 			const globalFamily = "9007199254740993"
-			skipped := scenario.name == "job_skipped"
+			skipped := scenario.name == "job_skipped" || scenario.name == "job_reselect"
 			var mapped [3]atomic.Bool
 			prohibited := scenario.name == "multi_prohibited" || skipped
 			multi := strings.HasPrefix(scenario.name, "multi") && !prohibited
@@ -346,7 +348,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						if added.Add(1) != 1 || bytes.Contains(b, []byte("MLB")) || bytes.Count(b, []byte("MLM")) != 1 || !bytes.Contains(b, []byte(`"net_proceeds":25.125`)) {
 							t.Errorf("bad retry %s", b)
 						}
-						if scenario.name == "multi_unknown" {
+						if scenario.name == "multi_unknown" || scenario.name == "multi_job_unknown" {
 							http.Error(w, "unknown", 500)
 							return
 						}
@@ -474,6 +476,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				case "/marketplace/users/" + child + "/items/search":
 					if r.Method != "GET" || r.URL.Query().Get("seller_sku") == "" {
 						t.Error("missing exact seller SKU")
+					}
+					if scenario.transient == 500 {
+						w.WriteHeader(504)
+						return
 					}
 					if scenario.transient == 429 {
 						w.WriteHeader(429)
@@ -730,7 +736,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				close(release)
-				if scenario.name == "multi_job" || skipped {
+				if strings.HasPrefix(scenario.name, "multi_job") || skipped {
 					want, version, count := "site_failed", 0, int32(1)
 					if skipped {
 						want, version, count = "not_submitted", -1, 2
@@ -803,13 +809,71 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal("retried success", e)
 					}
 					resolved.Store(true)
+					if scenario.name == "job_reselect" {
+						available, e := s.PublicationTargets(ctx, owner, p)
+						if e != nil || len(available) != 2 || available[0].Site != "MLB" || available[0].State != "success" || available[1].Site != "MLM" || available[1].State != "" {
+							t.Fatalf("supplement destinations %+v %v", available, e)
+						}
+						b.ID = stale
+						b.Items = b.Items[1:]
+						if e := s.QueuePublication(ctx, owner, b); e != nil {
+							t.Fatal(e)
+						}
+						rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0)
+						if e != nil || len(rows) != 1 || rows[0].Site != "MLM" || rows[0].ProductID != product {
+							t.Fatalf("mixed targets %+v %v", rows, e)
+						}
+						run()
+						rows, e = s.PublicationHistory(ctx, owner, "", "success", 0)
+						if e != nil || len(rows) != 2 || added.Load() != 2 || posts.Load() != 1 {
+							t.Fatalf("reselect result %+v %v posts=%d added=%d", rows, e, posts.Load(), added.Load())
+						}
+						return
+					}
 					retry.Retry[0].Sites = map[string]int{"MLM": version}
 					if e := s.QueuePublication(ctx, owner, retry); e != nil {
 						t.Fatal(e)
 					}
 					check("success", "queued")
 					run()
+					if scenario.name == "multi_job_unknown" {
+						check("success", "failed_locked")
+						jobs, e := s.PublicationJobs(ctx, owner, 0)
+						if e != nil || jobs[3].Retry == nil || *jobs[3].Retry != -2 {
+							t.Fatalf("manual recheck disabled %+v %v", jobs, e)
+						}
+						retry.Retry[0].Generation = jobs[3].Generation
+						retry.Retry[0].Sites = map[string]int{"MLM": -2}
+						if e := s.QueuePublication(ctx, owner, retry); e != nil {
+							t.Fatal(e)
+						}
+						run()
+						check("success", "failed_locked")
+						if posts.Load() != 1 || added.Load() != 1 {
+							t.Fatal("unconfirmed SKU retried a write")
+						}
+						return
+					}
 					check("success", "success")
+					b.ID = stale
+					b.Items = b.Items[1:]
+					if e := s.QueuePublication(ctx, owner, b); e != nil {
+						t.Fatal(e)
+					}
+					if jobs, e := s.PublicationJobs(ctx, owner, 0); e != nil || len(jobs) != 4 {
+						t.Fatalf("repeated success enqueued %+v %v", jobs, e)
+					}
+					for _, group := range []string{"failed", "publishing"} {
+						rows, e := s.PublicationHistory(ctx, owner, "", group, 0)
+						if e != nil {
+							t.Fatal(e)
+						}
+						for _, row := range rows {
+							if row.ProductID == product {
+								t.Fatalf("duplicate success in %s: %+v", group, row)
+							}
+						}
+					}
 					if added.Load() != count || posts.Load() != 1 {
 						t.Fatal("wrong posts")
 					}
@@ -858,7 +922,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatalf("retry %+v %v count=%d", got, e, added.Load())
 				}
 				if scenario.name == "multi_unknown" {
-					rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0)
+					rows, e := s.PublicationHistory(ctx, owner, "", "failed", 0)
 					if e != nil || len(rows) != 1 || rows[0].Verification != "candidate" {
 						t.Fatalf("unverified match %+v %v", rows, e)
 					}
@@ -1061,7 +1125,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET active_request_deadline=now()-interval '1 second' WHERE request_id=$1::uuid`, read.RequestID); err != nil {
 					t.Fatal(err)
 				}
-				if scenario.name == "lost_response" || scenario.transient == 429 {
+				if scenario.name == "lost_response" || scenario.transient != 0 {
 					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET verify_after=now()-interval '1 second',checked_at=now()-interval '3 minutes' WHERE request_id=$1`, read.RequestID); err != nil {
 						t.Fatal(err)
 					}
@@ -1070,9 +1134,15 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 					filter, want := "failed", "missing"
 					if scenario.transient == 429 {
-						filter, want = "publishing", "limited"
+						filter, want = "failed", "limited"
+					}
+					if scenario.transient == 500 {
+						want = "timeout"
 					}
 					records, e := s.PublicationHistory(ctx, owner, "", filter, 0)
+					if scenario.transient != 0 && len(records) == 1 && records[0].Checks != 0 {
+						t.Fatalf("failed query automatically retried: %+v", records)
+					}
 					if e != nil || len(records) != 1 || records[0].Verification != want || records[0].Guidance != "verify_only" || posts.Load() != 1 {
 						t.Fatalf("readback %v %+v", e, records)
 					}

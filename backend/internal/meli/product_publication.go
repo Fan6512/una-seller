@@ -73,7 +73,8 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  WHERE i.owner_user_id=$1::uuid AND i.own_product_id=$2::uuid AND i.product_revision=$3
  AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a
- WHERE a.owner_user_id=i.owner_user_id AND a.own_product_id=i.own_product_id AND a.store_id=i.store_id AND a.released_at IS NULL)
+ WHERE a.owner_user_id=i.owner_user_id AND a.own_product_id=i.own_product_id AND a.store_id=i.store_id AND a.released_at IS NULL
+ AND (a.site_id=i.site_id OR a.state<>'success' OR a.product_revision<>i.product_revision OR a.parent_seller_id<>i.parent_seller_id))
  UNION ALL
  SELECT a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,'',CASE WHEN a.state='submitting'
  AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END,
@@ -534,7 +535,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	if in.source != "" {
 		var body []byte
 		err = tx.QueryRow(ctx, `SELECT COALESCE(primary_request,request_id)::text,payload FROM app.cbt_publication_attempts
- WHERE request_id=$1 AND batch_id=$2 AND owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND product_revision=$6 AND state='success' AND released_at IS NULL AND parent_seller_id=$7 AND site_id<>$8
+ WHERE request_id=$1 AND EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.batch_id=$2 AND j.owner_user_id=$3 AND j.own_product_id=$4 AND j.store_id=$5 AND j.targets ? $8 AND NOT j.done)
+ AND logistic_type='remote' AND owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND product_revision=$6 AND state='success' AND released_at IS NULL AND parent_seller_id=$7 AND site_id<>$8
  AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND site_id=$8) FOR UPDATE`, in.source, in.batchID, owner, product, in.StoreID, revision, scope.ParentSellerID, scope.Site).Scan(&root, &body)
 		if err != nil {
 			return publicationAttempt{}, ErrPublicationConflict
@@ -1214,6 +1216,9 @@ func (s *Service) searchPendingPublication(ctx context.Context, token string, a 
 		}
 		var page listingScanPage
 		status, e := s.listingGET(ctx, token, "/marketplace/users/"+seller+"/items/search?seller_sku="+url.QueryEscape(sku), &page, nil)
+		if status == 408 || status == 504 || errors.Is(e, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "timeout", nil
+		}
 		if status == 429 {
 			return "limited", nil
 		}
@@ -1274,6 +1279,15 @@ func (s *Service) readProductPublication(ctx context.Context, owner, store strin
 			return PublicationResult{}, ErrPublicationReadback
 		}
 	}
+	if read.Err() == context.DeadlineExceeded {
+		issue = "timeout"
+	}
+	if issue == "limited" || issue == "timeout" || issue == "unavailable" {
+		if _, e := s.db.Exec(finish, `UPDATE app.cbt_publication_attempts SET verification=$3,checked_at=now()
+ WHERE request_id=$1 AND owner_user_id=$2 AND state='pending_verify' AND released_at IS NULL AND retry_version=$4 AND site_errors='{}'`, a.id, owner, issue, a.retryVersion); e != nil {
+			return PublicationResult{}, e
+		}
+	}
 	result, err := s.publicationResult(finish, owner, a)
 	result.verification = issue
 	return result, err
@@ -1293,6 +1307,8 @@ func (s *Service) verifyProductCandidate(ctx context.Context, token string, scop
 	get := func(path string, result any) bool {
 		status, err := s.listingGET(ctx, token, path, result, nil)
 		switch {
+		case status == 408 || status == 504 || errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded):
+			issue = "timeout"
 		case status == 429:
 			issue = "limited"
 		case status == 401 || status == 403:

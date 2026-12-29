@@ -45,7 +45,11 @@ type PublicationJob struct {
 }
 
 // Project from the same attempts used by manual verification and site retry.
-// A negative version means there is no active write to resume.
+// -1 allows a new approved target. -2 only rechecks an unresolved attempt.
+const otherSuccess = `EXISTS (SELECT FROM app.cbt_publication_attempts ok
+ WHERE ok.owner_user_id=j.owner_user_id AND ok.own_product_id=j.own_product_id AND ok.store_id=j.store_id
+ AND ok.site_id=d.site AND ok.logistic_type='remote' AND ok.state='success' AND ok.released_at IS NULL AND ok.batch_id IS DISTINCT FROM j.batch_id)`
+
 const jobTargets = ` FROM app.cbt_publication_jobs j
  JOIN app.own_products p ON p.id=j.own_product_id AND p.owner_user_id=j.owner_user_id
  JOIN app.meli_store_connections c ON c.id=j.store_id AND c.owner_user_id=j.owner_user_id
@@ -55,9 +59,11 @@ const jobTargets = ` FROM app.cbt_publication_jobs j
  ORDER BY x.submitted_at DESC LIMIT 1) a ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN a.request_id IS NULL THEN 'not_submitted' ELSE ` + publicationState + ` END AS outcome,
  EXISTS (SELECT FROM app.cbt_publication_attempts b WHERE b.owner_user_id=j.owner_user_id
- AND b.batch_id=j.batch_id AND b.own_product_id=p.id AND b.store_id=j.store_id AND b.released_at IS NULL AND b.state='success') AS sibling) info
+ AND b.own_product_id=p.id AND b.product_revision=p.revision AND b.store_id=j.store_id AND b.released_at IS NULL AND b.state='success') AS sibling) info
  CROSS JOIN LATERAL (SELECT CASE
+ WHEN (` + otherSuccess + `) THEN NULL
  WHEN p.archived_at IS NOT NULL OR c.unbound_at IS NOT NULL OR j.settings->>'draft'='true' THEN NULL
+ WHEN outcome='failed_locked' AND a.released_at IS NULL THEN -2
  WHEN outcome='site_failed' AND sibling AND p.revision=a.product_revision THEN a.retry_version
  WHEN outcome='not_submitted' OR (outcome='confirmed_not_created' AND p.revision>a.product_revision) THEN -1
  END AS eligible) action `
@@ -65,9 +71,10 @@ const jobTargets = ` FROM app.cbt_publication_jobs j
 func (s *Service) PublicationJobs(ctx context.Context, owner string, offset int) ([]PublicationJob, error) {
 	rows, e := s.db.Query(ctx, `WITH recent AS (SELECT batch_id,created_at FROM app.cbt_publication_jobs WHERE owner_user_id=$1 GROUP BY batch_id,created_at ORDER BY created_at DESC,batch_id LIMIT 10 OFFSET $2)
  SELECT j.batch_id::text,p.id::text,p.product_number::text||' · '||p.title,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),d.site,
- CASE WHEN NOT j.done AND j.targets ? d.site THEN CASE WHEN j.lease IS NULL THEN 'queued' WHEN j.lease_until<now() THEN 'resuming' ELSE 'running' END ELSE outcome END,
+ CASE WHEN outcome='success' THEN outcome WHEN NOT j.done AND j.targets ? d.site THEN CASE WHEN j.lease IS NULL THEN 'queued' WHEN j.lease_until<now() THEN 'resuming' ELSE 'running' END ELSE outcome END,
  COALESCE(j.reasons->>d.site,''),j.generation,p.revision,CASE WHEN j.done THEN eligible END,j.created_at,j.done`+jobTargets+`
  WHERE j.owner_user_id=$1 AND j.batch_id IN (SELECT batch_id FROM recent)
+ AND (outcome='success' OR NOT (`+otherSuccess+`))
  ORDER BY j.created_at DESC,j.batch_id,j.position,d.ord`, owner, offset)
 	if e != nil {
 		return nil, e
@@ -134,12 +141,36 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		}
 		targets[site] = -1
 	}
-	in.Site = in.Sites[0]
 	in.AllowPartial = true
 	for i, item := range b.Items {
 		if !validUUID(item.Product) || item.Revision < 1 {
 			return ErrPublicationConflict
 		}
+		// own_product_id is the immutable FK of the server-assigned product number.
+		// Filter before persisting either the job settings or the retry targets.
+		var published []string
+		e = tx.QueryRow(ctx, `SELECT ARRAY(SELECT a.site_id FROM app.cbt_publication_attempts a
+ WHERE a.owner_user_id=p.owner_user_id AND a.own_product_id=p.id AND a.store_id=$3 AND a.logistic_type='remote'
+ AND a.state='success' AND a.released_at IS NULL)
+ FROM app.own_products p WHERE p.owner_user_id=$1 AND p.id=$2`, owner, item.Product, in.StoreID).Scan(&published)
+		if errors.Is(e, pgx.ErrNoRows) {
+			return ErrPublicationConflict
+		}
+		if e != nil {
+			return e
+		}
+		in.Sites = nil
+		remaining := map[string]int{}
+		for _, site := range b.Settings.Sites {
+			if !slices.Contains(published, site) {
+				in.Sites = append(in.Sites, site)
+				remaining[site] = -1
+			}
+		}
+		if len(in.Sites) == 0 {
+			continue
+		}
+		in.Site = in.Sites[0]
 		in.Revision = item.Revision
 		in.Chart = item.Chart
 		settings := struct {
@@ -148,7 +179,7 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		}{in, item.Draft}
 		tag, e := tx.Exec(ctx, `INSERT INTO app.cbt_publication_jobs(owner_user_id,batch_id,own_product_id,store_id,position,settings,targets)
  SELECT $1,$2,id,$4,$5,$6,$7 FROM app.own_products WHERE owner_user_id=$1 AND id=$3
- ON CONFLICT DO NOTHING`, owner, b.ID, item.Product, in.StoreID, i, settings, targets)
+ ON CONFLICT DO NOTHING`, owner, b.ID, item.Product, in.StoreID, i, settings, remaining)
 		if e != nil {
 			return e
 		}
@@ -253,7 +284,7 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
  WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND site_id=$5
  AND (released_at IS NULL OR product_revision>=$6) ORDER BY submitted_at DESC LIMIT 1`, owner, id, product, in.StoreID, site, in.Revision).Scan(&request, &state, &retry)
 			if errors.Is(err, pgx.ErrNoRows) {
-				if selected && version < 0 {
+				if selected && version == -1 {
 					create = append(create, site)
 				}
 				continue
@@ -268,13 +299,24 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 			if !selected {
 				continue
 			}
-			if state == "site_failed" && version == retry {
+			if version == -2 {
+				_, err = s.VerifyPublication(ctx, owner, product, in.StoreID, site)
+			} else if state == "site_failed" && version == retry {
 				_, err = s.RetryPublicationSite(ctx, owner, p, in.StoreID, site, request, version)
-			} else if state == "pending_verify" || state == "failed_locked" || state == "submitting" {
+			} else if state == "pending_verify" || state == "submitting" {
 				_, err = s.VerifyPublication(ctx, owner, product, in.StoreID, site)
 			}
 			if err != nil {
 				reasons[site] = explain(err)
+			}
+		}
+		if len(create) > 0 && source == "" {
+			// A previous batch may have published another destination for this UP.
+			err = s.db.QueryRow(ctx, `SELECT request_id::text FROM app.cbt_publication_attempts
+ WHERE owner_user_id=$1 AND own_product_id=$2 AND store_id=$3 AND state='success' AND released_at IS NULL
+ AND logistic_type='remote' AND product_revision=$4 ORDER BY submitted_at LIMIT 1`, owner, product, in.StoreID, p.Revision).Scan(&source)
+			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+				return true, err
 			}
 		}
 		if len(create) > 0 && source != "" {
@@ -335,7 +377,7 @@ func (s *Service) verifyDuePublication(parent context.Context) error {
  JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
  WHERE a.released_at IS NULL AND a.state IN ('pending_verify','submitting') AND a.site_errors='{}'
  AND a.active_request_deadline<=now() AND COALESCE(a.verify_after,a.active_request_deadline)<=now()
- AND a.verify_count<5 AND a.verification<>'missing' AND c.unbound_at IS NULL AND c.status='connected'
+ AND a.verify_count<5 AND NOT (`+manualVerification+`) AND c.unbound_at IS NULL AND c.status='connected'
  AND c.operations_enabled AND c.seller_id=a.parent_seller_id
  ORDER BY COALESCE(a.verify_after,a.active_request_deadline) LIMIT 1 FOR UPDATE OF a SKIP LOCKED)
  UPDATE app.cbt_publication_attempts a SET verify_count=verify_count+1,verify_after=now()+interval '2 minutes'
@@ -349,6 +391,9 @@ func (s *Service) verifyDuePublication(parent context.Context) error {
 	_, err = s.VerifyPublication(ctx, owner, product, store, site)
 	if err != nil {
 		reason := "unavailable"
+		if errors.Is(err, context.DeadlineExceeded) {
+			reason = "timeout"
+		}
 		if errors.Is(err, ErrSiteNotAuthorized) || errors.Is(err, ErrReauthorizationRequired) || errors.Is(err, ErrPublicationConflict) {
 			reason = "authorization"
 		}
