@@ -339,7 +339,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 		var result meli.PublicationResult
 		if input.Verify {
-			if input.Revision != 0 || input.TitleMode != "" {
+			if input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 {
 				writeError(w, 400, "invalid verification request")
 				return
 			}
@@ -354,7 +354,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		case errors.As(err, &invalid):
 			writeError(w, 422, invalid.Error())
 		case errors.Is(err, meli.ErrPublicationConflict):
-			writeError(w, 409, "产品修订或目标已变化，请重新加载核对")
+			writeError(w, 409, "产品修订、店铺规则或目标已变化，请重新加载核对")
 		case errors.Is(err, meli.ErrStoreReadOnly):
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已开启只读保护，禁止刊登", "code": "store_read_only"})
 		case errors.Is(err, meli.ErrStorePublicationDisabled):

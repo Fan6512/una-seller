@@ -170,6 +170,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "single_global_rejected_then_retry", mode: publication.PlatformAuto, globalRejected: true, rejectedRetry: true},
 		{name: "family_global_rejected_then_retry", mode: publication.PlatformAuto, family: true, globalRejected: true, rejectedRetry: true},
 		{name: "single_timeout_no_resend", mode: publication.PlatformAuto, lost: true, timedOut: true},
+		{name: "family_rules", mode: publication.Localized, family: true},
 		{name: "family_auto", mode: publication.PlatformAuto, family: true},
 		{name: "family_localized", mode: publication.Localized, family: true},
 		{name: "partial", mode: publication.PlatformAuto, family: true, partial: true},
@@ -340,10 +341,17 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						digest != (publication.Prepared{Body: body}).PayloadSHA256() || variants != len(pictures) {
 						t.Errorf("intent not durable before POST: %s %s %d %v", state, mode, variants, err)
 					}
+					if scenario.name == "family_rules" {
+						for _, expected := range []string{`"available_quantity":0`, `"family_name":"Summer Linen shirt"`, `"name":"TestBrand"`, `"plain_text":"Linen.\nDry flat"`, `"plain_text":"Info\nDe algodão."`} {
+							if bytes.Count(body, []byte(expected)) != 2 {
+								t.Errorf("missing variant override %s: %s", expected, body)
+							}
+						}
+					}
 					if strings.Contains(string(body), "ignore-me") || strings.Contains(string(body), "root-only") || strings.Contains(string(body), "99.99") || strings.Contains(string(body), "辅助说明") || strings.Contains(string(body), "中文备注") ||
 						!strings.Contains(string(body), `"global_net_proceeds":25.125`) || !strings.Contains(string(body), `"name":"10 mL"`) ||
 						!strings.Contains(string(body), `"listing_type_id":"gold_pro"`) || !strings.Contains(string(body), `"id":"photo-red"`) ||
-						(strings.Contains(string(body), `"family_name":"Camisa de algodão"`) != (scenario.mode == publication.Localized)) {
+						(strings.Contains(string(body), `Camisa de algodão"`) != (scenario.mode == publication.Localized)) {
 						t.Errorf("unexpected wire payload: %s", body)
 					}
 					if post == 1 {
@@ -472,6 +480,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					title := "Automatic translation"
 					if scenario.mode == publication.Localized && resolved.Load() {
 						title = "Camisa de algodão"
+						if scenario.name == "family_rules" {
+							title = "Summer " + title
+						}
 					}
 					fmt.Fprintf(w, `{"id":"MLBU%s","user_id":%s,"family_id":%s,"family_name":%q}`, n, child, siteFamily, title)
 				case "/sites/CBT/user-products-families/" + globalFamily:
@@ -493,6 +504,30 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				s.client.Timeout = 2 * time.Second
 			}
 			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 1, TitleMode: scenario.mode}
+			if scenario.name == "family_rules" {
+				change := StorePublicationRules{Rules: &PublicationCopyRules{
+					Title:      PublicationAffixes{Prefix: "Summer", PrefixOn: true},
+					English:    PublicationAffixes{Suffix: "Dry flat", SuffixOn: true},
+					Portuguese: PublicationAffixes{Prefix: "Info", PrefixOn: true},
+					Replace:    true, Find: "Cotton", With: "Linen",
+				}}
+				saved, e := s.PublicationRules(ctx, owner, store, &change)
+				if e != nil || saved.Revision != 1 {
+					t.Fatalf("save rules: %v %v", saved, e)
+				}
+				if _, e = s.PublicationRules(ctx, owner, store, &change); !errors.Is(e, ErrPublicationConflict) {
+					t.Fatal("stale save accepted")
+				}
+				if _, e = s.PublicationRules(ctx, store, store, nil); !errors.Is(e, ErrPublicationConflict) {
+					t.Fatal("other owner read rules")
+				}
+				var staleRules PublicationInputError
+				if _, e = s.SubmitPublication(ctx, owner, p, in); !errors.As(e, &staleRules) || posts.Load() != 0 {
+					t.Fatal("stale submit accepted")
+				}
+				stock, brand := 0, "TestBrand"
+				in.Stock, in.Brand, in.RulesRevision = &stock, &brand, saved.Revision
+			}
 			if scenario.name == "published_snapshot_import" {
 				// The synthetic approval below is a test-only prerequisite
 				// of the ordinary publication service, not imported authority.
@@ -902,6 +937,34 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestPublicationRulesOriginalPreserved(t *testing.T) {
+	stock, override, brand := 9, 0, "Updated"
+	original := collections.ListingFields{CategoryID: "CBT1", Titles: collections.LocalizedTitles{English: "A+B A+B"}, Descriptions: &collections.LocalizedDescriptions{English: "A+B", Spanish: "Texto"},
+		CategoryAttributes: &[]collections.ListingCategoryAttribute{{CategoryID: "CBT1", ID: "BRAND", ValueID: "old"}},
+		Variants:           &[]collections.ListingVariant{{AvailableQuantity: &stock}, {}}}
+	rules := PublicationCopyRules{Replace: true, Find: "A+B", With: "$1", TitleOnly: true, Title: PublicationAffixes{PrefixOn: true, Prefix: "A+B"}, Spanish: PublicationAffixes{SuffixOn: true, Suffix: "Fin"}, Portuguese: PublicationAffixes{PrefixOn: true, Prefix: "Do not fabricate"}}
+	before, _ := json.Marshal(original)
+	for i := 0; i < 2; i++ {
+		got, err := rules.apply(original, PublicationConfirmation{Brand: &brand, Stock: &override})
+		if err != nil || got.Titles.English != "A+B $1 $1" || got.Descriptions.English != "A+B" || got.Descriptions.Spanish != "Texto\nFin" || got.Descriptions.Portuguese != "" ||
+			*(*got.Variants)[0].AvailableQuantity != 0 || *(*got.Variants)[1].AvailableQuantity != 0 || (*got.CategoryAttributes)[0].ValueID != "" {
+			t.Fatalf("override failed %+v %v", got, err)
+		}
+	}
+	after, _ := json.Marshal(original)
+	if !bytes.Equal(before, after) {
+		t.Fatal("source mutated")
+	}
+	override = -1
+	if _, err := rules.apply(original, PublicationConfirmation{Stock: &override}); err == nil {
+		t.Fatal("negative stock")
+	}
+	brand = " "
+	if _, err := rules.apply(original, PublicationConfirmation{Brand: &brand}); err == nil {
+		t.Fatal("blank brand")
 	}
 }
 

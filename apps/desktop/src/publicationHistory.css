@@ -81,6 +81,11 @@
 .up-queue footer,.up-targets { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }
 .up-queue footer { padding-top:14px; border-top:1px solid var(--ui-outline); }
 .up-targets strong { width:100%; }
+.up-rules { margin:14px 0; padding:12px 0; border-block:1px solid var(--ui-outline); }
+.up-rule-pair { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,195px),1fr)); gap:12px; margin:8px 0 12px; }
+.up-rule-pair :is(input:not([type=checkbox]),textarea) { display:block; box-sizing:border-box; width:100%; min-width:0; margin-top:4px; padding:7px 9px; border:1px solid var(--ui-outline); border-radius:6px; color:inherit; background:transparent; font:inherit; }
+.up-rule-pair :is(input,textarea):disabled { opacity:.55; }
+.up-rule-pair textarea { resize:vertical; }
 .up-targets button[aria-pressed=true] { border-color:var(--ui-accent); color:var(--ui-accent-text); background:var(--ui-selection); }
 @media(max-width:680px) {
   .up-queue { grid-template-columns:minmax(0,1fr); }

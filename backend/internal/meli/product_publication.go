@@ -30,10 +30,13 @@ var (
 type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
-	StoreID   string                `json:"store_id"`
-	Site      string                `json:"site_id"`
-	Revision  int64                 `json:"expected_revision"`
-	TitleMode publication.TitleMode `json:"title_mode"`
+	RulesRevision int64                 `json:"rules_revision"`
+	Stock         *int                  `json:"stock_override"`
+	Brand         *string               `json:"brand_override"`
+	StoreID       string                `json:"store_id"`
+	Site          string                `json:"site_id"`
+	Revision      int64                 `json:"expected_revision"`
+	TitleMode     publication.TitleMode `json:"title_mode"`
 }
 
 type PublicationTarget struct {
@@ -219,6 +222,17 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 	if auth.SellerID != approval.parent || child != approval.child {
 		return PublicationResult{}, ErrPublicationNotReady
 	}
+	settings, err := s.PublicationRules(preflight, owner, in.StoreID, nil)
+	if err != nil {
+		return PublicationResult{}, err
+	}
+	if settings.Revision != in.RulesRevision || !settings.Valid() {
+		return PublicationResult{}, PublicationInputError{errors.New("店铺文案规则已变化，请重新读取规则并核对后再提交")}
+	}
+	p.ListingFields, err = settings.Rules.apply(p.ListingFields, in)
+	if err != nil {
+		return PublicationResult{}, err
+	}
 	if err := validatePublicationDraft(p.ListingFields, in); err != nil {
 		return PublicationResult{}, err
 	}
@@ -294,8 +308,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
  AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
- AND access_token_expires_at>clock_timestamp()
- FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON)).Scan(&lockedStore)
+ AND access_token_expires_at>clock_timestamp() AND publication_rules_revision=$6
+ FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON), in.RulesRevision).Scan(&lockedStore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return publicationAttempt{}, ErrPublicationConflict
 	}
@@ -677,6 +691,12 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 	}
 	if len(technical) != 0 {
 		return publication.Prepared{}, ErrPublicationNotReady
+	}
+	if in.Brand != nil {
+		brand := fields["BRAND"]
+		if brand.Type != "string" || brand.Hierarchy == "CHILD_PK" {
+			return publication.Prepared{}, PublicationInputError{errors.New("该类目不支持自由填写品牌，请关闭品牌替换并使用官方属性")}
+		}
 	}
 	packageAttributes, err := buildPackagePublicationAttributes(f, fields)
 	if err != nil {

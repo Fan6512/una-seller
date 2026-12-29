@@ -148,8 +148,20 @@ const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent
 export function getPublicationTargets(id: string, signal: AbortSignal) {
   return request<{ targets: ProductPublicationTarget[]; records?:ProductPublicationRecord[] }>(publicationPath(id), signal);
 }
+export type PublicationAffixes={prefix:string;suffix:string;prefix_on:boolean;suffix_on:boolean};
+export type PublicationRules={
+  revision:number;
+  rules:Record<"title"|"en"|"pt"|"es",PublicationAffixes> & {replace:boolean;find:string;with:string;title_only:boolean};
+};
+export async function storePublicationRules(store:string, signal:AbortSignal, change?:PublicationRules){
+  const result=await request<PublicationRules>("/api/v1/account/publication-rules?store_id="+encodeURIComponent(store),
+    signal,change?"PUT":"GET",change);
+  if(!Number.isSafeInteger(result?.revision)||result.revision<0||!result.rules?.title||!result.rules.en||!result.rules.es||!result.rules.pt||
+      (change&&result.revision!==change.revision+1))throw new Error("无法确认店铺规则，请重新读取");
+  return result;
+}
 export function confirmPublication(id: string, target: ProductPublicationTarget, signal: AbortSignal,
-  confirmation?: { expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
+  confirmation?: { rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });
