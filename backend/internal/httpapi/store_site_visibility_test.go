@@ -132,6 +132,40 @@ VALUES ($1,gen_random_uuid()::text,'[{"site_id":"MLB"}]'::jsonb,'verified','disc
 	list(meli.HiddenStoreSite{StoreID: store, SiteID: "MLB"})
 	write(true)
 	list()
+	t.Run("publication rules", func(t *testing.T) {
+		const body = `{"revision":0,"rules":{"title":{"prefix_on":true,"prefix":"Sport"},"es":{"suffix_on":true,"suffix":"Azul"}}}`
+		call := func(handler http.Handler, method, body string, status int) string {
+			t.Helper()
+			req := httptest.NewRequest(method, "/api/v1/account/publication-rules?store_id="+store, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer fixture")
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			if w.Code != status || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("publication settings %d: %s", w.Code, w.Body)
+			}
+			return w.Body.String()
+		}
+		call(h, "PUT", body, 409)
+		if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='connected',access_token_ciphertext='x',refresh_token_ciphertext='y',access_token_expires_at=now()+interval '1 hour' WHERE id=$1`, store); err != nil {
+			t.Fatal(err)
+		}
+		call(h, "PUT", `{"rules":{"replace":true}}`, 400)
+		call(h, "PUT", `{"rules":{"stock_override":10}}`, 400)
+		call(h, "PUT", body+"{}", 400)
+		call(h, "PUT", body, 200)
+		call(h, "PUT", body, 409)
+		other := HandlerWithCollections(&collections.Store{}, stubVerifier{id: "9f25a96b-321b-411b-bc4a-99fa9c65bf42"}, svc)
+		call(other, "GET", "", 409)
+		call(other, "PUT", strings.Replace(body, "revision\":0", "revision\":1", 1), 409)
+		var got meli.StorePublicationRules
+		if err := json.Unmarshal([]byte(call(h, "GET", "", 200)), &got); err != nil || got.Revision != 1 || got.Rules == nil || got.Rules.Title.Prefix != "Sport" || got.Rules.Spanish.Suffix != "Azul" {
+			t.Fatalf("rules readback %v: %+v", err, got)
+		}
+		if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET status='disconnected',access_token_ciphertext=NULL,refresh_token_ciphertext=NULL,access_token_expires_at=NULL WHERE id=$1`, store); err != nil {
+			t.Fatal(err)
+		}
+	})
 	t.Run("operation settings owner scope and independent assignment", func(t *testing.T) {
 		put := func(handler http.Handler, setting string, enabled bool, wantStatus int, want meli.StoreOperationSettings) {
 			t.Helper()

@@ -4,7 +4,8 @@ import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { createFeedback } from "/src/operationFeedback.ts";
 
 // Same actual React/Vite/Chrome fixture as publication history. Never fetch a real API.
-export async function exerciseProductTrash({root,wait,assert,button,flushSync}) {
+export async function exerciseProductTrash({root,wait,assert,button,flushSync,emptyRules}) {
+  const saved=new Map();
   window.addEventListener("error",e=>document.body.append(" fixture window error: "+(e.error?.stack??e.message)));
   let archived=false,revision=1;
   const writes=[];
@@ -18,6 +19,15 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
     created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z"});
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
+    if(u.pathname==="/api/v1/account/publication-rules"){
+      const shop=u.searchParams.get("store_id");
+      if(options.method==="PUT"){
+        const data=JSON.parse(options.body);
+        assert(shop==="fixture"&&data.revision===0&&data.rules.title.prefix==="Fresh"&&!options.body.includes("TestBrand"),"incorrect persistent settings");
+        saved.set(shop,{...data,revision:1});
+      }
+      return Response.json(saved.get(shop)??emptyRules);
+    }
     if(u.pathname==="/api/v1/products" && options.method==="GET"){
       listReads++;const visible=(u.searchParams.get("view")==="trash")===archived;
       return Response.json({items:visible?[row()]:[],total:visible?1:0});
@@ -45,6 +55,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
       ],records:[]});
       if (document.querySelector(".up-page")) {
         const body=JSON.parse(options.body);
+        assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
         pageWrites.push([body.store_id,body.site_id]);
         return Response.json({site_id:"MLB",state:"success",variants:[],pending:[]});
       }
@@ -82,6 +93,25 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   choose("fixture");
   assert(sites()[1].checked&&!sites()[2].checked&&!publishRequests,"unexpected restored selection or write");
   assert(!pageWrites.length,"selection dispatched a create");
+  const field=label=>document.querySelector('.up-rules input[aria-label="'+label+'"]');
+  const type=(label,value)=>flushSync(()=>{
+    const el=field(label);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,value);
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  await wait(()=>field("标题前缀"),"rules not read");
+  for(const el of [...document.querySelectorAll(".up-rules input[type=checkbox]")].slice(0,3))flushSync(()=>el.click());
+  type("每个变体库存","0");type("替换品牌","TestBrand");type("标题前缀","Fresh");
+  assert(button("确认上传").disabled&&!button("保存店铺规则").disabled,"unsaved rules accepted");
+  choose("second");
+  await wait(()=>field("标题前缀")?.value==="","title leaked");
+  assert(field("每个变体库存").value==="0"&&field("替换品牌").value==="TestBrand","round settings lost");
+  choose("fixture");
+  assert(field("标题前缀").value==="Fresh","draft lost");
+  flushSync(()=>button("保存店铺规则").click());
+  await wait(()=>saved.size===1&&button("保存店铺规则").disabled&&!storeSelect().disabled,"store save missing");
+  flushSync(()=>button("重新读取规则").click());
+  await wait(()=>field("标题前缀")?.value==="Fresh"&&document.body.textContent.includes("Fresh Cleaner 200ml"),"saved title not restored");
   flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
   flushSync(()=>button("确认上传").click());
   assert(!pageWrites.length,"cancelled confirmation wrote");

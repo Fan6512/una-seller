@@ -191,6 +191,9 @@ var storeUnbindSQL string
 //go:embed 0061_product_number_archive.sql
 var productNumberArchiveSQL string
 
+//go:embed 0062_store_publication_rules.sql
+var storePublicationRulesSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -464,6 +467,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, productNumberArchiveSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply product number and archive: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, storePublicationRulesSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply store publication rules: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

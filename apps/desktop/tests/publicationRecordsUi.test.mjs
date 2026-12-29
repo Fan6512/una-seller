@@ -20,8 +20,11 @@ const button=text=>[...document.querySelectorAll("button")].find(b=>b.textConten
 const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"MLB",logistic_type:"remote",state:"confirmed_not_created",scope_current:true,submitted_at:"2026-11-21T00:00:00Z",platform_http_status:400,platform_error_code:"body.required_fields"}];
 let historyCalls=[], failHistory=false;
 let posts=0,reads=0,pending=false,manualExercise=false;
+const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
+const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
  if(String(url).includes("/api/v1/products/publication-records?") && opt.method==="GET"){
   const params=new URL(url,location.href).searchParams;
   historyCalls.push(params);
@@ -153,6 +156,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  let retryWrites=0,stale=true,accept=false;
  window.confirm=()=>accept;
  window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
    const path=new URL(String(url),location.href).pathname;
    if(path.endsWith("/publication-records"))return Response.json({records:historyRows,more:false});
    if(path.endsWith("/products/p"))return Response.json({...product,title:"Retry item",revision:3});
@@ -179,7 +183,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>document.querySelector("dialog[open] .una-dialog-header button").click());
  await wait(()=>retryBoxes().length===1&&!retryBoxes()[0].checked,"close must refresh");
  enter();
- await wait(()=>button("确认上传"),"approved retry target missing");
+ await wait(()=>button("确认上传")&&button("保存店铺规则"),"approved retry target missing");
  assert(document.querySelectorAll(".up-targets button").length===1&&!retryWrites,"retry switched stores or auto-posted");
  flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
  flushSync(()=>button("确认上传").click());
@@ -190,7 +194,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>button("查看刊登记录").click());
  await wait(()=>!document.querySelector("dialog[open]")&&retryBoxes().length===1,"return to history failed");
  window.fetch=originalFetch;
- await (await import("/tests/fixtures/productTrash.exercise.mjs")).exerciseProductTrash({root,wait,assert,button,flushSync});
+ await (await import("/tests/fixtures/productTrash.exercise.mjs")).exerciseProductTrash({root,wait,assert,button,flushSync,emptyRules});
  document.body.dataset.result="pass";
 })().catch(e=>{document.body.dataset.result="fail";document.body.append(String(e.stack||e))});
 `;
