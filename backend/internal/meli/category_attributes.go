@@ -20,6 +20,8 @@ var categoryIDPattern = regexp.MustCompile(`^[A-Z]{3}[0-9]{1,15}$`)
 type CategoryPathNode = cbtcategory.PathNode
 
 type CategoryRules struct {
+	chartRequired             bool
+	otherSpecial              bool
 	Translations              map[string]string  `json:"translations_zh,omitempty"`
 	CategoryID                string             `json:"category_id"`
 	Attributes                json.RawMessage    `json:"attributes"`
@@ -135,7 +137,13 @@ func (s *Service) readCBTTechnicalRequirements(ctx context.Context, token string
 	seen := make(map[string]bool)
 	for _, group := range *spec.Groups {
 		for _, component := range group.Components {
-			if strings.Contains(component.Type, "SIZE") || strings.Contains(component.Type, "VARIATION") {
+			chartComponent := component.Type == "SIZE_GRID" || component.Type == "SIZE_CHART"
+			if chartComponent {
+				result.chartRequired = true
+				result.SpecialRequirements = true
+			}
+			if strings.Contains(component.Type, "VARIATION") || (strings.Contains(component.Type, "SIZE") && !chartComponent) {
+				result.otherSpecial = true
 				result.SpecialRequirements = true
 			}
 			for _, field := range component.Attributes {
@@ -152,7 +160,18 @@ func (s *Service) readCBTTechnicalRequirements(ctx context.Context, token string
 							}
 							seen[field.ID] = true
 						}
-					case "conditional_required", "variation_attribute", "allow_variations", "size_grid_required":
+					case "size_grid_required":
+						result.chartRequired = true
+						result.SpecialRequirements = true
+					case "variation_attribute", "allow_variations":
+						if field.ID == "SIZE" || field.ID == "SIZE_GRID_ROW_ID" {
+							result.chartRequired = true
+						} else {
+							result.otherSpecial = true
+						}
+						result.SpecialRequirements = true
+					case "conditional_required":
+						result.otherSpecial = true
 						result.SpecialRequirements = true
 					}
 				}

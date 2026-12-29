@@ -331,7 +331,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 			meli.PublicationConfirmation
 			Verify bool `json:"verify"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
 			writeError(w, 400, "invalid publication JSON")
@@ -339,7 +339,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 		var result meli.PublicationResult
 		if input.Verify {
-			if input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 {
+			if input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil {
 				writeError(w, 400, "invalid verification request")
 				return
 			}

@@ -1,6 +1,7 @@
 import { ProductPagination, lastProductPageOffset, validProductTotal } from "./ProductPagination";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "./productDraftStore";
+import SizeCharts,{type ChartState} from "./SizeCharts";
 import CopyImageWall from "./CopyImageWall";
 import { ProductImage } from "./ProductImage";
 import { Dialog, SegmentedControl } from "./uiInteractions";
@@ -399,12 +400,13 @@ type RoundOverrides={stockOn:boolean;stock:string;brandOn:boolean;brand:string};
 const initialOverrides:RoundOverrides={stockOn:false,stock:"",brandOn:false,brand:""};
 type RuleDraft={data:PublicationRules;dirty:boolean};
 function usePublicationOptions(){
+  const [charts,setCharts]=useState<Record<string,ChartState>>({});
   const {accountEpoch}=useTitlePreference();
   const [round,setRound]=useState({accountEpoch,values:initialOverrides});
   const overrides=round.accountEpoch===accountEpoch?round.values:initialOverrides;
   const setOverrides=(values:RoundOverrides)=>setRound({accountEpoch,values});
   const [drafts,setDrafts]=useState<Record<string,RuleDraft>>({});
-  return {overrides,setOverrides,drafts,setDrafts};
+  return {overrides,setOverrides,drafts,setDrafts,charts,setCharts};
 }
 
 function PublicationOptions({draft,update,save,reload,locked,error,options}:{
@@ -526,7 +528,16 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   };
   const overrideError=overrides.stockOn&&(!/^\d+$/.test(overrides.stock)||Number(overrides.stock)>2147483647)
     ?"请填写 0 至 2147483647 的整数库存":overrides.brandOn&&!overrides.brand.trim()?"请填写真实品牌":"";
-  const rulesBlocked=!draft||draft.dirty||!!ruleMessage||!!overrideError;
+  const brand=overrides.brandOn?overrides.brand.trim():undefined;
+  const chartKey=JSON.stringify([rulesKey,product.id,product.revision,brand]);
+  const chartState=options.charts[chartKey]??{};
+  const chartSites=destination?.sites??(target?[target.site_id]:[]);
+  const chart=chartState.selection;
+  const table=chartState.catalog?.charts.find(c=>c.id===chart?.id);
+  const variants=product.listing_fields.variants;
+  const invalidChart=chart&&(variants?.length?variants.map(v=>v.variant_id):["single"]).some(key=>
+    !key||!table?.rows?.some(r=>r.id===chart.rows[key]&&(!r.sites?.length||chartSites.every(s=>r.sites?.includes(s)))));
+  const rulesBlocked=!!invalidChart||!!chartState.draft||!draft||draft.dirty||!!ruleMessage||!!overrideError;
   const previewTitle=(text?:string)=>{
     const r=draft?.data.rules;
     if(!text||!r)return text;
@@ -578,7 +589,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     if(!target.state&&!selectedMode&&(livePreference.phase!=="ready"||livePreference.mode!==mode))return;
     const createInput=target.state||!mode?undefined:{expected_revision:product.revision,title_mode:mode,rules_revision:draft.data.revision,
       stock_override:overrides.stockOn?Number(overrides.stock):undefined,
-      brand_override:overrides.brandOn?overrides.brand.trim():undefined};
+      brand_override:brand,chart};
     if(!target.state&&!window.confirm("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+marketplaceSiteLabel(target.site_id)+" / 自发货？"))return;
     if(onMutation&&!onMutation(true))return;
     const selectedKey=key(target);
@@ -688,6 +699,12 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           setReloadRules(n=>n+1);
         }}/>
       {overrideError&&<p role="alert">{overrideError}</p>}
+      <SizeCharts key={chartKey} product={product} store={store} storeName={stores.get(store)??target?.store_name??store}
+        sites={chartSites} brand={brand} state={chartState} locked={busy||loading||suspended||disabled||staleRevision||brand===""}
+        change={next=>options.setCharts(old=>({...old,[chartKey]:next}))}
+        mutation={start=>{if(onMutation&&!onMutation(start))return false;setBusy(start);return true;}}/>
+      {invalidChart&&<p role="alert">请为每个规格选择适用于当前站点的尺码行。</p>}
+      {chartState.draft&&<p>请先完成或取消尺码表新建。</p>}
     </>}
     {target&&!target.state&&<>
       {complete ? <div>

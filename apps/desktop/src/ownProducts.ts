@@ -160,8 +160,22 @@ export async function storePublicationRules(store:string, signal:AbortSignal, ch
       (change&&result.revision!==change.revision+1))throw new Error("无法确认店铺规则，请重新读取");
   return result;
 }
+type ChartValue={id?:string;name:string;struct?:{number:number;unit:string}};
+type ChartAttribute={id:string;values:ChartValue[]};
+export type SizeChart={id:string;names:Record<string,string>;type:string;measure_type:string;main_attribute_id:string;
+  attributes:ChartAttribute[];rows:{id:string;sites?:string[];attributes:ChartAttribute[]}[]};
+export type ChartCatalog={domain:string;creation_issue?:string;limit:number;created?:string;headers:ChartAttribute[];charts:SizeChart[];
+  fields:{id:string;name:string;value_type:string;tags:string[];default_unit_id:string;values:ChartValue[]|null}[]};
+export type ChartDraft={name:string;main:string;measure:string;rows:Record<string,string>[]};
+export type ChartSelection={id:string;rows:Record<string,string>};
+export function productCharts(id:string,signal:AbortSignal,input:{
+  store_id:string;sites:string[];expected_revision:number;brand_override?:string;create?:ChartDraft;
+}){
+  return request<ChartCatalog>("/api/v1/products/"+encodeURIComponent(id)+"/size-charts",signal,"POST",input,!input.create);
+}
+
 export function confirmPublication(id: string, target: ProductPublicationTarget, signal: AbortSignal,
-  confirmation?: { rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
+  confirmation?: { chart?:ChartSelection; rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });
