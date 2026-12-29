@@ -1225,7 +1225,7 @@ func (s *Service) VerifyPublication(ctx context.Context, owner, product, store, 
 	_, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET
  verification=CASE WHEN $3='empty' AND verification IN ('empty','missing') AND checked_at<=now()-interval '1 minute' THEN 'missing'
  WHEN $3='empty' AND verification='missing' THEN 'missing' ELSE $3 END,
- checked_at=now(),verify_after=now()+CASE WHEN verify_count<=1 THEN interval '2 minutes' WHEN verify_count=2 THEN interval '10 minutes' ELSE interval '1 hour' END
+ checked_at=CASE WHEN $3='empty' AND verification='empty' THEN COALESCE(checked_at,now()) ELSE now() END,verify_after=now()+CASE WHEN verify_count<=1 THEN interval '2 minutes' WHEN verify_count=2 THEN interval '10 minutes' ELSE interval '1 hour' END
  WHERE request_id=$1 AND owner_user_id=$2 AND released_at IS NULL AND state='pending_verify' AND site_errors='{}' AND retry_version=$4`, a.id, owner, reason, a.retryVersion)
 	return result, err
 }

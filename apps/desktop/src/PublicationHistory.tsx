@@ -4,15 +4,15 @@ import { publicationJobs, queuePublication, type PublicationJob, retryPublicatio
 import { publicationRecordLabel } from "./publicationRecords";
 import { ProductImage } from "./ProductImage";
 import { marketDetails, PublicationMarketDetails } from "./PublicationMarketDetails";
-import { PublicationQueue } from "./OwnProductsPage";
+import OwnProductsPage, { PublicationQueue } from "./OwnProductsPage";
 import { Button, Checkbox, Input } from "./ui";
-import { SegmentedControl } from "./uiInteractions";
+import { Dialog, SegmentedControl } from "./uiInteractions";
 import { marketplaceScopeLabel } from "./marketplaceLabels";
 import "./publicationHistory.css";
 
 type Page = Awaited<ReturnType<typeof publicationHistory>>;
 
-type Props = { open: (id: string, guard: () => boolean) => void };
+type Props = { edit?:(record:HistoryRecord)=>void; open: (id: string, guard: () => boolean) => void };
 const filters = [
   { id: "", label: "全部" }, { id: "publishing", label: "刊登中" },
   { id: "success", label: "刊登成功" }, { id:"failed",label:"刊登失败" },
@@ -24,16 +24,17 @@ function canRetry(r: HistoryRecord) {
     Boolean(r.product_id && r.store_id && r.site_id && r.request_id && r.parent_seller_id && r.site_seller_id);
 }
 
-function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
+function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props & {
   refresh:()=>void; record: HistoryRecord; selected: boolean; toggle: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [progress,setProgress]=useState("");
+  const [working,setWorking]=useState(false);
   const failures=Object.entries(r.site_errors??{});
   const retry=r.state==="site_failed"&&failures.length>0;
   async function reconcile(add:boolean){
-    if(progress||add&&!window.confirm("确认仅补刊 "+r.store_name+" · "+r.site_id+" 的 "+failures.length+" 个失败变体？将沿用原刊登条件。"))return;
-    setProgress("处理中…");
+    if(working||add&&!window.confirm("确认仅补刊 "+r.store_name+" · "+r.site_id+" 的 "+failures.length+" 个失败变体？将沿用原刊登条件。"))return;
+    setWorking(true);setProgress("处理中…");
     const signal=AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]);
     try{
       const result=add?await retryPublicationSite(r,signal):await confirmPublication(r.product_id,r,signal);
@@ -42,14 +43,14 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
       refresh();
     }catch(e){
       setProgress((e instanceof Error?e.message:"操作未确认")+"，请刷新记录并核实结果。");
-    }
+    }finally{setWorking(false);}
   }
   const detailsId = useId();
-  const show = () => open(r.product_id, () => true);
+  const show = () => edit&&["site_failed","confirmed_not_created","not_submitted","failed_locked"].includes(r.state)?edit(r):open(r.product_id, () => true);
   const status=r.platform_http_status??0;
   const checks:Record<string,string>={
     empty:"按本站卖家和变体 SKU 查询无结果，需再次核实",
-    missing:"多次按本站卖家和未确认变体 SKU 查询均无结果。为避免重复刊登，仅可核实",
+    missing:"多次按本站卖家和未确认变体 SKU 查询均无结果。仅空查不能解除防重锁，请核对平台并保留未创建凭据，确认未创建后可重新上架",
     limited:"平台查询限频（HTTP 429），自动核实已停止，请稍后手动重新提交核实",
     timeout:"平台查询超时，自动核实已停止，请稍后手动重新提交核实",
     authorization:"无法核实店铺授权或站点卖家，请检查店铺连接",
@@ -90,14 +91,15 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
       <td><strong>{label}</strong>
         {r.skip_reason&&<small className="history-warning">{r.skip_reason}</small>}
         {reason && <small className="history-warning">{reason}</small>}
+        {pending&&!r.verification&&(r.checks??0)>=5&&<small>已达到自动核实上限，请手动核实结果。</small>}
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>
       <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||pending)&&<>
-        {retry&&!r.single_site_failure&&<Button size="compact" disabled={!!progress} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
-        <Button size="compact" variant="ghost" disabled={!!progress} onClick={()=>void reconcile(false)}>{failed?"重新提交核实":"核实结果"}</Button>
+        {retry&&!r.single_site_failure&&<Button size="compact" disabled={working} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
+        <Button size="compact" variant="ghost" disabled={working} onClick={()=>void reconcile(false)}>{failed?"重新提交核实":"核实结果"}</Button>
       </>}<Button size="compact" variant="ghost" aria-expanded={expanded}
         aria-controls={expanded ? detailsId : undefined} aria-label={(expanded ? "收起" : "查看") + title + "的刊登明细"}
         onDoubleClick={e => e.stopPropagation()} onClick={() => setExpanded(value => !value)}>
@@ -177,7 +179,29 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
   </section>;
 }
 
-export default function PublicationHistory({open}: Props) {
+type Editor = Pick<React.ComponentProps<typeof OwnProductsPage>,"onRegisterSave"|"onDirtyChange"|"onRequestLeave"|"copyTaskStore">;
+export default function PublicationHistory({open,editor}: Props & {editor?:Editor}) {
+  const [editing,setEditing]=useState<HistoryRecord>();
+  const [locked,setLocked]=useState(false);
+  const [sending,setSending]=useState(false);
+  const [failure,setFailure]=useState("");
+  function closeEditor(){
+    if(!editor||locked||sending)return;
+    editor.onRequestLeave(()=>{setEditing(undefined);setFailure("");move(0);});
+  }
+  async function resubmit(r:HistoryRecord,revision:number){
+    if(locked||sending||failure)return;
+    if(canRetry(r)){setEditing(undefined);setQueue([r]);return;}
+    if(r.generation==null||!r.batch_id||r.state!=="not_submitted")return;
+    if(!window.confirm("确认沿用原批次设置，仅重新刊登 "+(r.product_number||r.product_title)+" · "+r.store_name+" · "+r.site_id+"（版本 "+revision+"）？"))return;
+    setSending(true);setFailure("");
+    try{
+      await queuePublication({batch_id:r.batch_id,retry:[{product_id:r.product_id,generation:r.generation,revision,sites:{[r.site_id]:-1}}]},
+        AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
+      setEditing(undefined);move(0);
+    }catch{setFailure("未能确认重提结果，请关闭详情并刷新原批次，核对版本和站点后再操作。");}
+    finally{setSending(false);}
+  }
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState({query:"",state:"",offset:0});
   const [page,setPage] = useState<Page>();
@@ -217,6 +241,15 @@ export default function PublicationHistory({open}: Props) {
 
   const move = (delta:number)=>search(filter.state,filter.offset+delta,filter.query);
   return <section className="publication-history" aria-label="刊登记录">
+    {editing&&editor&&<Dialog open title={"修改原商品 · "+editing.store_name+" / "+editing.site_id}
+      closeDisabled={locked||sending} onRequestClose={closeEditor}
+      onUnavailable={()=>{setEditing(undefined);open(editing.product_id,()=>true);}}
+      onCloseFailure={()=>setFailure("无法关闭商品详情，请重试")}>
+      {failure&&<p role="alert">{failure}</p>}
+      <OwnProductsPage {...editor} initialSelectedId={editing.product_id}
+        recovery={{record:editing,lock:setLocked,busy:sending||!!failure,retry:canRetry(editing)||(editing.state==="not_submitted"&&editing.generation!=null&&editing.batch_id)
+          ?revision=>void resubmit(editing,revision):undefined}}/>
+    </Dialog>}
     {queue.length>0 && <PublicationQueue items={queue.map(retry=>({id:retry.product_id,title:retry.product_title,retry}))}
       close={()=>{setQueue([]);move(0);}} viewRecords={()=>{setQueue([]);setQuery("");search("",0,"");}}
       edit={id=>{setQueue([]);open(id,()=>true);}}/>}
@@ -244,7 +277,7 @@ export default function PublicationHistory({open}: Props) {
       : !page.records.length ? <p role="status">{filter.query || filter.state ? "没有匹配的刊登记录" : "本页暂无刊登记录"}</p>
       : <div className="history-scroll" tabIndex={0} role="region" aria-label="刊登明细">
         <table><thead><tr><th>商品</th><th>店铺 / 站点</th><th>提交结果</th><th>提交时间</th><th>操作</th></tr></thead>
-          <tbody>{page.records.map(record => <HistoryRow refresh={()=>move(0)} key={record.request_id} record={record} open={open}
+          <tbody>{page.records.map(record => <HistoryRow refresh={()=>move(0)} key={record.request_id} record={record} open={open} edit={editor?r=>{setFailure("");setEditing(r);}:undefined}
             selected={checked.includes(record.request_id)}
             toggle={()=>setChecked(ids=>ids.includes(record.request_id)?ids.filter(id=>id!==record.request_id):[...ids,record.request_id])}/>)}</tbody>
         </table></div>}

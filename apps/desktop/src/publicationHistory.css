@@ -1,17 +1,17 @@
 .publication-history { min-width:0; font-variant-numeric:tabular-nums; }
-.publication-history form, .history-filters, .publication-history footer {
+.history-filters form, .history-filters, .publication-history > footer {
   display:flex; flex-wrap:wrap; align-items:center; gap:8px;
 }
-.publication-history form { flex:1 1 435px; max-width:540px; min-width:0; }
-.publication-history form .una-input { flex:1 1 190px; min-width:0; }
+.history-filters form { flex:1 1 435px; max-width:540px; min-width:0; }
+.history-filters form .una-input { flex:1 1 190px; min-width:0; }
 .history-filters { justify-content:space-between; margin-bottom:14px; }
 .publication-batches { margin-bottom:12px; max-height:32vh; overflow:auto; font-size:13px; overflow-wrap:anywhere; }
 .publication-batches summary { cursor:pointer; padding:7px 0; border-bottom:1px solid var(--ui-outline); }
 .publication-batches details > div { padding:4px 12px; color:var(--ui-muted); }
 .publication-batches .history-retry { margin-bottom:0; }
 .history-query { font-size:12px; color:var(--ui-muted); overflow-wrap:anywhere; }
-.publication-history footer > span { margin-right:auto; color:var(--ui-muted); }
-.publication-history footer { justify-content:flex-end; margin-top:14px; font-size:12px; }
+.publication-history > footer > span { margin-right:auto; color:var(--ui-muted); }
+.publication-history > footer { justify-content:flex-end; margin-top:14px; font-size:12px; }
 .publication-history .history-scroll { overflow:auto; max-height:max(320px,calc(100vh - 208px)); }
 .publication-history table { width:100%; min-width:740px; table-layout:fixed; border-spacing:0; text-align:left; font-size:13px; line-height:1.5; }
 .publication-history :is(td,th) { padding:11px 12px; border-bottom:1px solid var(--ui-outline); overflow-wrap:anywhere; }
@@ -103,3 +103,7 @@
 .up-chart-scroll table { width:100%; border-collapse:collapse; }
 .up-chart-scroll :is(th,td) { padding:6px; text-align:left; border-bottom:1px solid var(--ui-outline); }
 .up-chart-scroll :is(input,select) { width:130px; }
+
+.una-dialog:has(.history-editor) { width:min(1080px,96vw); max-width:96vw; }
+.una-dialog:has(.history-editor) .una-dialog-body { min-height:0; overflow:auto; }
+.history-editor .detail-pane { min-width:0; height:min(76vh,920px); overflow:auto; }

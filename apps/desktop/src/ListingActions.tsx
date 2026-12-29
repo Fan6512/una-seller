@@ -22,7 +22,8 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
   const [targets,setTargets]=useState<Listing[]>([]);
   const [busy,setBusy]=useState(false);
   const [errors,setErrors]=useState<string[]>([]);
-  const [pending,setPending]=useState(false);
+  const [unresolved,setUnresolved]=useState<string[]>([]);
+  const pending=unresolved.length>0;
   const [pictures,setPictures]=useState<string[]>([]);
   const [picture,setPicture]=useState("");
   const item=targets[0];
@@ -32,7 +33,7 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
 
   function open(action:Kind){
     dialog.current?.querySelector("form")?.reset();
-    setErrors([]);setPending(false);setKind(action);setTargets(rows);
+    setErrors([]);setUnresolved([]);setKind(action);setTargets(rows);
     setPictures(rows[0]?.pictures?.flatMap(p=>p.id?[p.id]:[])??[]);
     setPicture("");
     dialog.current?.showModal();
@@ -65,9 +66,13 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
     if(busy||!targets.length)return;
     setBusy(true);
     const done:string[]=[],messages:string[]=[];
-    let waiting=false;
+    const waiting:string[]=[];
     const operation=verify?"verify":kind;
     for(const target of targets){
+      if(verify&&!unresolved.includes(target.id)){
+        messages.push(...errors.filter(message=>message.startsWith(target.id+" · ")));
+        continue;
+      }
       const payload={request_id:crypto.randomUUID(),site,logistic_type:logistic,kind:operation,confirm:impact,
         value:operation==="title"?draft?.title:operation==="description"?draft?.description:data.get("value")??undefined,
         package:operation==="package"?Object.fromEntries([...data.entries()].filter(([,v])=>v!=="")):undefined,
@@ -79,13 +84,13 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
           "POST",AbortSignal.timeout(35000),true,JSON.stringify(payload));
         if(result.state==="verified")done.push(target.id);
         if(result.message||result.state!=="verified")messages.push(target.id+" · "+(result.message||"结果未确认"));
-        if(result.state==="pending")waiting=true;
+        if(result.state==="pending")waiting.push(target.id);
       } catch {
         messages.push(target.id+" · 未能读取提交结果，请先核实，勿重复提交");
-        waiting=true;
+        waiting.push(target.id);
       }
     }
-    setBusy(false);setPending(waiting);setErrors(messages);
+    setBusy(false);setUnresolved(waiting);setErrors(messages);
     setTargets(targets.filter(t=>!done.includes(t.id)));
     if(!messages.length)dialog.current?.close();
     if(done.length)refresh(done);

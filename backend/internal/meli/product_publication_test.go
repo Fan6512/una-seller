@@ -867,6 +867,19 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal("retried success", e)
 					}
 					if scenario.name == "job_corrected" {
+						records, err := s.PublicationHistory(ctx, owner, "", "failed", 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						found := false
+						for _, r := range records {
+							if r.ProductID == product && r.Site == "MLM" && r.BatchID == product && r.Generation != nil && *r.Generation == 0 {
+								found = true
+							}
+						}
+						if !found {
+							t.Fatalf("missing original retry target %+v", records)
+						}
 						changeCategory()
 						retry.Retry[0].Revision = 2
 						retry.Retry[0].Sites = map[string]int{"MLM": -1}
@@ -1246,6 +1259,17 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 					if e != nil || len(records) != 1 || records[0].Verification != want || records[0].Guidance != "verify_only" || posts.Load() != 1 {
 						t.Fatalf("readback %v %+v", e, records)
+					}
+				}
+				if scenario.name == "lost_response" {
+					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET verify_count=5,verification='empty' WHERE request_id=$1`, read.RequestID); err != nil {
+						t.Fatal(err)
+					}
+					for _, filter := range []string{"publishing", "failed"} {
+						rows, err := s.PublicationHistory(ctx, owner, "", filter, 0)
+						if err != nil || filter == "publishing" && len(rows) != 0 || filter == "failed" && (len(rows) != 1 || rows[0].State != "failed_locked" || rows[0].Guidance != "verify_only") {
+							t.Fatalf("exhausted %s %+v %v", filter, rows, err)
+						}
 					}
 				}
 				recoverAttempt := func(up *string) error {

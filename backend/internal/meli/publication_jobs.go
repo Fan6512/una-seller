@@ -108,7 +108,7 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 			tag, e := tx.Exec(ctx, `WITH allowed AS (SELECT jsonb_object_agg(d.site,eligible) AS sites`+jobTargets+`
  WHERE j.owner_user_id=$1 AND j.batch_id=$2 AND j.own_product_id=$3 AND p.revision=$5 AND eligible IS NOT NULL)
  UPDATE app.cbt_publication_jobs SET done=false,lease=NULL,lease_until=NULL,generation=generation+1,
- settings=jsonb_set(settings,'{expected_revision}',to_jsonb($5::bigint)),targets=$6::jsonb,reasons='{}'
+ settings=jsonb_set(settings,'{expected_revision}',to_jsonb($5::bigint)),targets=$6::jsonb,reasons=reasons-ARRAY(SELECT jsonb_object_keys($6::jsonb))
  WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND generation=$4 AND done
  AND (SELECT sites FROM allowed) @> $6::jsonb`, owner, b.ID, r.Product, r.Generation, r.Revision, r.Sites)
 			if e != nil {

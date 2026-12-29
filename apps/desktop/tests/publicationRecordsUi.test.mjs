@@ -49,6 +49,7 @@ window.fetch=async(url,opt={})=>{
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
  return Response.json({targets:[target],records:pending?[...records,{request_id:"unknown-mx",store_id:"one",store_name:"Shop",site_id:"MLM",logistic_type:"remote",state:"pending_verify",scope_current:true,submitted_at:"2026-11-22T00:00:00Z"}]:records});
 };
+import {OperationFeedbackContext} from "/src/operationFeedbackContext.ts";
 const root=createRoot(document.querySelector("main")),product={id:"p",revision:1,listing_fields:{}};
 (async()=>{
  // Actual settings component: preserve the locally chosen radio while a
@@ -175,16 +176,26 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const rejectedSite={...failure,request_id:"mex",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
  for(const verification of ["limited","timeout","candidate"])historyRows.push({...failure,request_id:verification,state:"failed_locked",verification,platform_http_status:0,platform_error_code:""});
  historyRows.push(rejectedSite,{...failure,request_id:"held",state:"failed_locked",verification:"missing",platform_http_status:400,platform_error_code:"item.size_chart_resolution.domain_chart_mismatch"});
- historyRows.push({...failure,request_id:"blocked",state:"not_submitted",scope_current:false,site_id:"MLM",skip_reason:"MLM · CBT416197 · 美客多禁止刊登，请修改类目后重新刊登"});
- let siteCalls=0;
+ historyRows.push({...failure,request_id:"blocked",batch_id:"batch-block",generation:0,state:"not_submitted",scope_current:false,site_id:"MLM",skip_reason:"MLM · CBT416197 · 美客多禁止刊登，请修改类目后重新刊登"});
+ let siteCalls=0,queued,edited;
  let retryWrites=0,stale=true,accept=false;
  window.confirm=()=>accept;
  window.fetch=async(url,opt={})=>{
- if(String(url).includes("/products/publication-batches"))return Response.json({jobs:[]});
+ if(String(url).includes("/products/publication-batches")){
+   if(opt.method==="POST"){queued=JSON.parse(opt.body);return Response.json({batch_id:queued.batch_id});}
+   return Response.json({jobs:[]});
+ }
  if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
    const path=new URL(String(url),location.href).pathname;
    if(path.endsWith("/publication-records"))return Response.json({records:historyRows,more:false});
-   if(path.endsWith("/products/p"))return Response.json({...product,title:"Retry item",revision:3});
+   if(path.endsWith("/products/p")){
+     const item={...product,title:"Retry item",revision:3,description:"",notes:"",images:[],bullet_points:[],variants:[],source_title:"Sample",managed_copy_images:false};
+     if(opt.method==="PUT"){
+       edited=JSON.parse(opt.body);
+       return Response.json({product:{...item,...edited,revision:4}});
+     }
+     return Response.json(item);
+   }
    if(path.endsWith("/products/p/publication")){
      if(opt.method==="POST"){
        const body=JSON.parse(opt.body);
@@ -203,7 +214,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
    }
    throw Error("unexpected retry request");
  };
- flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"retry",open:()=>{}})));
+ flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:{}},React.createElement(PublicationHistory,{key:"retry",open:()=>{},editor:{onRegisterSave:()=>{},onDirtyChange:()=>{},onRequestLeave:fn=>fn()}}))));
  const retryBoxes=()=>[...document.querySelectorAll(".history-product input:enabled")];
  await wait(()=>retryBoxes().length===1,"unsafe retry selection");
  const blocked=document.querySelector('tr[data-state="not_submitted"]');
@@ -211,6 +222,26 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  assert(["平台查询限频","平台查询超时","查到同 SKU 商品"].every(text=>document.body.textContent.includes(text))&&document.querySelectorAll('tr[data-state="failed_locked"]').length===4&&button("重新提交核实"),"manual checks missing");
  assert(document.body.textContent.includes("尺码表与商品类目不匹配")&&document.body.textContent.includes("查询均无结果")&&document.querySelector('tr[data-state="failed_locked"] input').disabled,"missing verification evidence");
  assert(document.querySelectorAll('tr[data-state="site_failed"]').length===1&&button("仅补刊本站")&&document.body.textContent.includes("item.invalid"),"missing site failure");
+ flushSync(()=>blocked.querySelector(".history-title").click());
+ const submit=()=>button("重新刊登至 MLM");
+ await wait(()=>submit(),"original product missing");
+ assert(!document.querySelector(".history-editor .list-pane")&&!queued,"unexpected list or submission");
+ const notes=[...document.querySelectorAll(".history-editor label")].find(el=>el.textContent.includes("内部整理备注")).querySelector("textarea");
+ flushSync(()=>{
+   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,"value").set.call(notes,"corrected");
+   notes.dispatchEvent(new Event("input",{bubbles:true}));
+ });
+ assert(submit().disabled,"dirty retry enabled");
+ flushSync(()=>button("保存产品").click());
+ await wait(()=>edited&&!submit().disabled,"save failed");
+ assert(edited.expected_revision===3&&edited.notes==="corrected"&&!queued,"save changed target");
+ flushSync(()=>submit().click());
+ assert(!queued,"cancelled retry");
+ accept=true;
+ flushSync(()=>submit().click());
+ await wait(()=>queued&&!submit()&&retryBoxes().length===1,"retry failed");
+ assert(queued.batch_id==="batch-block"&&JSON.stringify(queued.retry)==='[{"product_id":"p","generation":0,"revision":4,"sites":{"MLM":-1}}]',"wrong retry");
+ accept=false;
  flushSync(()=>button("仅补刊本站").click());
  assert(!siteCalls&&!retryWrites,"cancelled site retry wrote");
  accept=true;

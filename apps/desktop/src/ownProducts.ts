@@ -122,6 +122,7 @@ export type ProductPublicationTarget = {
   platform_error_code?: string;
 };
 export type ProductPublicationRecord = {
+  batch_id?:string; generation?:number;
   request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
   parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
   scope_current:boolean; platform_http_status?:number; platform_error_code?:string;

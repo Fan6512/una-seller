@@ -391,7 +391,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       }
       const state = closeGuardState.current;
       const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
-        (state.workspaceTab === "products" && state.ownDirty) ||
+        state.ownDirty ||
         (state.workspaceTab === "groups" && state.groupDirty);
       const decision = closeRequestDecision({
         approving: state.approving,
@@ -466,10 +466,10 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const registerGroupSave = useCallback((save: WorkbenchSaveAction | null) => {
     groupSaveAction.current = save;
   }, []);
+  const editingOwn=section==="history"||workspaceTab==="products";
   const requestLeave: WorkbenchLeaveRequest = (action, dirtyOverride) => {
     if (closeGuardState.current.approving || leaveGuard.phase() !== "idle") return;
-    const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current
-      : workspaceTab === "products" ? ownDirtyRef.current : groupDirtyRef.current);
+    const dirty = dirtyOverride ?? (editingOwn ? ownDirtyRef.current : workspaceTab === "inbox" ? draftDirtyRef.current : groupDirtyRef.current);
     if (dirty) {
       leaveGuard.confirm({kind:"navigate",run:action});
       setLeaveError("");
@@ -510,8 +510,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
     // Discard only after the requested navigation has actually succeeded.
     if (intent.kind === "navigate" && !saved) {
-      if (workspaceTab === "inbox") updateDraftDirty(false);
-      else if (workspaceTab === "products") updateOwnDirty(false);
+      if (editingOwn) updateOwnDirty(false);
+      else if (workspaceTab === "inbox") updateDraftDirty(false);
       else updateGroupDirty(false);
     }
     setLeaveDialogOpen(false);
@@ -561,8 +561,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   };
   const saveAndLeave = async () => {
     if (closeGuardState.current.approving || leaveGuard.phase() !== "confirming" || !leaveGuard.hasPending()) return;
-    const save = workspaceTab === "inbox" ? inboxSaveAction.current
-      : workspaceTab === "products" ? ownSaveAction.current : groupSaveAction.current;
+    const save = editingOwn ? ownSaveAction.current : workspaceTab === "inbox" ? inboxSaveAction.current : groupSaveAction.current;
     if (!save) {
       setLeaveError("编辑器尚未准备好保存，请稍后重试或取消离开。");
       return;
@@ -809,7 +808,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation({scope:conversation,intent:{consumed:false}}); setSection("afterSales"); })} /></div>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
-          : section === "history" ? (!settings && <PublicationHistory key={accountId} open={openOwnProduct}/>)
+          : section === "history" ? (!settings && <PublicationHistory key={accountId} open={openOwnProduct} editor={{onDirtyChange:updateOwnDirty,onRegisterSave:registerOwnSave,onRequestLeave:requestLeave,copyTaskStore:copyTasks}}/>)
           : section === "orders" ? null
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} availableVersion={updates.update?.version ?? null} />)
           : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation?.scope} initialOpenIntent={orderConversation?.intent} />)

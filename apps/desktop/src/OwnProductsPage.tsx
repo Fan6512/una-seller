@@ -32,7 +32,8 @@ type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fi
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled, copyTaskStore }: {
+export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled, copyTaskStore }: {
+  recovery?: { record:ProductPublicationRecord; retry?:(revision:number)=>void; busy:boolean; lock:(busy:boolean)=>void };
   onViewRecords?: () => void;
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
   initialSelectedId?: string | null; onInitialSelectionHandled?: () => void; copyTaskStore?:CopyTaskStore;
@@ -86,7 +87,7 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
     setQuery("");setQueryDraft("");setDatePreset("all");setCustomFrom("");setCustomTo("");
     pendingInitialSelection.current=initialSelectedId;
     setSortOrder("created_at_desc");setOffset(0);setSelected(initialSelectedId);
-    split.revealDetail();
+    if(!recovery)split.revealDetail();
     onInitialSelectionHandled?.();
   },[initialSelectedId,archiveBusy,publicationBusy,dirty]);
   const dateRange=resolveOwnProductDateRange(datePreset,customFrom,customTo);
@@ -106,6 +107,7 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
     return ()=>window.clearTimeout(timer);
   },[queryDraft,composing,query,dirty,imageBusy,saving,archiveBusy,archiveNeedsReadback,publicationBusy]);
   useEffect(()=>{
+    if(recovery)return;
     if(invalidCustomRange){
       setLoading(false);setListError("结束日期不能早于开始日期");setItems([]);setHasMore(false);setSelected(null);
       return;
@@ -253,7 +255,9 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
   const aiProduct=useMemo(()=>product?{own_product_id:product.id,expected_revision:product.revision}:undefined,[product]);
   const valid = !validation;
   const lifecycleLocked=archiveBusy||publicationBusy;
-  const editorLocked=saving||unknown||imageBusy||lifecycleLocked||archiveNeedsReadback;
+  const recoveryLock=recovery?.lock;
+  useLayoutEffect(()=>recoveryLock?.(saving||imageBusy),[recoveryLock,saving,imageBusy]);
+  const editorLocked=recovery?.busy||saving||unknown||imageBusy||lifecycleLocked||archiveNeedsReadback;
   const listLocked=dirty||imageBusy||saving||lifecycleLocked;
   const mayMove=!(listLocked||archiveNeedsReadback||unknown||loading||detailLoading);
   const publicationMutation=(start:boolean)=>{
@@ -266,10 +270,10 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
       viewRecords={()=>{setQueue([]);onViewRecords?.();}}
       edit={id=>{setQueue([]);changeSelection(id);setReload(n=>n+1);}}/>;
   return <>
-    <WorkbenchViewControls view={split.view} onChange={v=>{if(listAction())split.setView(v);}} detailAvailable={selected!==null&&!listError} />
-    <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
+    {!recovery&&<WorkbenchViewControls view={split.view} onChange={v=>{if(listAction())split.setView(v);}} detailAvailable={selected!==null&&!listError} />}
+    <div ref={workspaceRef} className={recovery?"history-editor":"workspace"} data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
     style={{gridTemplateColumns:workbenchGridTemplateColumns(split.ratio,275,300),columnGap:0,rowGap:0}}>
-    <section className="list-pane" aria-label="产品箱商品卡片">
+    {!recovery&&<><section className="list-pane" aria-label="产品箱商品卡片">
       <div className="list-toolbar">
         <label className="search-box">
           <input type="search" placeholder={dirty?"请先保存商品再搜索":"搜索标题、产品编号或 UUID"} value={queryDraft} maxLength={200} readOnly={listLocked}
@@ -329,7 +333,7 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
       {(items.length>0||offset>0||total!==null)&&<ProductPagination offset={offset} pageSize={OWN_PRODUCT_PAGE_SIZE} total={listError?null:total}
         hasMore={hasMore} disabled={loading||listLocked} onChange={value=>{if(!listAction())return;pendingInitialSelection.current=null;setOffset(value);}}/>}
     </section>
-    <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} />
+    <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} /></>}
     <section className="detail-pane" aria-label="产品箱编辑详情">
       {detailError?<p className="workspace-feedback" role="alert">{detailError}<button disabled={lifecycleLocked} onClick={refresh}>重新加载</button></p>
         :detailLoading?<div className="loading-state">正在加载详情…</div>
@@ -338,7 +342,7 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
         :<div className="product-detail own-product-editor">
           <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿 {product.product_number&&" · "+product.product_number}</span>
             {product.product_number&&<button type="button" disabled={lifecycleLocked} onClick={()=>{if(!listAction())return;void (navigator.clipboard?.writeText(product.product_number!)??Promise.reject()).then(()=>setArchiveMessage("已复制产品编号"),()=>setArchiveMessage("请手动复制产品编号："+product.product_number));}}>复制编号</button>}
-            {product.product_number&&<button type="button" disabled={!mayMove} onClick={()=>void moveProducts([product],true)}>移入回收站</button>}
+            {!recovery&&product.product_number&&<button type="button" disabled={!mayMove} onClick={()=>void moveProducts([product],true)}>移入回收站</button>}
             <button className="refresh-button" type="button" disabled={lifecycleLocked} onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
             <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />
@@ -388,7 +392,12 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
             <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
               label="保存产品" saving={saving} disabled={!dirty||!valid||editorLocked} onSave={()=>void save()}/>
           </div>
-          {product.managed_copy_images?<p className="listing-fields-note">官方刊登暂未开放</p>:
+          {recovery?<div className="detail-toolbar">
+            <span>产品库版本 {product.revision} · 保存修改不会自动更新已成功站点</span>
+            {recovery.retry&&<Button disabled={dirty||editorLocked||!!product.managed_copy_images||
+              (recovery.record.state==="confirmed_not_created"&&product.revision<=recovery.record.product_revision)}
+              onClick={()=>recovery.retry?.(product.revision)}>重新刊登至 {recovery.record.site_id}</Button>}
+          </div>:product.managed_copy_images?<p className="listing-fields-note">官方刊登暂未开放</p>:
             <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||editorLocked} suspended={archiveBusy||archiveNeedsReadback} onMutation={publicationMutation} />}
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>
         </div>}

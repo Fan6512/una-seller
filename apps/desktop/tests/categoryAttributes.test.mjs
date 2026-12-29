@@ -99,6 +99,8 @@ window.fetch = (path, options) => {
   }
   if(url.pathname.endsWith("/action")){
     listingWrites.push([url.pathname,JSON.parse(options.body)]);
+    if(url.pathname.includes("MLBguardA")&&JSON.parse(options.body).kind==="resume")
+      return Promise.resolve(Response.json({state:"pending",message:"等待回读"}));
     return Promise.resolve(Response.json(url.pathname.includes("MLBguardB")?{state:"rejected",message:"平台拒绝修改"}:{state:"verified"}));
   }
   if (url.pathname.endsWith("/price-automation")) {
@@ -984,6 +986,14 @@ try {
   await click("dialog[open] button","保存并更新平台");
   await loaded("dialog[open]","平台拒绝修改");
   assert(listingWrites[2][1].value==="15.25"&&document.querySelector('dialog[open] input[name="value"]').value==="15.25","failed edit lost");
+  await click("dialog[open] button","关闭");
+  flushSync(()=>manage("A").click());
+  await click("button","恢复销售");
+  await click("dialog[open] button","确认恢复销售");
+  await loaded("dialog[open]","等待回读");
+  await click("dialog[open] button","核实结果");
+  await loaded("dialog[open]","平台拒绝修改");
+  assert(listingWrites.length===6&&listingWrites[5][0].includes("MLBguardA")&&listingWrites[5][1].kind==="verify"&&manage("B").checked,"mixed verification replayed rejection");
   await click("dialog[open] button","关闭");
   flushSync(() => familyMode.click());
   assert(familyMode.checked && document.querySelector(".published-expand-family"),
