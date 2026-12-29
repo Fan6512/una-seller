@@ -11,14 +11,24 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
   let deferNavigation=false,pendingNavigation;
-  const pageWrites=[];
+  const pageWrites=[],chartRequests=[];
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
-    source_platform:"example",source_site:"MLB",source_url:"",notes:"preserve",description:"",bullet_points:[],price:null,currency:null,main_image_url:null,images:[],variants:[],listing_fields:{titles:{en:"Cleaner 200ml",es:"",pt:""}},
+    source_platform:"example",source_site:"MLB",source_url:"",notes:"preserve",description:"",bullet_points:[],price:null,currency:null,main_image_url:null,images:[],variants:[],listing_fields:{seller_sku:"SKU",titles:{en:"Cleaner 200ml",es:"",pt:""}},
     created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z"});
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
+    if(u.pathname.endsWith("/size-charts")){
+      const data=JSON.parse(options.body);
+      chartRequests.push(data);
+      if(data.create?.name==="Unknown")return Response.json({error:"unknown"},{status:503});
+      assert(data.store_id==="fixture"&&data.brand_override==="TestBrand"&&data.sites.join()==="MLB","chart scope");
+      return Response.json({domain:"PANTS",headers:[],limit:5,created:data.create?"89":undefined,
+        fields:[{id:"SIZE",tags:["main_attribute_candidate"],value_type:"string"}],
+        charts:[{id:"67",names:{CBT:"Pants"},type:"SPECIFIC",main_attribute_id:"SIZE",measure_type:"BODY_MEASURE",
+          attributes:[],rows:[{id:"67:1",sites:["MLB"],attributes:[{id:"SIZE",values:[{name:"M"}]}]}]}]});
+    }
     if(u.pathname==="/api/v1/account/publication-rules"){
       const shop=u.searchParams.get("store_id");
       if(options.method==="PUT"){
@@ -56,6 +66,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
       if (document.querySelector(".up-page")) {
         const body=JSON.parse(options.body);
         assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
+        assert(body.chart?.id==="67"&&body.chart.rows.single==="67:1","manual chart missing");
         pageWrites.push([body.store_id,body.site_id]);
         return Response.json({site_id:"MLB",state:"success",variants:[],pending:[]});
       }
@@ -95,7 +106,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(!pageWrites.length,"selection dispatched a create");
   const field=label=>document.querySelector('.up-rules input[aria-label="'+label+'"]');
   const type=(label,value)=>flushSync(()=>{
-    const el=field(label);
+    const el=field(label)??document.querySelector('.up-charts input[aria-label="'+label+'"]');
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(el,value);
     el.dispatchEvent(new Event("input",{bubbles:true}));
   });
@@ -113,6 +124,44 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   flushSync(()=>button("重新读取规则").click());
   await wait(()=>field("标题前缀")?.value==="Fresh"&&document.body.textContent.includes("Fresh Cleaner 200ml"),"saved title not restored");
   flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
+  const chartField=label=>document.querySelector('.up-charts select[aria-label="'+label+'"]');
+  const pick=(label,value)=>flushSync(()=>{const el=chartField(label);el.value=value;el.dispatchEvent(new Event("change",{bubbles:true}));});
+  assert(!chartRequests.length,"auto sync");
+  flushSync(()=>button("同步店铺尺码表").click());
+  await wait(()=>chartField("查看尺码表"),"sync missing");
+  assert(!chartField("查看尺码表").value,"auto chart");
+  pick("查看尺码表","67");
+  assert(!chartField("尺码行 SKU")&&document.querySelector(".up-chart-scroll").textContent.includes("67:1"),"preview selected");
+  flushSync(()=>button("复制新建").click());
+  type("尺码表名称","New");
+  flushSync(()=>button("上传到店铺").click());
+  assert(chartRequests.length===1,"cancel wrote chart");
+  confirm=true;
+  flushSync(()=>button("上传到店铺").click());
+  await wait(()=>document.body.textContent.includes("编号 89"),"upload missing");
+  confirm=false;
+  const copy=chartRequests[1].create;
+  assert(copy.name==="New"&&copy.rows[0].SIZE==="M"&&!JSON.stringify(copy).includes("67"),"copy leaked IDs");
+  flushSync(()=>button("新建尺码表").click());
+  assert(!chartField("主尺码").value,"new inherited chart");
+  type("尺码表名称","Unknown");
+  pick("主尺码","SIZE");pick("测量方式","BODY_MEASURE");type("SIZE 1","S");
+  confirm=true;
+  flushSync(()=>button("上传到店铺").click());
+  await wait(()=>document.body.textContent.includes("上传结果待核实"),"unknown write lost");
+  confirm=false;
+  assert(button("上传到店铺").disabled&&chartRequests.length===3,"unknown upload replay");
+  flushSync(()=>button("同步店铺尺码表").click());
+  await wait(()=>!storeSelect().disabled&&chartRequests.length===4,"manual reconciliation missing");
+  flushSync(()=>button("取消新建").click());
+  pick("查看尺码表","67");
+  flushSync(()=>button("使用此表").click());
+  assert(!chartField("尺码行 SKU").value&&button("确认上传").disabled,"auto row");
+  pick("尺码行 SKU","67:1");
+  choose("second");
+  assert(!chartField("查看尺码表"),"cross-store selection");
+  choose("fixture");
+  assert(chartField("尺码行 SKU").value==="67:1"&&chartRequests.length===4,"lost selection");
   flushSync(()=>button("确认上传").click());
   assert(!pageWrites.length,"cancelled confirmation wrote");
   confirm=true;

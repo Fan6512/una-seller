@@ -30,6 +30,7 @@ var (
 type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
+	Chart         *ChartSelection       `json:"chart"`
 	RulesRevision int64                 `json:"rules_revision"`
 	Stock         *int                  `json:"stock_override"`
 	Brand         *string               `json:"brand_override"`
@@ -120,10 +121,10 @@ func (s *Service) publicationAttempt(ctx context.Context, owner, product, store 
 	err := s.db.QueryRow(ctx, `SELECT request_id::text,
  CASE WHEN state='submitting' AND active_request_deadline<=now() THEN 'pending_verify' ELSE state END,
  parent_seller_id,site_seller_id,site_id,logistic_type,title_mode,site_family_name,candidates,
- COALESCE(platform_http_status,0),COALESCE(platform_error_code,'')
+ COALESCE(platform_http_status,0),COALESCE(platform_error_code,''),payload
  FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND store_id=$3::uuid AND released_at IS NULL`,
 		owner, product, store).Scan(&a.id, &a.state, &a.scope.ParentSellerID, &a.scope.SiteSellerID, &a.scope.Site,
-		&a.scope.Logistic, &a.prepared.Copy.Mode, &a.prepared.Copy.SiteFamilyName, &hints, &a.platformHTTPStatus, &a.platformErrorCode)
+		&a.scope.Logistic, &a.prepared.Copy.Mode, &a.prepared.Copy.SiteFamilyName, &hints, &a.platformHTTPStatus, &a.platformErrorCode, &a.prepared.Body)
 	if err != nil {
 		return a, err
 	}
@@ -251,7 +252,7 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 	if err := s.checkPublicationCategory(preflight, owner, in.StoreID, auth, scope, evidence, p.ListingFields.CategoryID); err != nil {
 		return PublicationResult{}, err
 	}
-	prepared, err := s.prepareProductPublication(preflight, auth.AccessToken, p.ListingFields, in, approval)
+	prepared, err := s.prepareProductPublication(preflight, auth, p.ListingFields, in, approval)
 	if err != nil {
 		return PublicationResult{}, err
 	}
@@ -647,8 +648,9 @@ func validatePublicationDraft(f collections.ListingFields, in PublicationConfirm
 	return nil
 }
 
-func (s *Service) prepareProductPublication(ctx context.Context, token string, f collections.ListingFields,
+func (s *Service) prepareProductPublication(ctx context.Context, auth AuthorizedStore, f collections.ListingFields,
 	in PublicationConfirmation, approval publicationApproval) (publication.Prepared, error) {
+	token := auth.AccessToken
 	mode := publication.Target{Site: in.Site, Logistic: "remote", Mode: "standard_up", Pricing: "net_proceeds", ListingType: approval.listingType}
 	var desc collections.LocalizedDescriptions
 	if f.Descriptions != nil {
@@ -667,8 +669,21 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 		return publication.Prepared{}, ErrPublicationNotReady
 	}
 	category, status := s.readCBTTechnicalRequirements(ctx, token, CategoryRules{CategoryID: f.CategoryID})
-	if status != http.StatusOK || !category.TechnicalSpecsVerified || category.SpecialRequirements {
+	if status != http.StatusOK || !category.TechnicalSpecsVerified || category.otherSpecial {
 		return publication.Prepared{}, ErrPublicationNotReady
+	}
+	var sizes map[string]string
+	if in.Chart != nil {
+		c, e := s.chartCatalog(ctx, auth, f, false)
+		if e != nil {
+			return publication.Prepared{}, e
+		}
+		sizes, e = c.bind(f, in.Site, *in.Chart)
+		if e != nil {
+			return publication.Prepared{}, e
+		}
+	} else if category.chartRequired {
+		return publication.Prepared{}, chartError("当前类目需要手动选择尺码表和尺码行")
 	}
 	input := publication.Input{Copy: copy, Target: mode, CategoryID: f.CategoryID}
 	fields := make(map[string]publicationAttributeRule, len(metadata))
@@ -679,7 +694,13 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 	for _, rule := range metadata {
 		required := technical[rule.ID] || rule.Tags["required"] || rule.Tags["new_required"]
 		delete(technical, rule.ID)
-		if rule.Tags["conditional_required"] || rule.Tags["size_grid_required"] {
+		if rule.Tags["size_grid_required"] && in.Chart == nil {
+			return publication.Prepared{}, chartError("请先手动选择尺码表和尺码行")
+		}
+		if in.Chart != nil && (rule.ID == "SIZE_GRID_ID" || rule.ID == "SIZE_GRID_ROW_ID" || rule.ID == "SIZE") {
+			continue
+		}
+		if rule.Tags["conditional_required"] {
 			return publication.Prepared{}, ErrPublicationNotReady
 		}
 		if _, duplicate := fields[rule.ID]; duplicate {
@@ -688,6 +709,16 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 		fields[rule.ID] = rule
 		input.Rules = append(input.Rules, publication.Rule{ID: rule.ID, Hierarchy: rule.Hierarchy, Required: required,
 			Enumerated: rule.Type == "list" || rule.Type == "boolean"})
+	}
+	if in.Chart != nil {
+		for _, id := range []string{"SIZE_GRID_ID", "SIZE_GRID_ROW_ID", "SIZE"} {
+			delete(technical, id)
+			rule := publication.Rule{ID: id, Required: true}
+			if id == "SIZE" {
+				rule.Hierarchy = "CHILD_PK"
+			}
+			input.Rules = append(input.Rules, rule)
+		}
 	}
 	if len(technical) != 0 {
 		return publication.Prepared{}, ErrPublicationNotReady
@@ -716,6 +747,15 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 				if attribute.CategoryID != f.CategoryID {
 					continue
 				}
+				if attribute.ID == "SIZE_GRID_ID" || attribute.ID == "SIZE_GRID_ROW_ID" {
+					if in.Chart == nil {
+						return v, chartError("请手动选择本店尺码表，不能沿用来源尺码表")
+					}
+					continue
+				}
+				if in.Chart != nil && attribute.ID == "SIZE" {
+					continue
+				}
 				if isPackagePublicationAttribute(attribute.ID) {
 					continue
 				}
@@ -732,6 +772,9 @@ func (s *Service) prepareProductPublication(ctx context.Context, token string, f
 				}
 				v.Attributes = append(v.Attributes, publication.Attribute{ID: rule.ID, Values: []publication.Value{value}})
 			}
+		}
+		if in.Chart != nil {
+			v.Attributes = append(v.Attributes, publication.Attribute{ID: "SIZE_GRID_ID", Values: []publication.Value{{ID: in.Chart.ID, Name: in.Chart.ID}}}, publication.Attribute{ID: "SIZE_GRID_ROW_ID", Values: []publication.Value{{ID: in.Chart.Rows[key], Name: in.Chart.Rows[key]}}}, publication.Attribute{ID: "SIZE", Values: []publication.Value{{Name: sizes[key]}}})
 		}
 		v.Attributes = append(v.Attributes, packageAttributes...)
 		return v, nil
@@ -874,12 +917,16 @@ func (s *Service) readProductPublication(ctx context.Context, owner, store strin
 	}
 	read, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
+	bindings, err := requestedChartBindings(a.prepared.Body)
+	if err != nil {
+		return PublicationResult{}, err
+	}
 	var verified []publication.VerifiedListing
 	for _, hint := range a.hints.Candidates {
 		if read.Err() != nil {
 			break
 		}
-		if listing, ok := s.verifyProductCandidate(read, auth.AccessToken, a.scope, hint); ok {
+		if listing, ok := s.verifyProductCandidate(read, auth.AccessToken, a.scope, hint, bindings); ok {
 			verified = append(verified, listing)
 		}
 	}
@@ -901,7 +948,7 @@ type publicationUP struct {
 	Attributes []publication.Attribute `json:"attributes"`
 }
 
-func (s *Service) verifyProductCandidate(ctx context.Context, token string, scope publication.ReadbackScope, h publication.CreateCandidate) (publication.VerifiedListing, bool) {
+func (s *Service) verifyProductCandidate(ctx context.Context, token string, scope publication.ReadbackScope, h publication.CreateCandidate, bindings map[string]chartBinding) (publication.VerifiedListing, bool) {
 	var zero publication.VerifiedListing
 	get := func(path string, result any) bool {
 		status, err := s.listingGET(ctx, token, path, result, nil)
@@ -980,10 +1027,21 @@ func (s *Service) verifyProductCandidate(ctx context.Context, token string, scop
 		(h.SiteUPID != "" && siteUPID != h.SiteUPID) {
 		return zero, false
 	}
+	if bindings != nil {
+		source, valid := readChartBinding(up.Attributes)
+		if !valid || source != bindings[sku] {
+			return zero, false
+		}
+	}
 	var siteUP publicationUP
 	if !get("/user-products/"+siteUPID, &siteUP) || siteUP.ID != siteUPID || siteUP.Seller.String() != scope.SiteSellerID ||
 		!publicationNumericID.MatchString(siteUP.Family.String()) || (item.Family != nil && item.Family.String() != siteUP.Family.String()) {
 		return zero, false
+	}
+	if bindings != nil {
+		if _, valid := readChartBinding(siteUP.Attributes); !valid {
+			return zero, false
+		}
 	}
 	for _, member := range []struct{ site, id, seller, up string }{
 		{"CBT", up.Family.String(), scope.ParentSellerID, up.ID},

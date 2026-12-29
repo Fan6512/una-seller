@@ -36,6 +36,7 @@ type Rule struct {
 }
 
 type Attribute struct {
+	ValueID   string  `json:"value_id,omitempty"`
 	ID        string  `json:"id"`
 	Values    []Value `json:"values,omitempty"`
 	ValueName string  `json:"value_name,omitempty"`
@@ -185,7 +186,7 @@ func Prepare(in Input) (Prepared, error) {
 		attrs := make(map[string]Attribute, len(v.Attributes)+1)
 		for _, a := range v.Attributes {
 			rule, known := rules[a.ID]
-			if !known || a.ID == "SELLER_SKU" || a.ValueName != "" || len(a.Values) != 1 {
+			if !known || a.ID == "SELLER_SKU" || a.ValueName != "" || a.ValueID != "" || len(a.Values) != 1 {
 				return Prepared{}, fmt.Errorf("unsupported attribute %s", a.ID)
 			}
 			if _, exists := attrs[a.ID]; exists {
@@ -227,6 +228,10 @@ func Prepare(in Input) (Prepared, error) {
 		seenChildren[child] = true
 		ordered := make([]Attribute, 0, len(attrs))
 		for _, a := range attrs {
+			if a.ID == "SIZE_GRID_ID" || a.ID == "SIZE_GRID_ROW_ID" || a.ID == "SIZE" && attrs["SIZE_GRID_ID"].ID != "" {
+				a.ValueID, a.ValueName = a.Values[0].ID, a.Values[0].Name
+				a.Values = nil
+			}
 			ordered = append(ordered, a)
 		}
 		sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })

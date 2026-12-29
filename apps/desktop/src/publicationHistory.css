@@ -91,3 +91,11 @@
   .up-queue { grid-template-columns:minmax(0,1fr); }
   .up-queue nav { max-height:135px; }
 }
+
+.up-charts { min-width:0; margin:12px 0; padding:10px; border:1px solid var(--ui-outline); border-radius:8px; }
+.up-charts label { display:block; margin:6px 0; }
+.up-charts :is(input,select) { box-sizing:border-box; max-width:100%; padding:6px; margin:4px; border:1px solid var(--ui-outline); border-radius:6px; color:inherit; background:var(--ui-surface); font:inherit; }
+.up-chart-scroll { overflow:auto; max-height:320px; }
+.up-chart-scroll table { width:100%; border-collapse:collapse; }
+.up-chart-scroll :is(th,td) { padding:6px; text-align:left; border-bottom:1px solid var(--ui-outline); }
+.up-chart-scroll :is(input,select) { width:130px; }
