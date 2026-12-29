@@ -30,6 +30,7 @@ var (
 type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
+	AllowPartial  bool                  `json:"allow_partial,omitempty"`
 	Sites         []string              `json:"site_ids,omitempty"`
 	Chart         *ChartSelection       `json:"chart"`
 	RulesRevision int64                 `json:"rules_revision"`
@@ -52,6 +53,7 @@ type PublicationTarget struct {
 }
 
 type PublicationResult struct {
+	SkipReason         string                       `json:"skip_reason,omitempty"`
 	Results            []PublicationResult          `json:"site_results,omitempty"`
 	RequestID          string                       `json:"request_id"`
 	Site               string                       `json:"site_id"`
@@ -289,32 +291,95 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 	if len(sites) == 0 || len(sites) > 5 || sites[0] != in.Site {
 		return PublicationResult{}, ErrPublicationConflict
 	}
+	for i, site := range sites {
+		if !slices.Contains([]string{"MLA", "MLB", "MLC", "MLM", "MCO"}, site) || slices.Contains(sites[:i], site) {
+			return PublicationResult{}, PublicationInputError{errors.New("目标站点无效或重复")}
+		}
+	}
 	preflight, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	plans := make([]sitePlan, len(sites))
-	preparedSites := make([]publication.Prepared, len(sites))
+	var plans []sitePlan
+	var preparedSites []publication.Prepared
+	var skipped []PublicationResult
 	for i, site := range sites {
-		if slices.Contains(sites[:i], site) {
-			return PublicationResult{}, PublicationInputError{errors.New("重复的目标站点")}
-		}
 		input := in
 		input.Site = site
-		plan, e := s.planSite(preflight, owner, p, input)
+		// Leave a share of the verification deadline for every remaining destination.
+		deadline, _ := preflight.Deadline()
+		check, stop := context.WithTimeout(preflight, time.Until(deadline)/time.Duration(len(sites)-i))
+		plan, e := s.planSite(check, owner, p, input)
+		stop()
+		if e == nil && len(plans) > 0 {
+			if !bytes.Equal(plan.auth.accessCipher, plans[0].auth.accessCipher) || !bytes.Equal(plan.auth.marketsJSON, plans[0].auth.marketsJSON) || plan.scope.ParentSellerID != plans[0].scope.ParentSellerID {
+				return PublicationResult{}, ErrPublicationConflict
+			}
+			if _, mismatch := publication.JoinSites([]publication.Prepared{preparedSites[0], plan.prepared}); mismatch != nil {
+				e = PublicationInputError{mismatch}
+			}
+		}
 		if e != nil {
-			if len(sites) > 1 && errors.Is(e, ErrPublicationNotReady) {
-				return PublicationResult{}, PublicationInputError{fmt.Errorf("%s · 请检查站点授权、额度及图片，全部站点均未提交", site)}
-			}
 			var invalid PublicationInputError
-			if len(sites) > 1 && errors.As(e, &invalid) {
-				return PublicationResult{}, PublicationInputError{fmt.Errorf("%s · %w", site, e)}
+			if !in.AllowPartial {
+				if len(sites) > 1 && errors.Is(e, ErrPublicationNotReady) {
+					return PublicationResult{}, PublicationInputError{fmt.Errorf("%s · 请检查站点授权、额度及图片，全部站点均未提交", site)}
+				}
+				if len(sites) > 1 && errors.As(e, &invalid) {
+					return PublicationResult{}, PublicationInputError{fmt.Errorf("%s · %w", site, e)}
+				}
+				return PublicationResult{}, e
 			}
+			if errors.Is(e, ErrStoreReadOnly) || errors.Is(e, ErrStorePublicationDisabled) || errors.Is(e, ErrStoreOperationsPaused) || errors.Is(e, ErrStoreNotFound) {
+				return PublicationResult{}, e
+			}
+			reason := "站点核验未完成"
+			switch {
+			case errors.As(e, &invalid):
+				reason = invalid.Error()
+			case errors.Is(e, ErrPublicationNotReady):
+				reason = "请检查站点授权、刊登额度、图片及类目规则"
+			case errors.Is(e, ErrSiteNotAuthorized), errors.Is(e, ErrReauthorizationRequired):
+				reason = "站点授权不可用"
+			case errors.Is(e, ErrPublicationConflict):
+				reason = "商品版本或站点资料已变化"
+			}
+			r := PublicationResult{Site: site, State: "not_submitted", SkipReason: reason}
+			err = s.db.QueryRow(ctx, `INSERT INTO app.cbt_publication_skips(owner_user_id,own_product_id,store_id,product_revision,site_id,reason)
+ SELECT p.owner_user_id,p.id,c.id,p.revision,$5,left($6,500) FROM app.own_products p
+ JOIN app.meli_store_connections c ON c.owner_user_id=p.owner_user_id AND c.id=$3 AND c.unbound_at IS NULL
+ WHERE p.owner_user_id=$1 AND p.id=$2 AND p.archived_at IS NULL AND p.revision=$4
+ RETURNING request_id::text`, owner, p.ID, in.StoreID, p.Revision, site, reason).Scan(&r.RequestID)
+			if err != nil {
+				return PublicationResult{}, err
+			}
+			skipped = append(skipped, r)
+			continue
+		}
+		plans = append(plans, plan)
+		preparedSites = append(preparedSites, plan.prepared)
+	}
+	if len(skipped) == 0 {
+		return s.submitPlannedSites(ctx, owner, p, in, plans, preparedSites)
+	}
+	results := skipped
+	if len(plans) > 0 {
+		in.Site = plans[0].scope.Site
+		sent, e := s.submitPlannedSites(ctx, owner, p, in, plans, preparedSites)
+		if e != nil {
 			return PublicationResult{}, e
 		}
-		if i > 0 && (!bytes.Equal(plan.auth.accessCipher, plans[0].auth.accessCipher) || !bytes.Equal(plan.auth.marketsJSON, plans[0].auth.marketsJSON) || plan.scope.ParentSellerID != plans[0].scope.ParentSellerID) {
-			return PublicationResult{}, ErrPublicationConflict
+		if len(plans) == 1 {
+			results = append(results, sent)
+		} else {
+			results = append(results, sent.Results...)
 		}
-		plans[i], preparedSites[i] = plan, plan.prepared
 	}
+	slices.SortFunc(results, func(a, b PublicationResult) int { return slices.Index(sites, a.Site) - slices.Index(sites, b.Site) })
+	result := results[0]
+	result.Results = results
+	return result, nil
+}
+
+func (s *Service) submitPlannedSites(ctx context.Context, owner string, p collections.OwnProduct, in PublicationConfirmation, plans []sitePlan, preparedSites []publication.Prepared) (PublicationResult, error) {
 	first := plans[0]
 	if len(plans) > 1 {
 		body, e := publication.JoinSites(preparedSites)
@@ -324,7 +389,7 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		first.prepared.Body = body
 	}
 	auth := first.auth
-	a, err = s.reservePublication(ctx, owner, p.ID, in, auth, first.scope, first.approval, first.pictures, first.prepared, plans[1:]...)
+	a, err := s.reservePublication(ctx, owner, p.ID, in, auth, first.scope, first.approval, first.pictures, first.prepared, plans[1:]...)
 	if errors.Is(err, ErrPublicationConflict) {
 		existing, readErr := s.publicationAttempt(ctx, owner, p.ID, in.StoreID, in.Site)
 		if len(in.Sites) <= 1 && readErr == nil && existing.scope.Site == in.Site {
@@ -367,7 +432,7 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 			hints = publication.CreateHints{Incomplete: true}
 		}
 		current.failures = map[string]string{}
-		if len(attempts) > 1 && status >= 200 && status < 300 {
+		if (len(attempts) > 1 || in.AllowPartial) && status >= 200 && status < 300 {
 			current.failures = publication.SiteFailures(current.prepared, current.scope, body)
 		}
 		encoded, _ := json.Marshal(hints)

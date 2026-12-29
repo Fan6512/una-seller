@@ -117,7 +117,7 @@ export type ProductPublicationTarget = {
   store_name: string;
   site_id: string;
   listing_type_id?: string;
-  state?: "site_failed" | "submitting" | "pending_verify" | "success" | "rejected";
+  state?: "not_submitted" | "site_failed" | "submitting" | "pending_verify" | "success" | "rejected";
   platform_http_status?: number;
   platform_error_code?: string;
 };
@@ -125,7 +125,7 @@ export type ProductPublicationRecord = {
   request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
   parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
   scope_current:boolean; platform_http_status?:number; platform_error_code?:string;
-  submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
+  single_site_failure?:boolean; skip_reason?:string; submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
 };
 type ProductPublicationResult = {
   request_id: string;
@@ -134,6 +134,7 @@ type ProductPublicationResult = {
   platform_error_code?: string;
   state: NonNullable<ProductPublicationTarget["state"]>;
   site_results?:ProductPublicationResult[];
+  skip_reason?:string;
   pending: string[];
   variants: { Key: string; TitleVerified: boolean; Listing: { SKU: string; ItemID: string } }[];
 };
@@ -181,7 +182,7 @@ export function retryPublicationSite(record:ProductPublicationRecord & {product_
   });
 }
 export function confirmPublication(id: string, target: Pick<ProductPublicationTarget,"store_id"|"site_id">, signal: AbortSignal,
-  confirmation?: { site_ids?:string[]; chart?:ChartSelection; rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
+  confirmation?: { allow_partial?:boolean; site_ids?:string[]; chart?:ChartSelection; rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });

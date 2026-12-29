@@ -345,7 +345,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 			return
 		}
 		if input.Verify || input.Retry != "" {
-			if input.Sites != nil || input.Verify && input.Retry != "" || input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil {
+			if input.AllowPartial || input.Sites != nil || input.Verify && input.Retry != "" || input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil {
 				writeError(w, 400, "invalid verification request")
 				return
 			}

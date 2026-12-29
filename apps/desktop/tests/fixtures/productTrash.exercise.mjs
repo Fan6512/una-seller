@@ -249,5 +249,45 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   await wait(()=>button("移入回收站（1）")&&!button("移入回收站（1）").disabled,"batch operation did not re-open");
   assert(writes.join(",")==="archive,archive,restore","cancelled read triggered an unexpected write");
 
-}
 
+  const products=["Alpha","Beta","Gamma"].map((title,i)=>({...row(),id:"item"+i,title,revision:i+1}));
+  const sent=[];
+  let releaseFirst;
+  window.fetch=async(url,opt={})=>{
+    const path=new URL(url,location.href).pathname;
+    if(path==="/api/v1/products")return Response.json({items:products,total:3});
+    if(path.endsWith("/publication-rules"))return Response.json(emptyRules);
+    const current=products.find(p=>path.includes("/products/"+p.id));
+    if(!current)throw Error("unexpected batch request "+path);
+    if(!path.endsWith("/publication"))return Response.json(current);
+    if(opt.method==="GET")return Response.json({targets:(current.id==="item0"?["MLB"]:["MLM","MLB"]).map(site_id=>({site_id,store_id:"fixture",store_name:"Test"}))});
+    const b=JSON.parse(opt.body);
+    sent.push([current.id,b.expected_revision,b.store_id,b.site_ids.join(),b.allow_partial]);
+    if(current.id==="item0")return new Promise(resolve=>{releaseFirst=()=>resolve(Response.json({error:"暂时不可用"},{status:503}));});
+    const site_results=[{site_id:"MLB",state:"success"},current.id==="item1"?{site_id:"MLM",state:"not_submitted",skip_reason:"类目禁刊"}:{site_id:"MLM",state:"site_failed"}];
+    return Response.json({...site_results[0],site_results});
+  };
+  flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:createFeedback(()=>{})},React.createElement(OwnProductsPage,{key:"batch",onRegisterSave:()=>{},onRequestLeave:f=>f()}))));
+  const selectProduct=name=>document.querySelector('[aria-label="选择 '+name+'"]');
+  await wait(()=>selectProduct("Gamma")&&!selectProduct("Gamma").disabled,"missing batch product list");
+  for(const p of products)flushSync(()=>selectProduct(p.title).click());
+  flushSync(()=>button("上传（3）").click());
+  await wait(()=>storeSelect()?.options.length===2,"batch destinations missing");
+  choose("fixture");
+  assert(sites().length===3,"first product hid destination");
+  flushSync(()=>sites()[0].click());
+  await wait(()=>button("保存店铺规则")&&button("确认批量刊登"),"missing batch confirmation");
+  flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
+  confirm=false;
+  flushSync(()=>button("确认批量刊登").click());
+  assert(!sent.length,"cancel wrote batch");
+  confirm=true;
+  flushSync(()=>button("确认批量刊登").click());
+  await wait(()=>releaseFirst,"missing first request");
+  assert(storeSelect().disabled&&button("返回产品库").disabled&&sent.length===1,"batch not locked");
+  releaseFirst();
+  await wait(()=>document.body.textContent.includes("已处理 3 / 3 件"),"batch stopped after one failure");
+  assert(JSON.stringify(sent)===JSON.stringify(products.map(p=>[p.id,p.revision,"fixture","MLB,MLM",true])),"wrong batch "+JSON.stringify(sent));
+  const rows=[...document.querySelectorAll(".up-queue nav button")].map(el=>el.textContent);
+  assert(rows[0].includes("待核实")&&rows[1].includes("类目禁刊")&&rows[1].includes("刊登成功")&&rows[2].includes("站点失败")&&!button("确认批量刊登"),"bad batch outcomes "+rows);
+}
