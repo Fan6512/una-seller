@@ -293,7 +293,6 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 				return true, err
 			}
 			if state == "success" {
-				source = request
 				continue
 			}
 			if !selected {
@@ -310,7 +309,7 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 				reasons[site] = explain(err)
 			}
 		}
-		if len(create) > 0 && source == "" {
+		if len(create) > 0 {
 			// A previous batch may have published another destination for this UP.
 			err = s.db.QueryRow(ctx, `SELECT request_id::text FROM app.cbt_publication_attempts
  WHERE owner_user_id=$1 AND own_product_id=$2 AND store_id=$3 AND state='success' AND released_at IS NULL
@@ -322,7 +321,9 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 		if len(create) > 0 && source != "" {
 			for _, site := range create {
 				in.Site = site
-				if err = s.addSkippedSite(ctx, owner, p, in, source); err != nil {
+				in.Sites = []string{site}
+				in.source = source
+				if _, err = s.SubmitPublication(ctx, owner, p, in); err != nil {
 					reasons[site] = explain(err)
 				}
 			}
@@ -349,22 +350,6 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 	_, e = s.db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=true,reasons=reasons||$5::jsonb
  WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND lease=$4`, owner, id, product, lease, reasons)
 	return true, e
-}
-
-// An initially skipped destination has no remote failure response. Bind only
-// verified UP identities from this same batch and reuse the guarded add-site path.
-func (s *Service) addSkippedSite(ctx context.Context, owner string, p collections.OwnProduct, in PublicationConfirmation, source string) error {
-	plan, e := s.planSite(ctx, owner, p, in)
-	if e != nil {
-		return e
-	}
-	in.source = source
-	a, e := s.reservePublication(ctx, owner, p.ID, in, plan.auth, plan.scope, plan.approval, plan.pictures, plan.prepared)
-	if e != nil {
-		return e
-	}
-	_, e = s.RetryPublicationSite(ctx, owner, p, in.StoreID, in.Site, a.id, 0)
-	return e
 }
 
 // Claim a read-only check with a lease. A crash cannot authorize another POST.

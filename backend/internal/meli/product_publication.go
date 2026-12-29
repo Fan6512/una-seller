@@ -22,6 +22,7 @@ import (
 )
 
 var (
+	errProhibitedCategory  = PublicationInputError{errors.New(categoryRestrictionProhibited)}
 	ErrPublicationConflict = errors.New("saved product or publication target changed")
 	ErrPublicationNotReady = errors.New("publication target, capacity or verified pictures are unavailable")
 	ErrPublicationReadback = errors.New("publication outcome is unknown; check the existing attempt")
@@ -74,7 +75,10 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=i.owner_user_id AND a.own_product_id=i.own_product_id AND a.store_id=i.store_id AND a.released_at IS NULL
- AND (a.site_id=i.site_id OR a.state<>'success' OR a.product_revision<>i.product_revision OR a.parent_seller_id<>i.parent_seller_id))
+ AND (a.site_id=i.site_id OR a.state<>'success' OR a.parent_seller_id<>i.parent_seller_id
+ OR (a.product_revision<>i.product_revision AND NOT EXISTS (
+ SELECT FROM app.cbt_publication_skips k WHERE k.owner_user_id=i.owner_user_id AND k.own_product_id=i.own_product_id
+ AND k.store_id=i.store_id AND k.site_id=i.site_id AND k.product_revision<i.product_revision AND k.prohibited_category<>$4))))
  UNION ALL
  SELECT a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,'',CASE WHEN a.state='submitting'
  AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END,
@@ -97,7 +101,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  AND i.own_product_id=h.own_product_id AND i.store_id=h.store_id AND i.site_id=h.site_id
  AND i.product_revision=$3 AND i.approved_until>now() AND c.seller_id=i.parent_seller_id
  AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled)
- ORDER BY 2,3,1`, owner, p.ID, p.Revision)
+ ORDER BY 2,3,1`, owner, p.ID, p.Revision, p.ListingFields.CategoryID)
 	if err != nil {
 		return nil, err
 	}
@@ -290,13 +294,13 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		return PublicationResult{}, PublicationInputError{errors.New("invalid publication confirmation")}
 	}
 	a, err := s.publicationAttempt(ctx, owner, p.ID, in.StoreID, in.Site)
-	if err == nil {
+	if err == nil && (a.scope.Site == in.Site || a.state != "success") {
 		if len(in.Sites) > 1 || a.scope.Site != in.Site {
 			return PublicationResult{}, ErrPublicationConflict
 		}
 		return s.publicationResult(ctx, owner, a)
 	}
-	if !errors.Is(err, pgx.ErrNoRows) {
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return PublicationResult{}, err
 	}
 	if p.Revision != in.Revision || (p.ListingFields.Variants == nil && len(p.Variants) != 0) {
@@ -307,7 +311,7 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 	if sites == nil {
 		sites = []string{in.Site}
 	}
-	if len(sites) == 0 || len(sites) > 5 || sites[0] != in.Site {
+	if len(sites) == 0 || len(sites) > 5 || sites[0] != in.Site || (in.source != "" && (len(sites) != 1 || in.batchID == "")) {
 		return PublicationResult{}, ErrPublicationConflict
 	}
 	for i, site := range sites {
@@ -338,7 +342,7 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		}
 		if e != nil {
 			var invalid PublicationInputError
-			if !in.AllowPartial {
+			if !in.AllowPartial && !errors.Is(e, errProhibitedCategory) {
 				if len(sites) > 1 && errors.Is(e, ErrPublicationNotReady) {
 					return PublicationResult{}, PublicationInputError{fmt.Errorf("%s · 请检查站点授权、额度及图片，全部站点均未提交", site)}
 				}
@@ -351,7 +355,11 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 				return PublicationResult{}, e
 			}
 			reason := "站点核验未完成"
+			var prohibited string
 			switch {
+			case errors.Is(e, errProhibitedCategory):
+				prohibited = p.ListingFields.CategoryID
+				reason = fmt.Sprintf("%s · %s · %s。请修改为符合商品实际且该站点允许的类目后重新刊登", site, prohibited, categoryRestrictionProhibited)
 			case errors.As(e, &invalid):
 				reason = invalid.Error()
 			case errors.Is(e, ErrPublicationNotReady):
@@ -361,15 +369,18 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 			case errors.Is(e, ErrPublicationConflict):
 				reason = "商品版本或站点资料已变化"
 			}
-			r := PublicationResult{Site: site, State: "not_submitted", SkipReason: reason}
-			err = s.db.QueryRow(ctx, `WITH skipped AS (INSERT INTO app.cbt_publication_skips(owner_user_id,own_product_id,store_id,product_revision,site_id,reason,batch_id)
- SELECT p.owner_user_id,p.id,c.id,p.revision,$5,left($6,500),NULLIF($7,'')::uuid FROM app.own_products p
+			r := PublicationResult{Site: site, State: "not_submitted", SkipReason: reason, Variants: []publication.MatchedVariant{}, Pending: []string{}}
+			err = s.db.QueryRow(ctx, `WITH skipped AS (INSERT INTO app.cbt_publication_skips(owner_user_id,own_product_id,store_id,product_revision,site_id,reason,batch_id,prohibited_category)
+ SELECT p.owner_user_id,p.id,c.id,p.revision,$5,left($6,500),NULLIF($7,'')::uuid,NULLIF($9,'') FROM app.own_products p
  JOIN app.meli_store_connections c ON c.owner_user_id=p.owner_user_id AND c.id=$3 AND c.unbound_at IS NULL
  WHERE p.owner_user_id=$1 AND p.id=$2 AND p.archived_at IS NULL AND p.revision=$4
+ AND (NULLIF($7,'') IS NULL OR EXISTS (SELECT FROM app.cbt_publication_jobs j
+ WHERE j.owner_user_id=p.owner_user_id AND j.own_product_id=p.id AND j.store_id=c.id AND j.batch_id=NULLIF($7,'')::uuid
+ AND j.lease=NULLIF($8,'')::uuid AND j.lease_until>clock_timestamp() AND NOT j.done AND j.targets ? $5 FOR UPDATE))
  RETURNING request_id::text,reason), checkpoint AS (
  UPDATE app.cbt_publication_jobs SET targets=targets-$5::text,reasons=reasons||jsonb_build_object($5::text,skipped.reason)
  FROM skipped WHERE owner_user_id=$1 AND own_product_id=$2 AND batch_id=NULLIF($7,'')::uuid AND lease=NULLIF($8,'')::uuid AND NOT done)
- SELECT request_id FROM skipped`, owner, p.ID, in.StoreID, p.Revision, site, reason, in.batchID, in.lease).Scan(&r.RequestID)
+ SELECT request_id FROM skipped`, owner, p.ID, in.StoreID, p.Revision, site, reason, in.batchID, in.lease, prohibited).Scan(&r.RequestID)
 			if err != nil {
 				return PublicationResult{}, err
 			}
@@ -420,6 +431,11 @@ func (s *Service) submitPlannedSites(ctx context.Context, owner string, p collec
 	}
 	if err != nil {
 		return PublicationResult{}, err
+	}
+
+	// A verified source is only for adding one destination to an existing UP.
+	if in.source != "" {
+		return s.RetryPublicationSite(ctx, owner, p, in.StoreID, in.Site, a.id, 0)
 	}
 
 	// The only creation call. The durable reservation survives cancellation,
@@ -529,7 +545,7 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 			return publicationAttempt{}, ErrPublicationConflict
 		}
 	}
-	var root string
+	var root, correction string
 	var hints publication.CreateHints
 	var missing = map[string]string{}
 	if in.source != "" {
@@ -553,12 +569,12 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 			missing[h.SitelessUPID] = "local.not_submitted"
 			hints.Candidates = append(hints.Candidates, h)
 		}
-	} else if err := checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, scope); err != nil {
+	} else if correction, err = checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, scope); err != nil {
 		return publicationAttempt{}, err
 	}
 
 	for _, other := range additional {
-		if err := checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, other.scope); err != nil {
+		if _, err := checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, other.scope); err != nil {
 			return publicationAttempt{}, err
 		}
 	}
@@ -582,6 +598,7 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		current.prepared.Body = p.Body
 		if i > 0 {
 			root = a.id
+			correction = ""
 		}
 		err = tx.QueryRow(ctx, `WITH approved AS (
  SELECT c.id FROM app.meli_store_connections c JOIN app.cbt_publication_inputs i ON i.store_id=c.id AND i.owner_user_id=c.owner_user_id
@@ -592,11 +609,11 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
  FOR UPDATE OF i
  )
  INSERT INTO app.cbt_publication_attempts (owner_user_id,own_product_id,store_id,product_revision,site_id,logistic_type,
- parent_seller_id,site_seller_id,title_mode,site_family_name,payload,payload_sha256,primary_request)
- SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,decode($12,'hex'),NULLIF($17::text,'')::uuid FROM approved
+ parent_seller_id,site_seller_id,title_mode,site_family_name,payload,payload_sha256,primary_request,category_retry_of)
+ SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,decode($12,'hex'),NULLIF($17::text,'')::uuid,NULLIF($18::text,'')::uuid FROM approved
  ON CONFLICT DO NOTHING RETURNING request_id::text`,
 			owner, product, in.StoreID, in.Revision, scope.Site, scope.Logistic, scope.ParentSellerID, scope.SiteSellerID,
-			in.TitleMode, plan.prepared.Copy.SiteFamilyName, p.Body, digest, auth.accessCipher, string(auth.marketsJSON), approval.listingType, string(pictures), root).Scan(&current.id)
+			in.TitleMode, plan.prepared.Copy.SiteFamilyName, p.Body, digest, auth.accessCipher, string(auth.marketsJSON), approval.listingType, string(pictures), root, correction).Scan(&current.id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return publicationAttempt{}, ErrPublicationConflict
 		}

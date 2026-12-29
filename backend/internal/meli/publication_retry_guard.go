@@ -12,10 +12,23 @@ import (
 // Only the two existing release paths count: the classified global rejection
 // or the privileged 0022 reconciliation with an external evidence reference.
 // The reference is an operator attestation, never an automatic retry signal.
-func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store string, revision int64, scope publication.ReadbackScope) error {
+// A prohibited destination has no reservation to release. Return its skip ID
+// only when every active reservation is a different, successful destination
+// using an older revision and a different category.
+func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store string, revision int64, scope publication.ReadbackScope) (string, error) {
+	var correction string
 	rows, err := tx.Query(ctx, `
  SELECT a.request_id::text,a.store_id::text,a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,
  a.product_revision,a.state,
+ COALESCE((SELECT k.request_id::text FROM app.cbt_publication_skips k
+ JOIN app.own_products p ON p.id=k.own_product_id AND p.owner_user_id=k.owner_user_id
+ WHERE a.released_at IS NULL AND a.state='success' AND a.site_id<>$6 AND a.logistic_type=$7
+ AND a.parent_seller_id=$8 AND a.product_revision<$9 AND p.revision=$9
+ AND k.owner_user_id=a.owner_user_id AND k.own_product_id=a.own_product_id AND k.store_id=a.store_id AND k.site_id=$6
+ AND k.product_revision<$9 AND k.prohibited_category<>p.listing_fields->>'category_id'
+ AND p.listing_fields->>'category_id'<>COALESCE(convert_from(a.payload,'UTF8')::jsonb->>'category_id',
+ convert_from(a.payload,'UTF8')::jsonb#>>'{0,category_id}')
+ ORDER BY k.submitted_at DESC LIMIT 1),''),
  COALESCE(a.released_at IS NOT NULL AND a.completed_at IS NOT NULL AND a.state='pending_verify'
  AND a.recovery_audit->-1->>'action'='confirmed_not_created'
  AND CASE WHEN pg_input_is_valid(a.recovery_audit->-1->>'at','timestamptz')
@@ -34,19 +47,24 @@ func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store
  FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.store_id=$3::uuid
  AND (a.released_at IS NULL OR (a.site_id=$6 AND a.logistic_type=$7))
- LIMIT 501`, owner, product, store, publication.SinglePath, publication.FamilyPath, scope.Site, scope.Logistic)
+ LIMIT 501`, owner, product, store, publication.SinglePath, publication.FamilyPath, scope.Site, scope.Logistic, scope.ParentSellerID, revision)
 	if err != nil {
-		return err
+		return "", err
 	}
 	defer rows.Close()
 	for n := 0; rows.Next(); n++ {
 		var r PublicationRecord
 		var proven bool
-		if err := rows.Scan(&r.RequestID, &r.StoreID, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &proven); err != nil {
-			return err
+		var skip string
+		if err := rows.Scan(&r.RequestID, &r.StoreID, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &skip, &proven); err != nil {
+			return "", err
+		}
+		if n < 500 && skip != "" {
+			correction = skip
+			continue
 		}
 		if n >= 500 || !proven || revision <= r.Revision {
-			return ErrPublicationConflict
+			return "", ErrPublicationConflict
 		}
 		r.ScopeCurrent = r.Site == scope.Site && r.Logistic == scope.Logistic && r.ParentSeller == scope.ParentSellerID && r.SiteSeller == scope.SiteSellerID
 		r.State = "confirmed_not_created"
@@ -54,8 +72,8 @@ func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store
 		// independently by the reservation INSERT on the strictly newer revision.
 		decision := previewRecovery(time.Now(), []recoveryPreviewInput{{owner: owner, product: product, record: r, revision: r.Revision}})
 		if decision[0] != "new_approval_required" {
-			return ErrPublicationConflict
+			return "", ErrPublicationConflict
 		}
 	}
-	return rows.Err()
+	return correction, rows.Err()
 }

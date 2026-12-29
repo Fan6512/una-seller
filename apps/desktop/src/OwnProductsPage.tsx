@@ -599,7 +599,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         const receipts=chartSites.length>1?next.site_results:[next];
         if(!receipts||receipts.length!==chartSites.length||!chartSites.every(id=>receipts.some(r=>r.site_id===id)))throw Error("回执站点不完整");
         return receipts.map(r=>marketplaceSiteLabel(r.site_id)+" · "+(r.state==="success"?"刊登成功":
-          r.state==="not_submitted"?"未提交 · "+r.skip_reason:r.state==="site_failed"?"站点失败，请查看刊登记录":
+          r.state==="not_submitted"?"刊登失败 · "+r.skip_reason:r.state==="site_failed"?"站点失败，请查看刊登记录":
           r.state==="rejected"?"未创建，需修正后再申请":r.state==="submitting"?"正在提交":"结果待核实，请勿重发")).join(" / ");
       };
       if(batch&&createInput){
@@ -622,6 +622,11 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       if(complete){
         if(next.state==="rejected")setStaleRevision(true);
         complete(receipt(next));
+        return;
+      }
+      if(next.state==="not_submitted"){
+        setMessages(old=>({...old,[selectedKey]:receipt(next)}));
+        setUncertainTargets(old=>({...old,[selectedKey]:false}));
         return;
       }
       setResults(old=>({...old,[selectedKey]:next}));

@@ -50,7 +50,7 @@ func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
 		}
 		defer tx.Rollback(ctx)
 		scope := publication.ReadbackScope{ParentSellerID: parent, SiteSellerID: child, Site: site, Logistic: "remote"}
-		if got := checkPublicationRetry(ctx, tx, owner, product, store, revision+1, scope); got != want {
+		if _, got := checkPublicationRetry(ctx, tx, owner, product, store, revision+1, scope); got != want {
 			t.Fatalf("%s guard got %v want %v", site, got, want)
 		}
 	}
