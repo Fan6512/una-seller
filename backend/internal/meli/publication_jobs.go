@@ -1,0 +1,309 @@
+package meli
+
+import (
+	"context"
+	"errors"
+	"log"
+	"slices"
+	"time"
+
+	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
+	"github.com/jackc/pgx/v5"
+)
+
+type PublicationBatch struct {
+	ID       string                  `json:"batch_id"`
+	Settings PublicationConfirmation `json:"settings"`
+	Items    []struct {
+		Product  string          `json:"product_id"`
+		Revision int64           `json:"expected_revision"`
+		Chart    *ChartSelection `json:"chart"`
+		Draft    bool            `json:"draft"`
+	} `json:"items"`
+	Retry []struct {
+		Product    string         `json:"product_id"`
+		Generation int            `json:"generation"`
+		Revision   int64          `json:"revision"`
+		Sites      map[string]int `json:"sites"`
+	} `json:"retry"`
+}
+
+type PublicationJob struct {
+	ID         string    `json:"batch_id"`
+	Product    string    `json:"product_id"`
+	Title      string    `json:"title"`
+	Store      string    `json:"store_name"`
+	Site       string    `json:"site_id"`
+	State      string    `json:"state"`
+	Reason     string    `json:"reason"`
+	Generation int       `json:"generation"`
+	Revision   int64     `json:"revision"`
+	Retry      *int      `json:"retry"`
+	Created    time.Time `json:"created_at"`
+	Done       bool      `json:"done"`
+}
+
+// Project from the same attempts used by manual verification and site retry.
+// A negative version means there is no active write to resume.
+const jobTargets = ` FROM app.cbt_publication_jobs j
+ JOIN app.own_products p ON p.id=j.own_product_id AND p.owner_user_id=j.owner_user_id
+ JOIN app.meli_store_connections c ON c.id=j.store_id AND c.owner_user_id=j.owner_user_id
+ CROSS JOIN LATERAL jsonb_array_elements_text(j.settings->'site_ids') WITH ORDINALITY d(site,ord)
+ LEFT JOIN LATERAL (SELECT * FROM app.cbt_publication_attempts x
+ WHERE x.owner_user_id=j.owner_user_id AND x.batch_id=j.batch_id AND x.own_product_id=p.id AND x.store_id=j.store_id AND x.site_id=d.site
+ ORDER BY x.submitted_at DESC LIMIT 1) a ON true
+ CROSS JOIN LATERAL (SELECT CASE WHEN a.request_id IS NULL THEN 'not_submitted' ELSE ` + publicationState + ` END AS outcome,
+ EXISTS (SELECT FROM app.cbt_publication_attempts b WHERE b.owner_user_id=j.owner_user_id
+ AND b.batch_id=j.batch_id AND b.own_product_id=p.id AND b.store_id=j.store_id AND b.released_at IS NULL AND b.state='success') AS sibling) info
+ CROSS JOIN LATERAL (SELECT CASE
+ WHEN p.archived_at IS NOT NULL OR c.unbound_at IS NOT NULL OR j.settings->>'draft'='true' THEN NULL
+ WHEN outcome='site_failed' AND sibling AND p.revision=a.product_revision THEN a.retry_version
+ WHEN outcome='not_submitted' OR (outcome='confirmed_not_created' AND p.revision>a.product_revision) THEN -1
+ END AS eligible) action `
+
+func (s *Service) PublicationJobs(ctx context.Context, owner string, offset int) ([]PublicationJob, error) {
+	rows, e := s.db.Query(ctx, `WITH recent AS (SELECT batch_id,created_at FROM app.cbt_publication_jobs WHERE owner_user_id=$1 GROUP BY batch_id,created_at ORDER BY created_at DESC,batch_id LIMIT 10 OFFSET $2)
+ SELECT j.batch_id::text,p.id::text,p.product_number::text||' · '||p.title,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),d.site,
+ CASE WHEN NOT j.done AND j.targets ? d.site THEN CASE WHEN j.lease IS NULL THEN 'queued' WHEN j.lease_until<now() THEN 'resuming' ELSE 'running' END ELSE outcome END,
+ COALESCE(j.reasons->>d.site,''),j.generation,p.revision,CASE WHEN j.done THEN eligible END,j.created_at,j.done`+jobTargets+`
+ WHERE j.owner_user_id=$1 AND j.batch_id IN (SELECT batch_id FROM recent)
+ ORDER BY j.created_at DESC,j.batch_id,j.position,d.ord`, owner, offset)
+	if e != nil {
+		return nil, e
+	}
+	return pgx.CollectRows(rows, pgx.RowToStructByPos[PublicationJob])
+}
+
+func (s *Service) QueuePublication(ctx context.Context, owner string, b PublicationBatch) error {
+	if !validUUID(b.ID) || len(b.Items)+len(b.Retry) > 100 || (len(b.Items) == 0) == (len(b.Retry) == 0) {
+		return ErrPublicationConflict
+	}
+	if len(b.Items) > 0 {
+		if !validUUID(b.Settings.StoreID) {
+			return ErrPublicationConflict
+		}
+		if e := s.requireStoreAction(ctx, owner, b.Settings.StoreID, storePublish, false); e != nil {
+			return e
+		}
+	}
+	tx, e := s.db.Begin(ctx)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback(ctx)
+	if len(b.Retry) > 0 {
+		// Never accept a client-supplied retry target without checking current durable evidence.
+		for _, r := range b.Retry {
+			if !validUUID(r.Product) || len(r.Sites) == 0 || len(r.Sites) > 5 {
+				return ErrPublicationConflict
+			}
+			tag, e := tx.Exec(ctx, `WITH allowed AS (SELECT jsonb_object_agg(d.site,eligible) AS sites`+jobTargets+`
+ WHERE j.owner_user_id=$1 AND j.batch_id=$2 AND j.own_product_id=$3 AND p.revision=$5 AND eligible IS NOT NULL)
+ UPDATE app.cbt_publication_jobs SET done=false,lease=NULL,lease_until=NULL,generation=generation+1,
+ settings=jsonb_set(settings,'{expected_revision}',to_jsonb($5::bigint)),targets=$6::jsonb,reasons='{}'
+ WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND generation=$4 AND done
+ AND (SELECT sites FROM allowed) @> $6::jsonb`, owner, b.ID, r.Product, r.Generation, r.Revision, r.Sites)
+			if e != nil {
+				return e
+			}
+			if tag.RowsAffected() != 1 {
+				return ErrPublicationConflict
+			}
+		}
+		return tx.Commit(ctx)
+	}
+	var used bool
+	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(($1::uuid)::text,0))`, b.ID); e != nil {
+		return e
+	}
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2)`, owner, b.ID).Scan(&used); e != nil {
+		return e
+	}
+	if used {
+		return ErrPublicationConflict
+	}
+	in := b.Settings
+	if len(in.Sites) < 1 || len(in.Sites) > 5 || in.Site != "" || in.Chart != nil || in.Revision != 0 || in.AllowPartial || in.RulesRevision < 0 || (in.TitleMode != publication.PlatformAuto && in.TitleMode != publication.Localized) {
+		return ErrPublicationConflict
+	}
+	targets := map[string]int{}
+	for _, site := range in.Sites {
+		if !slices.Contains([]string{"MLA", "MLB", "MLC", "MLM", "MCO"}, site) || targets[site] != 0 {
+			return ErrPublicationConflict
+		}
+		targets[site] = -1
+	}
+	in.Site = in.Sites[0]
+	in.AllowPartial = true
+	for i, item := range b.Items {
+		if !validUUID(item.Product) || item.Revision < 1 {
+			return ErrPublicationConflict
+		}
+		in.Revision = item.Revision
+		in.Chart = item.Chart
+		settings := struct {
+			PublicationConfirmation
+			Draft bool `json:"draft"`
+		}{in, item.Draft}
+		tag, e := tx.Exec(ctx, `INSERT INTO app.cbt_publication_jobs(owner_user_id,batch_id,own_product_id,store_id,position,settings,targets)
+ SELECT $1,$2,id,$4,$5,$6,$7 FROM app.own_products WHERE owner_user_id=$1 AND id=$3
+ ON CONFLICT DO NOTHING`, owner, b.ID, item.Product, in.StoreID, i, settings, targets)
+		if e != nil {
+			return e
+		}
+		if tag.RowsAffected() != 1 {
+			return ErrPublicationConflict
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (s *Service) RunPublicationJobs(ctx context.Context) {
+	for ctx.Err() == nil {
+		worked, e := s.runPublicationJob(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		if e != nil {
+			log.Print("publication worker: database or claim unavailable")
+		}
+		if worked && e == nil {
+			continue
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}
+
+func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
+	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
+	defer cancel()
+	var owner, product, id, lease string
+	var settings struct {
+		PublicationConfirmation
+		Draft bool `json:"draft"`
+	}
+	var targets map[string]int
+	e := s.db.QueryRow(ctx, `WITH next AS (SELECT owner_user_id,batch_id,own_product_id FROM app.cbt_publication_jobs
+ WHERE NOT done AND (lease IS NULL OR lease_until<now()) ORDER BY created_at,position LIMIT 1 FOR UPDATE SKIP LOCKED)
+ UPDATE app.cbt_publication_jobs j SET lease=gen_random_uuid(),lease_until=now()+interval '4 minutes'
+ FROM next n WHERE (j.owner_user_id,j.batch_id,j.own_product_id)=(n.owner_user_id,n.batch_id,n.own_product_id)
+ RETURNING j.owner_user_id::text,j.own_product_id::text,j.batch_id::text,j.lease::text,j.settings,j.targets`).Scan(&owner, &product, &id, &lease, &settings, &targets)
+	if errors.Is(e, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if e != nil {
+		return false, e
+	}
+	in := settings.PublicationConfirmation
+	in.batchID = id
+	in.lease = lease
+	reasons := map[string]string{}
+	p, err := (&collections.Store{DB: s.db}).GetOwnProduct(ctx, owner, product)
+	if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		return true, err
+	}
+	explain := func(e error) string {
+		var bad PublicationInputError
+		if errors.As(e, &bad) {
+			return bad.Error()
+		}
+		if errors.Is(e, ErrPublicationConflict) {
+			return "商品版本或刊登记录已变化，请核实"
+		}
+		return "请核实店铺授权、商品资料及刊登记录"
+	}
+	if err != nil || p.Archived || p.ManagedCopyImages || p.Revision != in.Revision || settings.Draft {
+		for site := range targets {
+			reasons[site] = "商品不可用或版本发生变化"
+			if settings.Draft {
+				reasons[site] = "尺码表尚未完成，请重新选择"
+			}
+		}
+	} else {
+		// Reclaimed jobs consult the reservation first, even if the process died before recording a result.
+		var create []string
+		var source string
+		for _, site := range in.Sites {
+			version, selected := targets[site]
+			var request, state string
+			var retry int
+			err = s.db.QueryRow(ctx, `SELECT a.request_id::text,`+publicationState+`,a.retry_version FROM app.cbt_publication_attempts a
+ WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND site_id=$5
+ AND (released_at IS NULL OR product_revision>=$6) ORDER BY submitted_at DESC LIMIT 1`, owner, id, product, in.StoreID, site, in.Revision).Scan(&request, &state, &retry)
+			if errors.Is(err, pgx.ErrNoRows) {
+				if selected && version < 0 {
+					create = append(create, site)
+				}
+				continue
+			}
+			if err != nil {
+				return true, err
+			}
+			if state == "success" {
+				source = request
+				continue
+			}
+			if !selected {
+				continue
+			}
+			if state == "site_failed" && version == retry {
+				_, err = s.RetryPublicationSite(ctx, owner, p, in.StoreID, site, request, version)
+			} else if state == "pending_verify" || state == "submitting" {
+				_, err = s.VerifyPublication(ctx, owner, product, in.StoreID, site)
+			}
+			if err != nil {
+				reasons[site] = explain(err)
+			}
+		}
+		if len(create) > 0 && source != "" {
+			for _, site := range create {
+				in.Site = site
+				if err = s.addSkippedSite(ctx, owner, p, in, source); err != nil {
+					reasons[site] = explain(err)
+				}
+			}
+		} else if len(create) > 0 {
+			in.Sites = create
+			in.Site = create[0]
+			res, e := s.SubmitPublication(ctx, owner, p, in)
+			if e != nil {
+				for _, site := range create {
+					reasons[site] = explain(e)
+				}
+			} else {
+				if res.Results == nil {
+					res.Results = []PublicationResult{res}
+				}
+				for _, r := range res.Results {
+					if r.SkipReason != "" {
+						reasons[r.Site] = r.SkipReason
+					}
+				}
+			}
+		}
+	}
+	_, e = s.db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=true,reasons=reasons||$5::jsonb
+ WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND lease=$4`, owner, id, product, lease, reasons)
+	return true, e
+}
+
+// An initially skipped destination has no remote failure response. Bind only
+// verified UP identities from this same batch and reuse the guarded add-site path.
+func (s *Service) addSkippedSite(ctx context.Context, owner string, p collections.OwnProduct, in PublicationConfirmation, source string) error {
+	plan, e := s.planSite(ctx, owner, p, in)
+	if e != nil {
+		return e
+	}
+	in.source = source
+	a, e := s.reservePublication(ctx, owner, p.ID, in, plan.auth, plan.scope, plan.approval, plan.pictures, plan.prepared)
+	if e != nil {
+		return e
+	}
+	_, e = s.RetryPublicationSite(ctx, owner, p, in.StoreID, in.Site, a.id, 0)
+	return e
+}

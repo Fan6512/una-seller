@@ -30,16 +30,17 @@ var (
 type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
-	AllowPartial  bool                  `json:"allow_partial,omitempty"`
-	Sites         []string              `json:"site_ids,omitempty"`
-	Chart         *ChartSelection       `json:"chart"`
-	RulesRevision int64                 `json:"rules_revision"`
-	Stock         *int                  `json:"stock_override"`
-	Brand         *string               `json:"brand_override"`
-	StoreID       string                `json:"store_id"`
-	Site          string                `json:"site_id"`
-	Revision      int64                 `json:"expected_revision"`
-	TitleMode     publication.TitleMode `json:"title_mode"`
+	batchID, lease, source string
+	AllowPartial           bool                  `json:"allow_partial,omitempty"`
+	Sites                  []string              `json:"site_ids,omitempty"`
+	Chart                  *ChartSelection       `json:"chart"`
+	RulesRevision          int64                 `json:"rules_revision"`
+	Stock                  *int                  `json:"stock_override"`
+	Brand                  *string               `json:"brand_override"`
+	StoreID                string                `json:"store_id"`
+	Site                   string                `json:"site_id"`
+	Revision               int64                 `json:"expected_revision"`
+	TitleMode              publication.TitleMode `json:"title_mode"`
 }
 
 type PublicationTarget struct {
@@ -343,11 +344,14 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 				reason = "商品版本或站点资料已变化"
 			}
 			r := PublicationResult{Site: site, State: "not_submitted", SkipReason: reason}
-			err = s.db.QueryRow(ctx, `INSERT INTO app.cbt_publication_skips(owner_user_id,own_product_id,store_id,product_revision,site_id,reason)
+			err = s.db.QueryRow(ctx, `WITH skipped AS (INSERT INTO app.cbt_publication_skips(owner_user_id,own_product_id,store_id,product_revision,site_id,reason)
  SELECT p.owner_user_id,p.id,c.id,p.revision,$5,left($6,500) FROM app.own_products p
  JOIN app.meli_store_connections c ON c.owner_user_id=p.owner_user_id AND c.id=$3 AND c.unbound_at IS NULL
  WHERE p.owner_user_id=$1 AND p.id=$2 AND p.archived_at IS NULL AND p.revision=$4
- RETURNING request_id::text`, owner, p.ID, in.StoreID, p.Revision, site, reason).Scan(&r.RequestID)
+ RETURNING request_id::text,reason), checkpoint AS (
+ UPDATE app.cbt_publication_jobs SET targets=targets-$5::text,reasons=reasons||jsonb_build_object($5::text,skipped.reason)
+ FROM skipped WHERE owner_user_id=$1 AND own_product_id=$2 AND batch_id=NULLIF($7,'')::uuid AND lease=NULLIF($8,'')::uuid AND NOT done)
+ SELECT request_id FROM skipped`, owner, p.ID, in.StoreID, p.Revision, site, reason, in.batchID, in.lease).Scan(&r.RequestID)
 			if err != nil {
 				return PublicationResult{}, err
 			}
@@ -501,7 +505,36 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		return publicationAttempt{}, err
 	}
 
-	if err := checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, scope); err != nil {
+	if in.batchID != "" {
+		var ok bool
+		if err = tx.QueryRow(ctx, `SELECT true FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND lease=$5 AND NOT done AND lease_until>clock_timestamp() FOR UPDATE`, owner, in.batchID, product, in.StoreID, in.lease).Scan(&ok); err != nil {
+			return publicationAttempt{}, ErrPublicationConflict
+		}
+	}
+	var root string
+	var hints publication.CreateHints
+	var missing = map[string]string{}
+	if in.source != "" {
+		var body []byte
+		err = tx.QueryRow(ctx, `SELECT COALESCE(primary_request,request_id)::text,payload FROM app.cbt_publication_attempts
+ WHERE request_id=$1 AND batch_id=$2 AND owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND product_revision=$6 AND state='success' AND released_at IS NULL AND parent_seller_id=$7 AND site_id<>$8
+ AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND site_id=$8) FOR UPDATE`, in.source, in.batchID, owner, product, in.StoreID, revision, scope.ParentSellerID, scope.Site).Scan(&root, &body)
+		if err != nil {
+			return publicationAttempt{}, ErrPublicationConflict
+		}
+		if _, err = publication.JoinSites([]publication.Prepared{{Path: p.Path, Body: body}, p}); err != nil {
+			return publicationAttempt{}, PublicationInputError{err}
+		}
+		for _, v := range p.Variants {
+			var h publication.CreateCandidate
+			err = tx.QueryRow(ctx, `SELECT verified_listing->>'SitelessUPID',verified_listing->>'SitelessFamilyID' FROM app.cbt_publication_identities WHERE request_id=$1 AND store_id=$2 AND variant_key=$3 AND seller_sku=$4`, in.source, in.StoreID, v.Key, v.SKU).Scan(&h.SitelessUPID, &h.SitelessFamilyID)
+			if err != nil || h.SitelessUPID == "" {
+				return publicationAttempt{}, ErrPublicationConflict
+			}
+			missing[h.SitelessUPID] = "local.not_submitted"
+			hints.Candidates = append(hints.Candidates, h)
+		}
+	} else if err := checkPublicationRetry(ctx, tx, owner, product, in.StoreID, revision, scope); err != nil {
 		return publicationAttempt{}, err
 	}
 
@@ -528,6 +561,9 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 		scope, approval, pictures := plan.scope, plan.approval, plan.pictures
 		current := publicationAttempt{state: "submitting", scope: scope, prepared: plan.prepared}
 		current.prepared.Body = p.Body
+		if i > 0 {
+			root = a.id
+		}
 		err = tx.QueryRow(ctx, `WITH approved AS (
  SELECT c.id FROM app.meli_store_connections c JOIN app.cbt_publication_inputs i ON i.store_id=c.id AND i.owner_user_id=c.owner_user_id
  WHERE c.id=$3::uuid AND c.owner_user_id=$1::uuid AND c.seller_id=$7 AND c.status='connected'
@@ -541,12 +577,24 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
  SELECT $1,$2,id,$4,$5,$6,$7,$8,$9,$10,$11,decode($12,'hex'),NULLIF($17::text,'')::uuid FROM approved
  ON CONFLICT DO NOTHING RETURNING request_id::text`,
 			owner, product, in.StoreID, in.Revision, scope.Site, scope.Logistic, scope.ParentSellerID, scope.SiteSellerID,
-			in.TitleMode, plan.prepared.Copy.SiteFamilyName, p.Body, digest, auth.accessCipher, string(auth.marketsJSON), approval.listingType, string(pictures), a.id).Scan(&current.id)
+			in.TitleMode, plan.prepared.Copy.SiteFamilyName, p.Body, digest, auth.accessCipher, string(auth.marketsJSON), approval.listingType, string(pictures), root).Scan(&current.id)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return publicationAttempt{}, ErrPublicationConflict
 		}
 		if err != nil {
 			return publicationAttempt{}, err
+		}
+		if in.batchID != "" {
+			_, err = tx.Exec(ctx, `UPDATE app.cbt_publication_attempts SET batch_id=$2 WHERE request_id=$1`, current.id, in.batchID)
+			if err != nil {
+				return publicationAttempt{}, err
+			}
+			if in.source != "" {
+				_, err = tx.Exec(ctx, `UPDATE app.cbt_publication_attempts SET state='pending_verify',completed_at=now(),candidates=$2,site_errors=$3 WHERE request_id=$1`, current.id, hints, missing)
+				if err != nil {
+					return publicationAttempt{}, err
+				}
+			}
 		}
 		batch := &pgx.Batch{}
 		for _, v := range p.Variants {

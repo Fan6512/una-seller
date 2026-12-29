@@ -16,7 +16,7 @@ import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
-import { setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
+import { queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { storePublicationRules,type PublicationRules,confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
 import { publicationTargetKey, publicationStoreUncertain, publicationRecordLabel } from "./publicationRecords";
 import { getTitlePreferenceSnapshot,reloadTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
@@ -603,27 +603,17 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           r.state==="rejected"?"未创建，需修正后再申请":r.state==="submitting"?"正在提交":"结果待核实，请勿重发")).join(" / ");
       };
       if(batch&&createInput){
-        const life=authLifetime();
-        const allSites=(text:string)=>chartSites.map(id=>marketplaceSiteLabel(id)+" · "+text).join(" / ");
-        for(const row of batch.items){
-          if(life.aborted||getTitlePreferenceSnapshot().accountEpoch!==preference.accountEpoch)break;
-          let sending=false;
-          try{
-            const saved=await getOwnProduct(row.id,AbortSignal.any([life,AbortSignal.timeout(15000)]));
-            if(saved.id!==row.id||saved.archived||saved.managed_copy_images||!Number.isSafeInteger(saved.revision)||saved.revision!==row.revision){
-              batch.report(row.id,allSites("未提交，商品不可用或版本已变化"));continue;
-            }
-            const size=options.charts[JSON.stringify([rulesKey,row.id,saved.revision,brand])];
-            if(size?.draft){batch.report(row.id,allSites("未提交，尺码表尚未完成"));continue;}
-            if(life.aborted||getTitlePreferenceSnapshot().accountEpoch!==preference.accountEpoch)break;
-            sending=true;
-            const result=await confirmPublication(row.id,target,AbortSignal.any([life,AbortSignal.timeout(65000)]),
-              {...createInput,allow_partial:true,expected_revision:saved.revision,chart:size?.selection});
-            batch.report(row.id,receipt(result));
-          }catch(e){
-            const refused=e instanceof ProductRequestError&&[400,403,404,415,422].includes(e.status);
-            batch.report(row.id,allSites(!sending?"未提交，读取商品失败":refused?"未提交 · "+e.message:"结果待核实，请勿重发"));
-          }
+        const batch_id=crypto.randomUUID();
+        const items=batch.items.map(row=>{
+          const size=options.charts[JSON.stringify([rulesKey,row.id,row.revision,brand])];
+          return {product_id:row.id,expected_revision:row.revision,chart:size?.selection,draft:!!size?.draft};
+        });
+        const settings={...createInput,expected_revision:undefined,chart:undefined,store_id:target.store_id,site_ids:chartSites};
+        try{
+          await queuePublication({batch_id,items,settings},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
+          batch.report("已提交后台 · "+batch_id.slice(0,8));
+        }catch(e){
+          batch.report(e instanceof ProductRequestError&&[400,403,409,415].includes(e.status)?e.message:"批次 "+batch_id.slice(0,8)+" 待核实，请勿重发");
         }
         return;
       }
@@ -792,7 +782,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
 
 type Destination = {store:string; sites:string[]};
 type UploadScope = {
-  batch?:{items:QueueItem[];targets:ProductPublicationTarget[];report:(id:string,message:string)=>void;refresh:()=>void};
+  batch?:{items:QueueItem[];targets:ProductPublicationTarget[];report:(message:string)=>void;refresh:()=>void};
   options:ReturnType<typeof usePublicationOptions>;
   destination: Destination;
   change: (next:Destination)=>void;
@@ -878,7 +868,7 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
           <QueueProduct key={index} item={item} mutation={mutation}
             scope={item.retry?undefined:{options,destination,change,outcome:outcomes[outcomeKey(index)],
               batch:batchMode?{items,targets:batchTargets,refresh:()=>reloadTargets(n=>n+1),
-                report:(id,message)=>setOutcomes(old=>({...old,[outcomeKey(items.findIndex(row=>row.id===id))]:message}))}:undefined}}
+                report:message=>setOutcomes(old=>({...old,...Object.fromEntries(items.map((_,i)=>[outcomeKey(i),message]))}))}:undefined}}
             complete={message=>setOutcomes(old=>({...old,[outcomeKey(index)]:message}))}/>}
         <footer>
           <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>edit(item.id))}>编辑商品</Button>
@@ -896,8 +886,8 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
   return <section className="up-page" aria-label="批量刊登">
     <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>close(Object.keys(outcomes).length>0))}>返回产品库</Button>
     <h2>批量刊登</h2>
-    <p>{batchMode?"一次确认全部商品，逐件提交。未通过校验的站点单独记录，其余继续。请保持页面打开。":"切换店铺可继续使用本次商品清单。"}</p>
-    {batchMode&&<p role="status">{reading?"正在读取可用站点…":targetError||("已处理 "+items.filter((_,i)=>outcomes[outcomeKey(i)]).length+" / "+items.length+" 件")}</p>}
+    <p>{batchMode?"后台接收后可关闭页面或客户端。在刊登记录中查看进度、重试失败站点。":"切换店铺可继续使用本次商品清单。"}</p>
+    {batchMode&&<p role="status">{reading?"正在读取可用站点…":targetError}</p>}
     {content}
   </section>;
 }

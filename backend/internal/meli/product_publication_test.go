@@ -49,6 +49,7 @@ func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
 			`DELETE FROM app.cbt_publication_identities i USING app.cbt_publication_attempts a
  WHERE i.request_id=a.request_id AND a.own_product_id=$1::uuid`,
 			`DELETE FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`,
+			`DELETE FROM app.cbt_publication_jobs WHERE own_product_id=$1::uuid`,
 			`DELETE FROM app.cbt_publication_skips WHERE own_product_id=$1::uuid`,
 			`DELETE FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid`,
 			`DELETE FROM app.own_products WHERE id=$1::uuid`,
@@ -175,6 +176,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "multi_prohibited", mode: publication.PlatformAuto, family: true},
 		{name: "batch_failed", mode: publication.PlatformAuto, family: true},
 		{name: "batch", mode: publication.PlatformAuto, family: true},
+		{name: "job_skipped", mode: publication.PlatformAuto, family: true},
+		{name: "multi_job", mode: publication.PlatformAuto, family: true},
 		{name: "multi_unknown", mode: publication.PlatformAuto, family: true},
 		{name: "multi_rejected", mode: publication.PlatformAuto, family: true},
 		{name: "multi", mode: publication.PlatformAuto, family: true},
@@ -273,6 +276,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				for _, query := range []string{
 					`DELETE FROM app.cbt_publication_identities i USING app.cbt_publication_attempts a WHERE i.request_id=a.request_id AND a.own_product_id=$1::uuid`,
 					`DELETE FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`,
+					`DELETE FROM app.cbt_publication_jobs WHERE own_product_id=$1::uuid`,
 					`DELETE FROM app.cbt_publication_skips WHERE own_product_id=$1::uuid`,
 					`DELETE FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid`,
 					`DELETE FROM app.own_products WHERE id=$1::uuid`,
@@ -312,7 +316,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 
 			const globalFamily = "9007199254740993"
-			prohibited := scenario.name == "multi_prohibited"
+			skipped := scenario.name == "job_skipped"
+			var mapped [3]atomic.Bool
+			prohibited := scenario.name == "multi_prohibited" || skipped
 			multi := strings.HasPrefix(scenario.name, "multi") && !prohibited
 			var added atomic.Int32
 			const siteFamily = "9007199254740995"
@@ -325,6 +331,16 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Error("missing scoped OAuth token")
 				}
 				if r.Method == http.MethodPost {
+					if skipped && (r.URL.Path == "/global/user-products/U1" || r.URL.Path == "/global/user-products/U2") {
+						n := int(r.URL.Path[len(r.URL.Path)-1] - '0')
+						body, _ := io.ReadAll(r.Body)
+						if mapped[n].Swap(true) || bytes.Contains(body, []byte("MLB")) || !bytes.Contains(body, []byte("MLM")) {
+							t.Error("wrong skipped retry")
+						}
+						added.Add(1)
+						fmt.Fprintf(w, `{"site_id":"CBT","seller_id":%s,"siteless_user_product_id":"U%d","site_items":[{"site_id":"MLM","item_id":"MLM%d"}]}`, parent, n, n)
+						return
+					}
 					if multi && r.URL.Path == "/global/user-products/U1" {
 						b, _ := io.ReadAll(r.Body)
 						if added.Add(1) != 1 || bytes.Contains(b, []byte("MLB")) || bytes.Count(b, []byte("MLM")) != 1 || !bytes.Contains(b, []byte(`"net_proceeds":25.125`)) {
@@ -491,7 +507,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					case 6:
 						state = "future_unknown"
 					}
-					if multi {
+					if multi || skipped && resolved.Load() {
 						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"allowed"}]}]}`, returnedCategory, state)
 					} else {
 						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
@@ -527,7 +543,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						return
 					}
 					extra := ""
-					if multi && (n == "2" || scenario.name == "multi" && added.Load() > 0) {
+					if skipped && mapped[n[0]-'0'].Load() || multi && (n == "2" || (scenario.name == "multi" || scenario.name == "multi_job") && added.Load() > 0) {
 						extra = fmt.Sprintf(`{"item_id":"MLM%s","site_id":"MLM","logistic_type":"remote"},`, n)
 					}
 					fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U%s","site_items":[%s{"item_id":"MLB%s","site_id":"MLB","logistic_type":"remote"}]}]`, parent, n, extra, n)
@@ -703,6 +719,91 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				close(release)
+				if scenario.name == "multi_job" || skipped {
+					want, version, count := "site_failed", 0, int32(1)
+					if skipped {
+						want, version, count = "not_submitted", -1, 2
+					}
+					var b PublicationBatch
+					if err = json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB","MLM"],"title_mode":"platform_auto"},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, product)), &b); err != nil {
+						t.Fatal(err)
+					}
+					var stale string
+					if e := db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,notes,listing_fields)
+ VALUES($1,'amazon','US','https://example.invalid/stale','source','stale','',$2::jsonb) RETURNING id::text`, owner, string(fields)).Scan(&stale); e != nil {
+						t.Fatal(e)
+					}
+					t.Cleanup(func() {
+						for _, query := range []string{`DELETE FROM app.cbt_publication_jobs WHERE own_product_id=$1`, `DELETE FROM app.own_products WHERE id=$1`} {
+							if _, e := db.Exec(context.Background(), query, stale); e != nil {
+								t.Error(e)
+							}
+						}
+					})
+					b.Items = append(b.Items, b.Items[0])
+					b.Items[0].Product = stale
+					b.Items[0].Revision = 2
+					if e := s.QueuePublication(ctx, owner, b); e != nil {
+						t.Fatal(e)
+					}
+					if e := s.QueuePublication(ctx, owner, b); !errors.Is(e, ErrPublicationConflict) {
+						t.Fatal("duplicate", e)
+					}
+					check := func(first, second string) {
+						t.Helper()
+						jobs, e := s.PublicationJobs(ctx, owner, 0)
+						if e != nil || len(jobs) != 4 || jobs[2].State != first || jobs[3].State != second {
+							t.Fatalf("jobs %+v %v", jobs, e)
+						}
+					}
+					run := func() {
+						t.Helper()
+						if ok, e := s.runPublicationJob(ctx); !ok || e != nil {
+							t.Fatal("work", ok, e)
+						}
+					}
+					check("queued", "queued")
+					if jobs, e := s.PublicationJobs(ctx, store, 0); e != nil || len(jobs) != 0 {
+						t.Fatal("owner isolation", e)
+					}
+					run()
+					jobs, e := s.PublicationJobs(ctx, owner, 0)
+					if e != nil || len(jobs) != 4 || jobs[0].State != "not_submitted" || jobs[1].Reason == "" || jobs[2].State != "queued" || posts.Load() != 0 {
+						t.Fatalf("stale %+v %v", jobs, e)
+					}
+					run()
+					check("success", want)
+					if _, e := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=false,lease_until=now()-interval '1 minute' WHERE batch_id=$1 AND own_product_id=$1`, product); e != nil {
+						t.Fatal(e)
+					}
+					run()
+					check("success", want)
+					if added.Load() != 0 || posts.Load() != 1 {
+						t.Fatal("replayed after restart")
+					}
+					var retry PublicationBatch
+					if e := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"retry":[{"product_id":%q,"generation":0,"revision":1,"sites":{"MLB":0}}]}`, product, product)), &retry); e != nil {
+						t.Fatal(e)
+					}
+					if e := s.QueuePublication(ctx, owner, retry); !errors.Is(e, ErrPublicationConflict) {
+						t.Fatal("retried success", e)
+					}
+					resolved.Store(true)
+					retry.Retry[0].Sites = map[string]int{"MLM": version}
+					if e := s.QueuePublication(ctx, owner, retry); e != nil {
+						t.Fatal(e)
+					}
+					check("success", "queued")
+					run()
+					check("success", "success")
+					if added.Load() != count || posts.Load() != 1 {
+						t.Fatal("wrong posts")
+					}
+					if e := s.QueuePublication(ctx, owner, retry); !errors.Is(e, ErrPublicationConflict) {
+						t.Fatal("replayed", e)
+					}
+					return
+				}
 				if prohibited {
 					in.AllowPartial = true
 					in.Site = "MLM"

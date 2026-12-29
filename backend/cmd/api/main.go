@@ -296,6 +296,9 @@ func main() {
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
 	var workers []func(context.Context)
+	if meliService != nil {
+		workers = append(workers, meliService.RunPublicationJobs)
+	}
 	if meliService != nil && meliService.ListingTasksEnabled() {
 		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
 		err := meliService.CheckListingTaskSchema(ctx)

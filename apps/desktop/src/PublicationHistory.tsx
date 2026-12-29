@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { authLifetime } from "./auth";
-import { retryPublicationSite, confirmPublication, publicationHistory, publicationRejectionReason } from "./ownProducts";
+import { publicationJobs, queuePublication, type PublicationJob, retryPublicationSite, confirmPublication, publicationHistory, publicationRejectionReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
 import { ProductImage } from "./ProductImage";
 import { marketDetails, PublicationMarketDetails } from "./PublicationMarketDetails";
@@ -90,6 +90,76 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
   </>;
 }
 
+function BatchProgress({onFinished}:{onFinished:()=>void}){
+  const [jobs,setJobs]=useState<PublicationJob[]>([]);
+  const [offset,setOffset]=useState(0);
+  const [refresh,reload]=useState(0);
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController();
+    const life=AbortSignal.any([authLifetime(),controller.signal]);
+    let timer:number|undefined;
+    let running=false;
+    async function read(){
+      try{
+        const data=await publicationJobs(offset,AbortSignal.any([life,AbortSignal.timeout(15000)]));
+        if(life.aborted)return;
+        if(!Array.isArray(data.jobs))throw Error();
+        setJobs(data.jobs);
+        setError("");
+        if(data.jobs.some(j=>!j.done)){
+          running=true;
+          timer=window.setTimeout(read,3000);
+        }else if(running)onFinished();
+      }catch{if(!life.aborted)setError("刊登进度读取失败，请刷新");}
+    }
+    if(!busy)void read();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
+  },[offset,refresh,busy]);
+  const batches=new Map<string,PublicationJob[]>();
+  for(const job of jobs){
+    if(!batches.has(job.batch_id))batches.set(job.batch_id,[]);
+    batches.get(job.batch_id)!.push(job);
+  }
+  async function retry(rows:PublicationJob[]){
+    const items=new Map<string,{product_id:string;revision:number;generation:number;sites:Record<string,number>}>();
+    for(const r of rows){
+      if(r.retry==null)continue;
+      const item=items.get(r.product_id)??{product_id:r.product_id,revision:r.revision,generation:r.generation,sites:{} as Record<string,number>};
+      item.sites[r.site_id]=r.retry;
+      items.set(r.product_id,item);
+    }
+    if(!window.confirm("确认按当前商品版本及原批次设置重试以下目标？\n"+rows.map(r=>r.title+" · "+r.site_id+" · 版本 "+r.revision).join("\n")))return;
+    setBusy(true);
+    try{
+      await queuePublication({batch_id:rows[0].batch_id,retry:[...items.values()]},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
+      setJobs([]);
+      onFinished();
+    }catch{window.alert("批次状态待核实，请先刷新进度，勿重复提交。");}
+    finally{setBusy(false);}
+  }
+  const labels:Record<string,string>={queued:"排队中",running:"执行中",resuming:"等待自动恢复",success:"成功",site_failed:"站点失败",confirmed_not_created:"确认未创建，需新审批",not_submitted:"未提交"};
+  return <section className="publication-batches" aria-label="后台刊登进度">
+    <div className="history-retry">
+      <strong>后台刊登进度</strong>
+      <Button size="compact" variant="ghost" disabled={busy} onClick={()=>reload(n=>n+1)}>刷新进度</Button>
+      {error&&<span role="alert">{error}</span>}
+      {offset>0&&<Button size="compact" disabled={busy} onClick={()=>setOffset(offset-10)}>较新批次</Button>}
+      {batches.size===10&&<Button size="compact" disabled={busy} onClick={()=>setOffset(offset+10)}>较早批次</Button>}
+    </div>
+    {[...batches].map(([id,rows])=>{
+      const failed=rows.filter(r=>r.retry!=null);
+      const done=rows.filter(r=>r.done).length;
+      return <details key={id}>
+        <summary>{rows[0].store_name} · {new Date(rows[0].created_at).toLocaleString()} · {id.slice(0,8)}　已处理 {done}/{rows.length} 个目标 · 成功 {rows.filter(r=>r.state==="success").length} · 待核实 {rows.filter(r=>r.done&&["pending_verify","unknown","submitting"].includes(r.state)).length} · 可重试 {failed.length}</summary>
+        {done===rows.length&&failed.length>0&&<Button size="compact" disabled={busy} onClick={()=>void retry(failed)}>只重试失败目标（{failed.length}）</Button>}
+        {rows.map(r=><div key={r.product_id+r.site_id}>{r.title} · {marketplaceScopeLabel(r.site_id,"remote")} · {labels[r.state]??"待核实，请勿重发"} {r.reason}</div>)}
+      </details>;
+    })}
+  </section>;
+}
+
 export default function PublicationHistory({open}: Props) {
   const [query,setQuery] = useState("");
   const [filter,setFilter] = useState({query:"",state:"",offset:0});
@@ -123,6 +193,7 @@ export default function PublicationHistory({open}: Props) {
       close={()=>{setQueue([]);move(0);}} viewRecords={()=>{setQueue([]);setQuery("");search("",0,"");}}
       edit={id=>{setQueue([]);open(id,()=>true);}}/>}
     <h1 className="una-visually-hidden">刊登记录</h1>
+    <BatchProgress onFinished={()=>setFilter(current=>({...current}))}/>
     <header className="history-filters">
       <SegmentedControl label="提交状态" items={filters} value={filter.state} onChange={state=>search(state,0,filter.query)}/>
       <form onSubmit={e=>{e.preventDefault();search();}}>

@@ -216,3 +216,16 @@ export function publicationHistory(query:string,state:string,offset:number,signa
   return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string;product_number?:string;main_image_url?:string})[];more:boolean}>(
     "/api/v1/products/publication-records?"+params,signal);
 }
+
+export type PublicationJob={
+  batch_id:string; product_id:string; title:string; store_name:string; site_id:string;
+  state:string; reason:string; generation:number; revision:number; retry:number|null; created_at:string; done:boolean;
+};
+const batchPath="/api/v1/products/publication-batches";
+export function publicationJobs(offset:number,signal:AbortSignal){
+  return request<{jobs:PublicationJob[]}>(batchPath+"?offset="+offset,signal);
+}
+export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){
+  const result=await request<{batch_id:string}>(batchPath,signal,"POST",input);
+  if(result.batch_id!==input.batch_id)throw Error("请核实刊登批次");
+}
