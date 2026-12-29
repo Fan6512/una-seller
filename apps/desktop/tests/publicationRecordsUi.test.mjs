@@ -137,7 +137,10 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  let opened="";
  flushSync(()=>root.render(React.createElement(PublicationHistory,{open:id=>{opened=id}})));
  await wait(()=>button("Sample"),"history missing");
- await wait(()=>document.body.textContent.includes("已处理 0/3"),"no server progress");
+ await wait(()=>document.body.textContent.includes("刊登中 3"),"no server progress");
+ const before=historyCalls.length;
+ await new Promise(resolve=>setTimeout(resolve,3200));
+ assert(historyCalls.length>before&&button("只重试失败目标（1）"),"no automatic refresh");
  flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"reopened",open:id=>{opened=id}})));
  await wait(()=>button("只重试失败目标（1）")&&button("Sample"),"no durable progress");
  document.querySelector("summary").click();
@@ -153,10 +156,10 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const field=document.querySelector('input[aria-label="搜索刊登记录"]');
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"missing");
  field.dispatchEvent(new Event("input",{bubbles:true}));
- const status=document.querySelector('[aria-label="提交状态"] input[value="pending_verify"]');
+ const status=document.querySelector('[aria-label="提交状态"] input[value="publishing"]');
  status.click();
  await wait(()=>button("Sample"),"state change");
- assert(historyCalls.at(-1).get("q")==="" && historyCalls.at(-1).get("state")==="pending_verify","draft query applied");
+ assert(historyCalls.at(-1).get("q")==="" && historyCalls.at(-1).get("state")==="publishing","draft query applied");
  button("搜索").click();
  await wait(()=>document.body.textContent.includes("没有匹配"),"filtered empty");
  failHistory=true;button("重置筛选").click();
@@ -170,7 +173,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const failure={...records[0],product_id:"p",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
  const historyRows=[failure,...["pending_verify","unknown","success","submitting","confirmed_not_created"].map((state,i)=>({...failure,state,request_id:"hold"+i,scope_current:i!==4}))];
  const rejectedSite={...failure,request_id:"mex",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
- historyRows.push(rejectedSite);
+ historyRows.push(rejectedSite,{...failure,request_id:"held",state:"failed_locked",verification:"missing",platform_http_status:400,platform_error_code:"item.size_chart_resolution.domain_chart_mismatch"});
  let siteCalls=0;
  let retryWrites=0,stale=true,accept=false;
  window.confirm=()=>accept;
@@ -201,6 +204,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"retry",open:()=>{}})));
  const retryBoxes=()=>[...document.querySelectorAll(".history-product input:enabled")];
  await wait(()=>retryBoxes().length===1,"unsafe retry selection");
+ assert(document.body.textContent.includes("尺码表与商品类目不匹配")&&document.body.textContent.includes("查询均无结果")&&document.querySelector('tr[data-state="failed_locked"] input').disabled,"missing verification evidence");
  assert(document.querySelectorAll('tr[data-state="site_failed"]').length===1&&button("仅补刊本站")&&document.body.textContent.includes("item.invalid"),"missing site failure");
  flushSync(()=>button("仅补刊本站").click());
  assert(!siteCalls&&!retryWrites,"cancelled site retry wrote");

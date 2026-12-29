@@ -431,7 +431,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 					if post == 1 && (scenario.name == "confirmed_absent" || scenario.rejectedRetry) {
 						w.WriteHeader(http.StatusBadRequest)
-						fmt.Fprint(w, `{"error":"validation_error","message":"private response"}`)
+						fmt.Fprint(w, `{"error":"validation_error","message":"private response","cause":[{"type":"warning","code":"item.title.empty"},{"type":"error","code":"item.price.below_minimum"}]}`)
 						return
 					}
 					if scenario.lost && post == 1 {
@@ -449,11 +449,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 							dest = fmt.Sprintf(`{"item_id":"MLB%d","site_id":"MLB","seller_id":%s,"user_product_id":"MLBU%d","logistic_type":"remote"}`, n, child, n)
 						}
 						if scenario.name == "batch_failed" {
-							dest = fmt.Sprintf(`{"site_id":"MLB","logistic_type":"remote","seller_id":%s,"error":{"error":"validation_error","status":400,"cause":[{"code":"item.invalid"}]}}`, child)
+							dest = fmt.Sprintf(`{"site_id":"MLB","logistic_type":"remote","seller_id":%s,"error":{"error":"validation_error","status":400,"cause":[{"type":"warning","code":"item.title.empty"},{"type":"error","code":"item.invalid"}]}}`, child)
 						}
 						if multi {
 							if n == 1 {
-								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"error":{"error":"validation_error","status":400,"cause":[{"code":"item.invalid"}]}}`
+								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"error":{"error":"validation_error","status":400,"cause":[{"type":"warning","code":"item.title.empty"},{"type":"error","code":"item.invalid"}]}}`
 							} else {
 								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"item_id":"MLM2","user_product_id":"MLMU2"}`
 							}
@@ -469,6 +469,17 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					return
 				}
 				switch r.URL.Path {
+				case "/marketplace/users/987655/items/search":
+					fmt.Fprint(w, `{"seller_id":987655,"results":["MLM123"],"paging":{"total":1}}`)
+				case "/marketplace/users/" + child + "/items/search":
+					if r.Method != "GET" || r.URL.Query().Get("seller_sku") == "" {
+						t.Error("missing exact seller SKU")
+					}
+					if scenario.transient == 429 {
+						w.WriteHeader(429)
+						return
+					}
+					fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"total":0}}`, child)
 				case "/users/me":
 					fmt.Fprintf(w, `{"id":%s,"site_id":"CBT","status":{"sell":{"allow":true}}}`, parent)
 				case "/users/" + parent:
@@ -763,6 +774,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						}
 					}
 					check("queued", "queued")
+					if rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0); e != nil || len(rows) != 4 || rows[0].State != "queued" {
+						t.Fatalf("queued rows: %+v %v", rows, e)
+					}
 					if jobs, e := s.PublicationJobs(ctx, store, 0); e != nil || len(jobs) != 0 {
 						t.Fatal("owner isolation", e)
 					}
@@ -842,6 +856,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				want := map[string]string{"multi": "success", "multi_unknown": "pending_verify", "multi_rejected": "site_failed"}[scenario.name]
 				if e != nil || got.State != want || added.Load() != 1 {
 					t.Fatalf("retry %+v %v count=%d", got, e, added.Load())
+				}
+				if scenario.name == "multi_unknown" {
+					rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0)
+					if e != nil || len(rows) != 1 || rows[0].Verification != "candidate" {
+						t.Fatalf("unverified match %+v %v", rows, e)
+					}
 				}
 				if _, e = s.RetryPublicationSite(ctx, owner, p, store, "MLM", id, 0); e == nil || added.Load() != 1 || posts.Load() != 1 {
 					t.Fatal("repeated")
@@ -1041,6 +1061,22 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET active_request_deadline=now()-interval '1 second' WHERE request_id=$1::uuid`, read.RequestID); err != nil {
 					t.Fatal(err)
 				}
+				if scenario.name == "lost_response" || scenario.transient == 429 {
+					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET verify_after=now()-interval '1 second',checked_at=now()-interval '3 minutes' WHERE request_id=$1`, read.RequestID); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.verifyDuePublication(ctx); err != nil {
+						t.Fatal(err)
+					}
+					filter, want := "failed", "missing"
+					if scenario.transient == 429 {
+						filter, want = "publishing", "limited"
+					}
+					records, e := s.PublicationHistory(ctx, owner, "", filter, 0)
+					if e != nil || len(records) != 1 || records[0].Verification != want || records[0].Guidance != "verify_only" || posts.Load() != 1 {
+						t.Fatalf("readback %v %+v", e, records)
+					}
+				}
 				recoverAttempt := func(up *string) error {
 					_, err := db.Exec(ctx, `SELECT app.cbt_recover_publication($1,$2,$3,$4,'case-123',$5)`, read.RequestID, owner, product, store, up)
 					return err
@@ -1063,15 +1099,17 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				}
 				if scenario.name == "confirmed_absent" || scenario.rejectedRetry {
 					expected := 400
+					wantCode := "item.price.below_minimum"
 					if scenario.transient != 0 {
+						wantCode = "validation_error"
 						expected = scenario.transient
 					}
 					var status int
 					var code string
-					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != expected || code != "validation_error" {
+					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != expected || code != wantCode {
 						t.Fatalf("official error evidence: %d %q %v", status, code, err)
 					}
-					if read.PlatformHTTPStatus != expected || read.PlatformErrorCode != "validation_error" {
+					if read.PlatformHTTPStatus != expected || read.PlatformErrorCode != wantCode {
 						t.Fatalf("readback lost rejection evidence: %+v", read)
 					}
 					// Even an explicit 400 does not independently prove no creation.

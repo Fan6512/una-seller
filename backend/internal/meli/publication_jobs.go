@@ -162,6 +162,9 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 func (s *Service) RunPublicationJobs(ctx context.Context) {
 	for ctx.Err() == nil {
 		worked, e := s.runPublicationJob(ctx)
+		if !worked && e == nil {
+			e = s.verifyDuePublication(ctx)
+		}
 		if ctx.Err() != nil {
 			return
 		}
@@ -215,7 +218,21 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 		if errors.Is(e, ErrPublicationConflict) {
 			return "商品版本或刊登记录已变化，请核实"
 		}
-		return "请核实店铺授权、商品资料及刊登记录"
+		switch {
+		case errors.Is(e, ErrStoreReadOnly):
+			return "店铺已开启只读保护，无法刊登"
+		case errors.Is(e, ErrStorePublicationDisabled):
+			return "店铺已关闭允许刊登"
+		case errors.Is(e, ErrStoreOperationsPaused):
+			return "店铺已停用，请先恢复店铺"
+		case errors.Is(e, ErrSiteNotAuthorized), errors.Is(e, ErrReauthorizationRequired), errors.Is(e, ErrStoreNotFound):
+			return "站点授权不可用，请检查店铺连接"
+		case errors.Is(e, context.DeadlineExceeded):
+			return "后台处理超时，请先核实平台结果"
+		case errors.Is(e, ErrPublicationReadback):
+			return "未能保存或核实平台回执，请先核实结果"
+		}
+		return "后台处理未完成，未取得具体原因，请按批次核实刊登记录"
 	}
 	if err != nil || p.Archived || p.ManagedCopyImages || p.Revision != in.Revision || settings.Draft {
 		for site := range targets {
@@ -253,7 +270,7 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 			}
 			if state == "site_failed" && version == retry {
 				_, err = s.RetryPublicationSite(ctx, owner, p, in.StoreID, site, request, version)
-			} else if state == "pending_verify" || state == "submitting" {
+			} else if state == "pending_verify" || state == "failed_locked" || state == "submitting" {
 				_, err = s.VerifyPublication(ctx, owner, product, in.StoreID, site)
 			}
 			if err != nil {
@@ -306,4 +323,36 @@ func (s *Service) addSkippedSite(ctx context.Context, owner string, p collection
 	}
 	_, e = s.RetryPublicationSite(ctx, owner, p, in.StoreID, in.Site, a.id, 0)
 	return e
+}
+
+// Claim a read-only check with a lease. A crash cannot authorize another POST.
+func (s *Service) verifyDuePublication(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, time.Minute)
+	defer cancel()
+	var owner, product, store, site, id string
+	var count int
+	err := s.db.QueryRow(ctx, `WITH due AS (SELECT a.request_id FROM app.cbt_publication_attempts a
+ JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
+ WHERE a.released_at IS NULL AND a.state IN ('pending_verify','submitting') AND a.site_errors='{}'
+ AND a.active_request_deadline<=now() AND COALESCE(a.verify_after,a.active_request_deadline)<=now()
+ AND a.verify_count<5 AND a.verification<>'missing' AND c.unbound_at IS NULL AND c.status='connected'
+ AND c.operations_enabled AND c.seller_id=a.parent_seller_id
+ ORDER BY COALESCE(a.verify_after,a.active_request_deadline) LIMIT 1 FOR UPDATE OF a SKIP LOCKED)
+ UPDATE app.cbt_publication_attempts a SET verify_count=verify_count+1,verify_after=now()+interval '2 minutes'
+ FROM due WHERE a.request_id=due.request_id RETURNING a.owner_user_id::text,a.own_product_id::text,a.store_id::text,a.site_id,a.request_id::text,a.verify_count`).Scan(&owner, &product, &store, &site, &id, &count)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = s.VerifyPublication(ctx, owner, product, store, site)
+	if err != nil {
+		reason := "unavailable"
+		if errors.Is(err, ErrSiteNotAuthorized) || errors.Is(err, ErrReauthorizationRequired) || errors.Is(err, ErrPublicationConflict) {
+			reason = "authorization"
+		}
+		_, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET verification=$3 WHERE request_id=$1 AND owner_user_id=$2 AND verify_count=$4 AND released_at IS NULL AND state='pending_verify' AND site_errors='{}'`, id, owner, reason, count)
+	}
+	return err
 }

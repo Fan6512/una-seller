@@ -1,6 +1,6 @@
 import { useEffect, useId, useState } from "react";
 import { authLifetime } from "./auth";
-import { publicationJobs, queuePublication, type PublicationJob, retryPublicationSite, confirmPublication, publicationHistory, publicationRejectionReason } from "./ownProducts";
+import { publicationJobs, queuePublication, type PublicationJob, retryPublicationSite, confirmPublication, publicationHistory, publicationRejectionReason, siteFailureReason } from "./ownProducts";
 import { publicationRecordLabel } from "./publicationRecords";
 import { ProductImage } from "./ProductImage";
 import { marketDetails, PublicationMarketDetails } from "./PublicationMarketDetails";
@@ -14,9 +14,8 @@ type Page = Awaited<ReturnType<typeof publicationHistory>>;
 
 type Props = { open: (id: string, guard: () => boolean) => void };
 const filters = [
-  { id: "", label: "全部" }, { id: "success", label: "成功" },
-  { id: "submitting", label: "提交中" }, { id: "pending_verify", label: "待核实" },
-  { id:"not_submitted",label:"未提交" }, { id:"site_failed",label:"站点失败" }, { id: "confirmed_not_created", label: "失败 · 确认未创建" }, { id: "unknown", label: "未知" },
+  { id: "", label: "全部" }, { id: "publishing", label: "刊登中" },
+  { id: "success", label: "刊登成功" }, { id:"failed",label:"刊登失败" },
 ];
 
 type HistoryRecord = Page["records"][number];
@@ -39,6 +38,7 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
     try{
       const result=add?await retryPublicationSite(r,signal):await confirmPublication(r.product_id,r,signal);
       if(result.request_id!==r.request_id||result.site_id!==r.site_id)throw Error("回执与记录不符");
+      setProgress("");
       refresh();
     }catch(e){
       setProgress((e instanceof Error?e.message:"操作未确认")+"，请刷新记录并核实结果。");
@@ -46,8 +46,27 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
   }
   const detailsId = useId();
   const show = () => open(r.product_id, () => true);
-  const reason = r.platform_http_status === 429 && r.state !== "success" ? "平台限流"
-    : publicationRejectionReason({ ...r, state: r.state === "success" ? "success" : undefined }, true);
+  const status=r.platform_http_status??0;
+  const checks:Record<string,string>={
+    empty:"按本站卖家和变体 SKU 查询无结果，需再次核实",
+    missing:"多次按本站卖家和未确认变体 SKU 查询均无结果。为避免重复刊登，仅可核实",
+    limited:"查询被平台限频（HTTP 429），尚未确认是否创建",
+    authorization:"无法核实店铺授权或站点卖家，请检查店铺连接",
+    candidate:"查到同 SKU 商品，未能确认属于本次刊登，请核对平台商品",
+    not_found:"平台回读返回 HTTP 404，未能核实商品或关联信息",
+    identity:"未能核对商品、变体或站点映射，请核实平台商品",
+    incomplete:"平台查询结果不完整或卖家不符，无法判断是否创建",
+    unavailable:"平台查询未完成，暂时无法确认是否创建",
+  };
+  const failed=r.state==="failed_locked";
+  const pending=failed||r.state==="pending_verify";
+  const reason = r.state==="success" ? "" : status===429 ? "提交被平台限流（HTTP 429）"
+    : status>=500 ? "平台服务异常（HTTP "+status+"），未确认创建结果"
+    : pending&&!status ? "未收到平台创建回执，无法确定原始原因"
+    : pending&&status<400&&!r.verification ? "平台回执尚未核实全部变体和站点"
+    : publicationRejectionReason({ ...r, state:undefined }, true);
+  const label=failed?"刊登失败（仅可核实）":r.state==="queued"?"刊登中 · 排队中":
+    r.state==="not_submitted"?"刊登失败 · 未提交":pending?"刊登中 · 待核实":publicationRecordLabel(r);
   const date = new Date(r.submitted_at);
   const thumbnail = r.main_image_url || marketDetails(r).find(item => item.thumbnail)?.thumbnail;
   const title = r.product_title || r.product_number || "查看商品";
@@ -67,14 +86,15 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
       </div></td>
       <td>{r.store_name}<small>{marketplaceScopeLabel(r.site_id, r.logistic_type)}</small>
         {!r.scope_current && r.state!=="not_submitted" && <small className="history-warning">当前映射未确认</small>}</td>
-      <td><strong>{publicationRecordLabel(r)}</strong>
+      <td><strong>{label}</strong>
         {r.skip_reason&&<small className="history-warning">{r.skip_reason}</small>}
         {reason && <small className="history-warning">{reason}</small>}
-        {failures.map(([id,code])=><small key={id}>{id} · {code}</small>)}
+        {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
+        {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>
-      <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||r.state==="pending_verify")&&<>
+      <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||pending)&&<>
         {retry&&!r.single_site_failure&&<Button size="compact" disabled={!!progress} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
         <Button size="compact" variant="ghost" disabled={!!progress} onClick={()=>void reconcile(false)}>核实结果</Button>
       </>}<Button size="compact" variant="ghost" aria-expanded={expanded}
@@ -100,7 +120,6 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
     const controller=new AbortController();
     const life=AbortSignal.any([authLifetime(),controller.signal]);
     let timer:number|undefined;
-    let running=false;
     async function read(){
       try{
         const data=await publicationJobs(offset,AbortSignal.any([life,AbortSignal.timeout(15000)]));
@@ -108,11 +127,8 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
         if(!Array.isArray(data.jobs))throw Error();
         setJobs(data.jobs);
         setError("");
-        if(data.jobs.some(j=>!j.done)){
-          running=true;
-          timer=window.setTimeout(read,3000);
-        }else if(running)onFinished();
-      }catch{if(!life.aborted)setError("刊登进度读取失败，请刷新");}
+        timer=window.setTimeout(read,3000);
+      }catch{if(!life.aborted){setError("刊登进度读取失败，请刷新");timer=window.setTimeout(read,10000);}}
     }
     if(!busy)void read();
     return ()=>{controller.abort();window.clearTimeout(timer);};
@@ -139,10 +155,10 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
     }catch{window.alert("批次状态待核实，请先刷新进度，勿重复提交。");}
     finally{setBusy(false);}
   }
-  const labels:Record<string,string>={queued:"排队中",running:"执行中",resuming:"等待自动恢复",success:"成功",site_failed:"站点失败",confirmed_not_created:"确认未创建，需新审批",not_submitted:"未提交"};
+  const labels:Record<string,string>={failed_locked:"刊登失败，仅可核实",queued:"排队中",running:"执行中",resuming:"等待自动恢复",success:"成功",site_failed:"站点失败",confirmed_not_created:"确认未创建，需新审批",not_submitted:"未提交"};
   return <section className="publication-batches" aria-label="后台刊登进度">
     <div className="history-retry">
-      <strong>后台刊登进度</strong>
+      <strong>后台刊登批次</strong>
       <Button size="compact" variant="ghost" disabled={busy} onClick={()=>reload(n=>n+1)}>刷新进度</Button>
       {error&&<span role="alert">{error}</span>}
       {offset>0&&<Button size="compact" disabled={busy} onClick={()=>setOffset(offset-10)}>较新批次</Button>}
@@ -152,7 +168,7 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
       const failed=rows.filter(r=>r.retry!=null);
       const done=rows.filter(r=>r.done).length;
       return <details key={id}>
-        <summary>{rows[0].store_name} · {new Date(rows[0].created_at).toLocaleString()} · {id.slice(0,8)}　已处理 {done}/{rows.length} 个目标 · 成功 {rows.filter(r=>r.state==="success").length} · 待核实 {rows.filter(r=>r.done&&["pending_verify","unknown","submitting"].includes(r.state)).length} · 可重试 {failed.length}</summary>
+        <summary>{rows[0].store_name} · {new Date(rows[0].created_at).toLocaleString()} · {id.slice(0,8)}　刊登中 {rows.filter(r=>["queued","running","resuming","pending_verify","unknown","submitting"].includes(r.state)).length} · 刊登成功 {rows.filter(r=>r.state==="success").length} · 刊登失败 {rows.filter(r=>["site_failed","not_submitted","confirmed_not_created","failed_locked"].includes(r.state)).length} · 可重试 {failed.length}</summary>
         {done===rows.length&&failed.length>0&&<Button size="compact" disabled={busy} onClick={()=>void retry(failed)}>只重试失败目标（{failed.length}）</Button>}
         {rows.map(r=><div key={r.product_id+r.site_id}>{r.title} · {marketplaceScopeLabel(r.site_id,"remote")} · {labels[r.state]??"待核实，请勿重发"} {r.reason}</div>)}
       </details>;
@@ -177,14 +193,25 @@ export default function PublicationHistory({open}: Props) {
   }
   useEffect(()=>{
     const controller = new AbortController();
-    publicationHistory(filter.query,filter.state,filter.offset,
-      AbortSignal.any([controller.signal,AbortSignal.timeout(15000)]))
-      .then(data=>{
-        if (!Array.isArray(data?.records) || typeof data.more !== "boolean") throw Error();
-        if (!controller.signal.aborted) setPage(data);
-      })
-      .catch(()=>{ if (!controller.signal.aborted) setError(true); });
-    return ()=>controller.abort();
+    let timer:number|undefined;
+    const life=AbortSignal.any([authLifetime(),controller.signal]);
+    async function read(){
+      try{
+        const data=await publicationHistory(filter.query,filter.state,filter.offset,
+          AbortSignal.any([life,AbortSignal.timeout(15000)]));
+        if(life.aborted)return;
+        if(!Array.isArray(data?.records)||typeof data.more!=="boolean")throw Error();
+        setPage(data);
+        setError(false);
+        timer=window.setTimeout(read,3000);
+      }catch{
+        if(life.aborted)return;
+        setError(true);
+        timer=window.setTimeout(read,10000);
+      }
+    }
+    void read();
+    return ()=>{controller.abort();window.clearTimeout(timer);};
   },[filter]);
 
   const move = (delta:number)=>search(filter.state,filter.offset+delta,filter.query);
