@@ -305,3 +305,13 @@
 .published-sync-bar.is-compact .published-task-status { flex:0 1 auto; display:flex; gap:5px; padding:0; background:none; }
 .published-sync-bar.is-compact .published-task-status-heading { justify-content:flex-start; flex-wrap:wrap; gap:5px 8px; }
 .published-sync-bar.is-compact .published-sync-time { flex:1 1 auto; }
+
+.listing-action { width:min(480px,92vw); max-height:85vh; overflow:auto; border:1px solid var(--ui-border); border-radius:12px; padding:20px; color:inherit; background:var(--ui-surface,#fff); }
+.listing-action::backdrop { background:rgb(0 0 0 / .3); }
+.listing-action form,.listing-action fieldset { display:grid; gap:12px; min-width:0; }
+.listing-action fieldset { margin:0; padding:0; border:0; }
+.listing-action label,.listing-picture { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.listing-action input { margin-left:auto; min-width:0; max-width:100%; padding:6px; }
+.listing-action-ids,.listing-picture span { overflow-wrap:anywhere; white-space:pre-wrap; max-height:160px; overflow:auto; }
+.listing-picture img { width:44px; height:44px; object-fit:contain; }
+.listing-picture span { flex:1; }

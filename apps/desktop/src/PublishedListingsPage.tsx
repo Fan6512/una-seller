@@ -592,7 +592,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     {reading && <p role="status">{page ? "正在更新已保存商品…" : "正在读取已保存商品…"}</p>}
     {!reading && page?.items.length === 0 && <p>{query?"本站点已保存商品中没有匹配项。":"此范围暂无已保存商品。"}</p>}
     {!!page?.items.length && <PublishedListingView
-      key={pagePath} listingGrid={listingGrid} onGridChange={setListingGrid} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
+      onUpdated={()=>{invalidateListingPages(store);setRevision(v=>v+1);}} key={pagePath} listingGrid={listingGrid} onGridChange={setListingGrid} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
       copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}
       allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}

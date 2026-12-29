@@ -1401,6 +1401,41 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatalf("source changed or new listing not verified: %q %+v %v posts=%d", sourceTitle, read, err, posts.Load())
 				}
 			}
+			if scenario.name == "family_auto" {
+				s.cfg.ListingActionsEnabled = true
+				defer db.Exec(ctx, "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
+				var puts atomic.Int32
+				mock := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					switch r.URL.Path {
+					case "/marketplace/items/MLB1":
+						fmt.Fprint(w, `{"id":"MLB1","seller_id":987654,"site_id":"MLB","user_logistic_type":"remote","user_product_id":"MLBU1","family_id":555,"status":"active","attributes":[{"id":"PACKAGE_WEIGHT","value_name":"0.45 kg"}]}`)
+					case "/marketplace/user-products/U1/mapping":
+						fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLB1","site_id":"MLB","logistic_type":"remote"}]}]`, parent)
+					case "/global/user-products/U1":
+						puts.Add(1)
+						var body map[string]json.RawMessage
+						if r.Method != "PUT" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 1 || string(body["attributes"]) != `[{"id":"PACKAGE_WEIGHT","values":[{"name":"450 g"}]}]` {
+							t.Error("unexpected package body", body)
+						}
+						fmt.Fprint(w, `{"id":"U1","success":true}`)
+					default:
+						t.Error(r.URL.Path)
+						http.NotFound(w, r)
+					}
+				}))
+				defer mock.Close()
+				s.apiURL = mock.URL
+				change := ListingAction{Site: "MLB", Logistic: "remote", Request: "12345678-1234-4000-8000-123456789012", Kind: "package", Confirm: "shared", Package: map[string]string{"weight_g": "450"}}
+				for range 2 {
+					if result := s.ApplyListingAction(ctx, owner, store, "MLB1", change); result.State != "verified" || result.Message != "" {
+						t.Fatalf("package %+v", result)
+					}
+				}
+				var valid bool
+				if err = db.QueryRow(ctx, `SELECT listing_fields#>>'{variants,0,weight_g}'='450' AND listing_fields#>>'{variants,1,weight_g}' IS NULL FROM app.own_products WHERE id=$1`, product).Scan(&valid); err != nil || !valid || puts.Load() != 1 {
+					t.Fatalf("package write %v %v %v", valid, puts.Load(), err)
+				}
+			}
 			for _, v := range read.Variants {
 				if !v.TitleVerified {
 					t.Fatalf("title readback not confirmed: %+v", v)
