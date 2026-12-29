@@ -65,7 +65,7 @@ type OrderSearchPage struct {
 // At higher order volumes, profile global ORDER BY and JSONB title search with
 // EXPLAIN ANALYZE before adding indexes. No schema changes belong in #55.
 const globalOrderSearchSQL = `SELECT ` + orderColumns + `,
-  o.store_id::text,o.site_id,o.logistic_type
+  o.store_id::text,o.site_id,o.logistic_type` + orderMarginColumns + `
   FROM app.meli_orders o
   JOIN app.meli_store_connections c ON c.id=o.store_id
     AND c.owner_user_id=$1::uuid AND c.status<>'disconnected'
@@ -83,6 +83,7 @@ const globalOrderSearchSQL = `SELECT ` + orderColumns + `,
     ON sla.store_id=o.store_id AND sla.site_id=o.site_id AND sla.logistic_type=o.logistic_type
     AND sla.seller_id=o.seller_id AND sla.order_id=o.order_id
     AND sla.shipment_id=o.shipment_id
+  ` + expectedProfitFXJoin + `
   WHERE ($2::uuid IS NULL OR o.store_id=$2::uuid)
     AND ($3='*' OR o.site_id=$3)
     AND ($4='*' OR o.logistic_type=$4)
@@ -122,7 +123,7 @@ func (s *Service) SearchOrders(ctx context.Context, owner string, f OrderSearchF
 		Query: f.Query, SiteFilter: f.Site, StoreFilter: f.Store}
 	for rows.Next() {
 		var row OrderSearchRecord
-		row.OrderRecord, err = scanOrder(rows, &row.StoreID, &row.SiteID, &row.LogisticType)
+		row.OrderRecord, err = scanOrderWithMargin(rows, &row.StoreID, &row.SiteID, &row.LogisticType)
 		if err != nil {
 			return OrderSearchPage{}, err
 		}

@@ -21,8 +21,8 @@
   display: flex;
   flex-direction: column;
   padding: 12px 8px;
-  background: var(--ui-navigation);
-  border: 1px solid var(--ui-outline);
+  background: var(--ui-canvas);
+  border: 1px solid transparent;
   border-radius: var(--ui-radius-card);
   color: var(--ui-text);
 }
@@ -54,7 +54,7 @@
 .desktop-content { min-width: 0; background: var(--ui-surface); border-radius: var(--ui-radius-card); }
 /* Round the direct painted content boundary without clipping descendants,
    creating a scroll container, or changing the containing block of overlays. */
-.desktop-content > .main-content { padding: 24px 24px 28px; border-radius: inherit; background-clip: padding-box; }
+.desktop-content > .main-content { padding: 16px 24px 28px; border-radius: inherit; background-clip: padding-box; }
 .desktop-account-actions { margin-top: 16px; }
 .desktop-module-panel { background: var(--ui-surface); border: 1px solid var(--ui-outline); border-radius: 12px; padding: 24px; }
 .desktop-module-panel h2 { font-size: 15px; margin: 0 0 8px; }

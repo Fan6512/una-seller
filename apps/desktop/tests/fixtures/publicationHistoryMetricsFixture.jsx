@@ -14,7 +14,7 @@ const records=[
   {...base,request_id:"r2",product_title:"Family",market_items:[exact,partial]},
   {...base,request_id:"r3",product_title:"Old mapping",scope_current:false,market_items:[{...exact,sku:"foreign-private"}]},
   {...base,request_id:"r4",product_title:"No cache",market_items:[partial]},
-  {...base,request_id:"r5",product_title:"Pending",state:"pending_verify",market_items:[{...exact,sku:"pending-private"}]},
+  {...base,request_id:"r5",product_title:"Pending",main_image_url:"https://example.invalid/cover.jpg",state:"pending_verify",market_items:[{...exact,sku:"pending-private"}]},
   {...base,request_id:"r6",product_title:"Legacy API"},
 ];
 async function run(){
@@ -33,7 +33,15 @@ async function run(){
   };
   createRoot(document.querySelector("main")).render(<PublicationHistory open={()=>{throw Error("unexpected product navigation");}}/>);
   await wait(()=>document.querySelectorAll("tbody tr").length===6);
-  const rows=[...document.querySelectorAll("tbody > tr")];
+  const recordsUI=[...document.querySelectorAll("tbody > tr")];
+  check(!document.querySelector(".history-market-item"),"details initially expanded");
+  check(recordsUI[0].querySelector(".history-cover:not(.image-fallback),.history-cover.product-image-failure"),"verified SKU thumbnail fallback missing");
+  check(recordsUI[4].querySelector(".history-cover:not(.image-fallback),.history-cover.product-image-failure"),"pending product cover missing");
+  check(recordsUI[2].querySelector(".history-cover.image-fallback:not(.product-image-failure)") && recordsUI[5].querySelector(".history-cover.image-fallback:not(.product-image-failure)"),"old mapping or missing cover reused a listing");
+  for(const row of recordsUI) row.querySelector("button[aria-expanded]").click();
+  await wait(()=>document.querySelectorAll(".history-detail").length===6);
+  const rows=recordsUI.map(row=>row.nextElementSibling);
+  check(rows[0].textContent.includes("请求 ID") && rows[0].id===recordsUI[0].querySelector("[aria-controls]").getAttribute("aria-controls"),"request details misplaced");
   check(rows[0].textContent.includes("9999999999999999.12345678 BRL"),"price/precision missing");
   check(rows[0].textContent.includes("平台净回款（USD）")&&rows[0].textContent.includes("15.001 USD"),"net proceeds missing");
   check([...rows[0].querySelectorAll("dd")].map(x=>x.textContent).join("|")==="9999999999999999.12345678 BRL|0|23|15.001 USD","known zero or sold count lost");
@@ -41,9 +49,12 @@ async function run(){
   check(!rows[2].textContent.includes("foreign-private")&&!rows[4].textContent.includes("pending-private"),"forbidden details exposed");
   check(rows[3].querySelectorAll("dd").length===4&&[...rows[3].querySelectorAll("dd")].every(x=>x.textContent==="未知"),"unknown cache appeared as data");
   check(rows[5].textContent.includes("线上商品资料：未核实"),"legacy response missing unknown state");
-  rows[1].querySelector("summary").click();
   await wait(()=>rows[1].querySelectorAll(".history-market-item").length===2);
   check(rows[1].textContent.includes("MLB1 · red")&&rows[1].textContent.includes("MLB2 · blue"),"SKU listing identities not distinct");
   check(!document.body.textContent.includes("777.77")&&!document.body.textContent.includes("SECRET"),"unverified cache leaked");
+  recordsUI[1].querySelector("[aria-expanded]").click();
+  await wait(()=>!rows[1].isConnected);
+  check(rows[0].isConnected,"closing a row disturbed other requests");
 }
 try{await run();await realFetch("/history-result",{method:"POST",body:JSON.stringify({checks,methods})});}catch(e){await realFetch("/history-result",{method:"POST",body:JSON.stringify({checks,methods,error:String(e.stack??e)})});}
+

@@ -829,7 +829,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           </>}
         </div>
         {workspaceTab==="products"
-          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
+          ? <OwnProductsPage onViewRecords={()=>requestLeave(()=>setSection("history"))} onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
               initialSelectedId={initialOwnProductId} onInitialSelectionHandled={()=>setInitialOwnProductId(null)} />
           : workspaceTab==="groups"
             ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} headerActions={groupHeaderActions} />

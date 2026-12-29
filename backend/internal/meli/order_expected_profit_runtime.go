@@ -59,7 +59,8 @@ const expectedProfitFields = `o.date_created,` + expectedProfitEligible + `,` + 
 	trim_scale(o.packing_cost_cny)::text,trim_scale(p.cost_cny)::text,f.locked_rate::text,f.source,f.observation_day::text`
 const expectedProfitJoins = `LEFT JOIN app.meli_order_purchases p ON
 	(p.store_id,p.site_id,p.logistic_type,p.seller_id,p.order_id)=
-	(o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)
+	(o.store_id,o.site_id,o.logistic_type,o.seller_id,o.order_id)` + expectedProfitFXJoin
+const expectedProfitFXJoin = `
 	LEFT JOIN app.daily_usd_cny_rates f ON f.accounting_day=(o.date_created AT TIME ZONE 'Asia/Shanghai')::date`
 
 // Require exactly one current child identity for single-order operations.

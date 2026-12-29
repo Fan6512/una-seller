@@ -331,7 +331,7 @@ window.fetch = (path, options) => {
     purchaseFilters.push(filter);
     const status = searchParams.get("status") ?? "";
     statusReads.push(status);
-    const linked = { ...order, order_id: "103", shipment_id: "",
+    const linked = { ...order, order_id: "103", shipment_id: "", expected_margin_percent: "-12.5",
       purchase_order_id: "12345678", purchase_cost_cny: "16",
       ...(distinctImageItems ? { order_items: [{ ...order.order_items[0], item_id: "MLB702" }] } : {}) };
     const rows = (filter === "linked" ? [linked] : filter === "unlinked" ? [order] : [order, linked])
@@ -510,6 +510,9 @@ try {
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
   await waitFor(() => document.querySelector(".orders-product-title")?.title?.includes("Color:Red"), "original title missing official variation");
+  const margins = () => [...document.querySelectorAll(".orders-money-cell .orders-margin")];
+  assert(margins()[0]?.textContent.includes("待核算") && margins()[1]?.textContent.includes("-12.5%") &&
+    margins()[1].dataset.loss === "true" && expectedProfitReads === 0, "margin must be scoped to each row without detail requests");
   assert(getComputedStyle(document.querySelector(".orders-product-title")).cursor === "default", "title retained help/question cursor");
   stage("original-image-copy");
   // Exercise the actual menu and PNG transformation without external traffic.
@@ -624,9 +627,12 @@ try {
   assert(!orderVariationText({variation_id:"123",variation_attributes:[],cached_variation_attributes:[{name:"Color",value_name:"Blue"}]}).includes("Blue"),"explicit empty direct evidence overridden");
   const originalLine = {...order.order_items[0]};
   const refreshRows = () => [...document.querySelectorAll(".orders-heading-actions button")].find(btn => btn.textContent === "刷新订单");
+  order.expected_margin_percent = "0.0";
   order.order_items[0] = {...originalLine, title:"Long official title ".repeat(40)};
   flushSync(() => refreshRows().click());
   await waitFor(() => document.querySelector(".orders-product-title")?.textContent.includes("Long official title"), "long title fixture not loaded");
+  assert(margins()[0]?.textContent.includes("0.0%") && margins()[0].dataset.loss === "false", "real zero margin must remain visible");
+  delete order.expected_margin_percent;
   const visibleSpec = document.querySelector(".orders-product-spec"), titleNode = document.querySelector(".orders-product-title");
   assert(visibleSpec?.textContent === "Color:Red" && visibleSpec.parentElement===titleNode.parentElement && !titleNode.contains(visibleSpec) &&
     visibleSpec.getBoundingClientRect().height>0 && !titleNode.textContent.includes("Color:Red"), "long title swallowed or duplicated its specification");
@@ -1582,6 +1588,14 @@ try {
   await waitFor(()=>document.querySelector(".published-cover-button:not(:disabled)")&&!listingSearchInput().value,"clear pending search");
   assert(catalogInitPosts===0,"search dispatched unexpected sync");
   stage("listing-editor-and-import");
+  const chooseView = text => flushSync(() => [...document.querySelectorAll(".published-browser-toolbar label")]
+    .find(label => label.textContent.trim() === text).querySelector("input").click());
+  chooseView("刊登视图");
+  const listingRow = document.querySelector('.published-wall[data-layout="rows"] .published-cover-button');
+  assert(["MLB123", "USD 12.00", "库存 10", "在售 · 平台警告"].every(value => listingRow?.textContent.includes(value)), "cached listing row missing");
+  chooseView("图片墙");
+  assert(document.querySelector('.published-wall[data-layout="grid"] .published-cover-button'), "listing gallery missing");
+  chooseView("家族视图");
   // Resume regular legacy fixture for the remaining interaction regressions.
 
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
@@ -1589,7 +1603,8 @@ try {
   flushSync(() => document.querySelector(".published-cover-button").click());
   await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
   const platformState=()=>document.querySelector(".published-state");
-  assert(platformState()?.textContent.includes("在售")&&document.body.textContent.includes("warning"),"platform lifecycle state missing");
+  assert(platformState()?.textContent.includes("在售 · 平台警告") && !platformState().hasAttribute("title") &&
+    !document.querySelector(".published-detail-header").textContent.includes("子状态"), "expected localized platform status only");
   const retryDescription=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="仅重试描述读取");
   await waitFor(()=>retryDescription(),"description read failure not independently retryable");
   assert(platformState()?.textContent.includes("在售"),"description read failure changed platform status");

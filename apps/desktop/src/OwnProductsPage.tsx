@@ -3,6 +3,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { createProductDraftStore } from "./productDraftStore";
 import CopyImageWall from "./CopyImageWall";
 import { ProductImage } from "./ProductImage";
+import { Dialog, SegmentedControl } from "./uiInteractions";
+import { Button } from "./ui";
+import { marketplaceSiteLabel } from "./marketplaceLabels";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
@@ -26,7 +29,8 @@ type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fi
 const BLANK:Editor={title:"",description:"",notes:"",listing_fields:initialListingFields()};
 const count=(value:string)=>Array.from(value).length;
 
-export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled, copyTaskStore }: {
+export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegisterSave, onRequestLeave, initialSelectedId, onInitialSelectionHandled, copyTaskStore }: {
+  onViewRecords?: () => void;
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
   initialSelectedId?: string | null; onInitialSelectionHandled?: () => void; copyTaskStore?:CopyTaskStore;
 }) {
@@ -38,6 +42,7 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   const [customTo,setCustomTo]=useState("");
   const [sortOrder,setSortOrder]=useState<OwnProductSort>("created_at_desc");
   const [trash,setTrash]=useState(false);
+  const [queue,setQueue] = useState<QueueItem[]>([]);
   const [checked,setChecked]=useState<string[]>([]);
   const [archiveBusy,setArchiveBusy]=useState(false);
   const [archiveNeedsReadback,setArchiveNeedsReadback]=useState(false);
@@ -254,6 +259,10 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   };
   const listAction=()=>!mutation.current&&!publicationInFlight.current;
   return <>
+    {queue.length>0 && <PublicationQueue items={queue} onMutation={publicationMutation}
+      close={submitted=>{setQueue([]);if(submitted) refresh();}}
+      viewRecords={()=>{setQueue([]);onViewRecords?.();}}
+      edit={id=>{setQueue([]);changeSelection(id);setReload(n=>n+1);}}/>}
     <WorkbenchViewControls view={split.view} onChange={v=>{if(listAction())split.setView(v);}} detailAvailable={selected!==null&&!listError} />
     <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
     style={{gridTemplateColumns:workbenchGridTemplateColumns(split.ratio,275,300),columnGap:0,rowGap:0}}>
@@ -288,7 +297,13 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
             <label>结束日期<input type="date" value={customTo} disabled={listLocked} onChange={e=>{if(!listAction())return;pendingInitialSelection.current=null;setCustomTo(e.target.value);setOffset(0);}}/></label>
           </div>}
         </div>
-        {checked.length>0&&<button type="button" disabled={!mayMove} onClick={()=>void moveProducts(items.filter(x=>checked.includes(x.id)),!trash)}>{trash?"恢复":"移入回收站"}（{checked.length}）</button>}
+        {checked.length>0 && <div className="up-actions">
+        {!trash && <Button size="compact" disabled={!mayMove} onClick={()=>{
+          if(!listAction()||store.getDirty())return;
+          setQueue(items.filter(x=>checked.includes(x.id)&&!x.archived).map(({id,title})=>({id,title})));
+        }}>上传（{checked.length}）</Button>}
+        <Button size="compact" variant="secondary" disabled={!mayMove} onClick={()=>void moveProducts(items.filter(x=>checked.includes(x.id)),!trash)}>{trash?"恢复":"移入回收站"}（{checked.length}）</Button>
+        </div>}
         {archiveBusy&&<p role="status">正在处理回收站操作，请稍候。</p>}
         {archiveMessage&&<p role="status">{archiveMessage}</p>}
         {archiveNeedsReadback&&<button type="button" disabled={lifecycleLocked} onClick={refresh}>重新加载核实回收站</button>}
@@ -378,8 +393,8 @@ export default function OwnProductsPage({ onDirtyChange, onRegisterSave, onReque
   </div></>;
 }
 
-export function ProductPublication({product,disabled,suspended=false,onMutation}: {product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
-  const [open,setOpen]=useState(false);
+export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete}: {retry?:ProductPublicationRecord;complete?:(message:string)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
+  const [open,setOpen]=useState(Boolean(complete));
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
   const [selection,setSelection]=useState("");
@@ -412,12 +427,23 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
     setLoading(true);
     void getPublicationTargets(product.id,controller.signal).then(({targets:next,records:history})=>{
       if(controller.signal.aborted)return;
+      if(complete){
+        if(retry){
+          const latest=history?.find(r=>r.store_id===retry.store_id && r.site_id===retry.site_id && r.logistic_type==="remote");
+          if(!latest || latest.request_id!==retry.request_id || latest.state!=="confirmed_not_created" ||
+            !latest.scope_current || latest.parent_seller_id!==retry.parent_seller_id || latest.site_seller_id!==retry.site_seller_id){
+            setTargets([]);setSelection("");setLoadMessage("原记录或店铺映射已变化，请重新查看刊登记录。");return;
+          }
+        }
+        next=next.filter(t=>t.state===undefined && !next.some(other=>other.store_id===t.store_id && other.state && other.state!=="rejected") && (!retry || (t.store_id===retry.store_id && t.site_id===retry.site_id)));
+        setLoadMessage(next.length?"":"暂无获批目标，请核对商品资料、店铺权限及当前版本的刊登授权。");
+      }
       setTargets(next);
       setRecords(history??[]);
       // Historical records never unlock a locally uncertain request.
-      setSelection(current=>next.some(t=>key(t)===current)?current:next[0]?key(next[0]):"");
+      setSelection(current=>next.some(t=>key(t)===current)?current:next[0]&&(!complete||retry)?key(next[0]):"");
     }).catch(e=>{
-      if(!controller.signal.aborted)setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");
+      if(!controller.signal.aborted){if(complete){setTargets([]);setSelection("");}setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");}
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,open,refresh]);
@@ -431,7 +457,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
     if(livePreference.accountEpoch!==preference.accountEpoch)return;
     if(!target.state&&!selectedMode&&(livePreference.phase!=="ready"||livePreference.mode!==mode))return;
     const createInput=target.state||!mode?undefined:{expected_revision:product.revision,title_mode:mode};
-    if(!target.state&&!window.confirm("确认刊登已保存的产品到 "+target.store_name+" · "+target.site_id+" / Remote？"))return;
+    if(!target.state&&!window.confirm("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+marketplaceSiteLabel(target.site_id)+" / 自发货？"))return;
     if(onMutation&&!onMutation(true))return;
     const selectedKey=key(target);
     setBusy(true);setLoadMessage("");
@@ -440,6 +466,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
     try{
       const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]),createInput);
       if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
+      if(complete){
+        complete(next.state==="success"?"刊登成功":next.state==="rejected"?"未创建，需修正后再申请":next.state==="submitting"?"正在提交":"结果待核实，请勿重发");
+        return;
+      }
       setResults(old=>({...old,[selectedKey]:next}));
       if(next.state==="rejected"){
         // Release invalidated the saved revision. Do not submit again from
@@ -458,6 +488,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
     }catch(e){
       const detail=e instanceof Error?e.message:"无法确认刊登结果";
       const definiteInputRejection=!target.state&&e instanceof ProductRequestError&&[400,403,404,415,422].includes(e.status);
+      if(complete){
+        complete(definiteInputRejection?"提交被拒绝 · "+detail:"结果待核实，请勿重发");
+        return;
+      }
       if(!target.state&&!definiteInputRejection){
         setUncertainTargets(old=>({...old,[selectedKey]:true}));
         setRefresh(n=>n+1);
@@ -467,7 +501,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
   };
   if(!open)return <button type="button" disabled={disabled||suspended} onClick={()=>{if(suspended)return;setManualMode(null);setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
-    {records.length>0&&<section aria-label="刊登记录">
+    {!complete&&records.length>0&&<section aria-label="刊登记录">
       <strong>各站点刊登记录（只读）</strong>
       <p>记录不等于刊登授权；同一店铺的新建锁仍然生效。</p>
       <ul>{records.map(record=><li key={record.request_id}>
@@ -478,14 +512,27 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
         <small>提交时间：{new Date(record.submitted_at).toLocaleString()} · 请求 ID：{record.request_id}</small>
       </li>)}</ul>
     </section>}
-    <label>刊登目标
+    {complete ? <div className="up-targets" role="group" aria-label="店铺和站点">
+      <strong>{retry?"原店铺和站点":"选择店铺和站点"}</strong>
+      {loading && <span role="status">正在核实授权…</span>}
+      {targets.map(t=><Button key={key(t)} variant="outline" disabled={busy||loading} aria-pressed={key(t)===selection}
+        onClick={()=>setSelection(key(t))}>{t.store_name} · {marketplaceSiteLabel(t.site_id)} · 自发货</Button>)}
+    </div> : <label>刊登目标
       <select value={selection} disabled={suspended||busy||loading} onChange={e=>{if(!suspended)setSelection(e.target.value);}}>
         {!targets.length&&<option value="">{loading?"读取中…":"暂无获批目标"}</option>}
         {targets.map(t=><option key={key(t)} value={key(t)}>{t.store_name} · {t.site_id} / Remote {t.listing_type_id??""}</option>)}
       </select>
-    </label>
+    </label>}
     {target&&!target.state&&<>
-      <label>标题策略
+      {complete ? <div>
+        <strong>标题策略</strong>
+        <SegmentedControl label="标题策略" value={mode??""} items={[
+          {id:"platform_auto",label:"平台自动生成",disabled:busy||loading},
+          {id:"localized",label:"已保存的站点标题",disabled:busy||loading},
+        ]} onChange={next=>{
+          if(next==="platform_auto"||next==="localized")setManualMode({accountEpoch:preference.accountEpoch,mode:next});
+        }}/>
+      </div> : <label>标题策略
         <select value={mode??""} disabled={suspended||busy} onChange={e=>{
           if(suspended)return;
           const next=e.target.value;
@@ -495,7 +542,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
           <option value="platform_auto">平台自动生成站点标题</option>
           <option value="localized">使用已保存的站点标题</option>
         </select>
-      </label>
+      </label>}
       {!mode&&<p role="status">
         {preference.phase==="loading"?"正在读取云端标题偏好，也可手动选择本次标题策略。":
           preference.phase==="saving"?"正在确认标题偏好保存结果，也可手动选择本次标题策略。":"云端标题偏好未确认，请重新读取或手动选择本次标题策略。"}
@@ -519,10 +566,92 @@ export function ProductPublication({product,disabled,suspended=false,onMutation}
     {uncertain&&target?.state!=="rejected"&&result?.state!=="rejected"&&<p>该店铺有创建结果待核实，暂不能提交同店其他站点；其他店铺不受影响。请刷新目标并读取已有尝试。</p>}
     {siblingReserved&&<p>该店铺已有刊登尝试，请切换到对应站点读取结果，不可重复创建。</p>}
     <div className="own-editor-actions">
-      <button type="button" disabled={suspended||busy||loading} onClick={()=>{if(suspended)return;setLoadMessage("");setRefresh(n=>n+1);}}>刷新目标</button>
+      <Button size="compact" variant="secondary" disabled={suspended||busy||loading} onClick={()=>{if(suspended)return;setLoadMessage("");setRefresh(n=>n+1);}}>刷新目标</Button>
       {target&&target.state!=="rejected"&&<button type="button" className="primary-button"
         disabled={suspended||busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision||!mode))}
-        onClick={()=>void submit()}>{busy?"处理中…":target.state?"读取官方结果":"确认刊登"}</button>}
+        onClick={()=>void submit()}>{busy?"处理中…":target.state?"读取官方结果":complete?"确认上传":"确认刊登"}</button>}
     </div>
   </div>;
+}
+
+type QueueItem = {
+  id: string;
+  title: string;
+  retry?: ProductPublicationRecord;
+};
+
+export function PublicationQueue({items, close, viewRecords, edit, onMutation}: {
+  items: QueueItem[];
+  close: (submitted: boolean) => void;
+  viewRecords: () => void;
+  edit: (id: string) => void;
+  onMutation?: (start: boolean) => boolean;
+}) {
+  const [index, setIndex] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const inFlight = useRef(false);
+  const [outcomes, setOutcomes] = useState<Record<number, string>>({});
+  const item = items[index];
+  const mutation = (start: boolean) => {
+    if (start && inFlight.current) return false;
+    if (onMutation && !onMutation(start)) return false;
+    inFlight.current = start;
+    setBusy(start);
+    return true;
+  };
+  const exit = (action: () => void) => { if (!inFlight.current) action(); };
+  return <Dialog open title="UP 刊登" closeDisabled={busy} onRequestClose={()=>exit(()=>close(Object.keys(outcomes).length>0))}
+    onUnavailable={()=>{ window.alert("无法打开刊登页，请重试。"); close(false); }}
+    onCloseFailure={()=>window.alert("刊登页未能关闭，请重试。")}>
+    <div className="up-queue">
+      <nav aria-label="待刊登商品">
+        <strong>商品清单 · {items.length}</strong>
+        {items.map((row,i)=><button type="button" key={row.retry?.request_id ?? row.id}
+          aria-current={i===index ? "step" : undefined} disabled={busy}
+          onClick={()=>{if (!inFlight.current) setIndex(i);}}>
+          {row.title}
+          {row.retry && <small>{row.retry.store_name} · {marketplaceSiteLabel(row.retry.site_id)}</small>}
+          {outcomes[i] && <small>{outcomes[i]}</small>}
+        </button>)}
+      </nav>
+      <section>
+        <h3>{item.title}</h3>
+        {item.retry && <p>上次未创建 · {publicationRejectionReason({...item.retry,state:undefined},true)||"请核对商品资料"}</p>}
+        {outcomes[index] ? <p role="status">{outcomes[index]}，请查看刊登记录。</p> :
+          <QueueProduct key={index} item={item} mutation={mutation}
+            complete={message=>setOutcomes(old=>({...old,[index]:message}))}/>}
+        <footer>
+          <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>edit(item.id))}>编辑商品</Button>
+          <Button variant="secondary" disabled={busy} onClick={()=>exit(viewRecords)}>查看刊登记录</Button>
+          {index+1<items.length && <Button variant="secondary" disabled={busy} onClick={()=>setIndex(index+1)}>下一件</Button>}
+        </footer>
+      </section>
+    </div>
+  </Dialog>;
+}
+
+function QueueProduct({item,mutation,complete}: {
+  item:QueueItem; mutation:(start:boolean)=>boolean; complete:(message:string)=>void;
+}) {
+  const [product,setProduct] = useState<OwnProduct>();
+  const [error,setError] = useState("");
+  useEffect(()=>{
+    const controller = new AbortController();
+    const life = authLifetime();
+    getOwnProduct(item.id,AbortSignal.any([controller.signal,life,AbortSignal.timeout(15000)])).then(p=>{
+      if(controller.signal.aborted || life.aborted) return;
+      if(p.id!==item.id || p.archived || !Number.isSafeInteger(p.revision) || !p.listing_fields)
+        setError("商品不可用，请返回产品库核实。");
+      else if(p.managed_copy_images) setError("此商品暂未开放官方刊登。");
+      else if(item.retry && !(p.revision>item.retry.product_revision)) setError("请先修正商品资料，保存新版本并取得刊登授权。");
+      else setProduct(p);
+    }).catch(()=>{if(!controller.signal.aborted) setError("无法读取商品，请关闭后重试。");});
+    return ()=>controller.abort();
+  },[item.id,item.retry]);
+  if(error) return <p role="alert">{error}</p>;
+  if(!product) return <p role="status">正在读取商品…</p>;
+  return <>
+    <p>当前版本 {product.revision}{product.title!==item.title && " · "+product.title}</p>
+    <ProductPublication product={product} disabled={false} onMutation={mutation} retry={item.retry} complete={complete}/>
+  </>;
 }

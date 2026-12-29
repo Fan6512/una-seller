@@ -85,6 +85,11 @@ const render=version=>root.render(React.createElement(OperationsPage,{availableV
 render("9.9.9-fixture");
 await wait(()=>card("销售额（USD）")==="$123.00"&&infoGets===1&&document.body.innerText.includes("乙店"),"dashboard and local information loaded");
 assert(calls.length===1&&calls[0].days===30&&calls[0].store===""&&calls[0].site==="","default filters");
+const share=document.querySelector(".operations-site-share");
+assert(share.innerText.includes("100.0%")&&share.querySelector(".operations-rank-track span").style.width==="100%","site share shows value and proportional bar");
+const coverage=document.querySelector(".operations-coverage");
+coverage.querySelector("summary").click();
+assert(coverage.open&&coverage.innerText.includes("销售额待核实 1"),"coverage details preserve unknown sales");
 assert(card("实际结算利润（USD）")==="待核实"&&card("预计利润（USD）")==="−$5.00","settlement versus estimate");
 assert(document.body.innerText.includes("人工预计 1 · 账单估算 0")&&document.body.innerText.includes("尚待核实：")&&document.body.innerText.includes("合成商品 A"),"data and unknown coverage");
 const info=()=>document.querySelector('[aria-label="信息中心"]');
@@ -157,6 +162,7 @@ await wait(()=>normalShop.innerText.includes("已核实模拟公告"),"normal vi
 const work=[...document.querySelectorAll(".operations-todos button")].find(b=>b.textContent.includes("未采购"));
 work.click();assert(navigated.at(-1)==="orders"&&work.title.includes("手动选择筛选"),"truthful module navigation");
 btn("今日").click();await wait(()=>card("销售额（USD）")==="$0.00","verified zero");
+assert(document.querySelector(".operations-site-share").innerText.includes("待核实")&&!document.querySelector(".operations-site-share .operations-rank-track"),"zero total has no invented share");
 assert(calls.length===6&&calls[5].days===1,"today filter");
 fail=true;btn("刷新").click();await wait(()=>document.body.innerText.includes("显示上次成功读取的数据"),"refresh error visible");
 assert(card("销售额（USD）")==="$0.00"&&calls.length===7,"same-scope safe fallback");
