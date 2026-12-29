@@ -1177,6 +1177,24 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				len(got.result.Variants) != wantMatched || len(got.result.Pending) != len(pictures)-wantMatched {
 				t.Fatalf("readback=%+v err=%v", got.result, got.err)
 			}
+			page, e := s.ListPublished(ctx, owner, store, ListingScope{Site: "MLB", Logistic: "remote"}, 0)
+			wantIDs := map[string]bool{}
+			if scenario.name == "published_snapshot_import" {
+				wantIDs["MLB999"] = true
+			}
+			for _, v := range got.result.Variants {
+				wantIDs[v.Listing.ItemID] = true
+			}
+			if e != nil || len(page.Items) != len(wantIDs) || page.SyncedAt != nil {
+				t.Fatalf("published cache before manual sync: %d want %v %v", len(page.Items), wantIDs, e)
+			}
+			for _, raw := range page.Items {
+				var item struct{ ID string }
+				if json.Unmarshal(raw, &item) != nil || !wantIDs[item.ID] {
+					t.Fatal("unexpected listing", item.ID)
+				}
+				delete(wantIDs, item.ID)
+			}
 			for _, v := range got.result.Variants {
 				if (v.Listing.SKU == "RED" && (v.Listing.ItemID != "MLB1" || (scenario.family && v.Key != red))) ||
 					(v.Listing.SKU == "BLUE" && (v.Listing.ItemID != "MLB2" || v.Key != blue)) ||

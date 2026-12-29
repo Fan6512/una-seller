@@ -20,6 +20,9 @@ type listingTaskSchemaQuerier interface {
 
 const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
 	AND to_regclass('app.meli_listing_task_items') IS NOT NULL
+ AND 3=(SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND (table_name,column_name,data_type) IN (
+ ('meli_listing_tasks','incremental','boolean'),('meli_order_listing_backfills','refresh_after','timestamp with time zone'),
+ ('meli_published_listings','checked_at','timestamp with time zone')))
 	AND to_regclass('app.meli_order_listing_backfills') IS NOT NULL
 	AND to_regclass('app.meli_listing_sync_runs') IS NOT NULL
 	AND to_regclass('app.meli_listing_sync_run_tasks') IS NOT NULL
@@ -196,8 +199,14 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 	if err := lockListingTaskLease(ctx, tx, c); err != nil {
 		return "", err
 	}
-	if _, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id)
-		SELECT $1::uuid,id FROM unnest($2::text[]) AS ids(id)
+	if _, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id,state)
+        SELECT t.id,u.id,CASE WHEN t.incremental AND l.listing_id IS NOT NULL
+          AND (l.checked_at>now()-interval '5 days' OR ((l.checked_at IS NULL OR l.checked_at>now()-interval '14 days') AND mod(abs(hashtext(u.id)::bigint),7)<>extract(isodow FROM now())::int-1))
+          THEN CASE WHEN l.details->>'partial'='true' THEN 'partial' ELSE 'saved' END ELSE 'pending' END
+        FROM app.meli_listing_tasks t CROSS JOIN unnest($2::text[]) AS u(id)
+        LEFT JOIN app.meli_published_listings l ON l.store_id=t.store_id AND l.site_id=t.site_id
+          AND l.logistic_type=t.logistic_type AND l.listing_id=u.id AND l.details->>'seller_id'=t.seller_id
+        WHERE t.id=$1::uuid
 		ON CONFLICT (task_id,listing_id) DO NOTHING`, c.ID, page.IDs); err != nil {
 		return "", err
 	}
@@ -514,6 +523,49 @@ func (s *Service) reviewListingTask(ctx context.Context, c listingTaskClaim, row
 	return tx.Commit(ctx)
 }
 
+// All detail writers hold the store lock. A late response must not roll
+// a newer platform snapshot back, including when a partial body lacks a date.
+func saveListingDetail(ctx context.Context, tx pgx.Tx, store string, scope ListingScope, detail *listingDetail) error {
+	id := detail.ID
+	raw, err := json.Marshal(detail)
+	if err != nil {
+		return err
+	}
+	if detail.Partial {
+		var previous json.RawMessage
+		readErr := tx.QueryRow(ctx, `SELECT details FROM app.meli_published_listings
+				WHERE (store_id,site_id,logistic_type,listing_id)=($1::uuid,$2,$3,$4)
+				AND details->>'seller_id'=$5`, store, scope.Site, scope.Logistic, id, detail.Seller.String()).Scan(&previous)
+		if readErr != nil && !errors.Is(readErr, pgx.ErrNoRows) {
+			return readErr
+		}
+		if readErr == nil {
+			raw, err = mergePartialListing(previous, raw)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings AS existing
+			(store_id,site_id,logistic_type,listing_id,details,checked_at) VALUES ($1::uuid,$2,$3,$4,$5,clock_timestamp())
+			ON CONFLICT (store_id,site_id,logistic_type,listing_id)
+			DO UPDATE SET details=CASE
+				WHEN EXCLUDED.details->'tags' = 'null'::jsonb
+				  AND existing.details->>'seller_id'=EXCLUDED.details->>'seller_id'
+				  AND existing.details ? 'tags'
+				THEN jsonb_set(EXCLUDED.details,'{tags}',existing.details->'tags')
+				ELSE EXCLUDED.details END,detail_unavailable_at=NULL,checked_at=EXCLUDED.checked_at
+ WHERE existing.details->>'seller_id'<>EXCLUDED.details->>'seller_id'
+ OR NOT COALESCE(pg_input_is_valid(existing.details->>'last_updated','timestamptz'),false)
+ OR CASE WHEN pg_input_is_valid(existing.details->>'last_updated','timestamptz') AND pg_input_is_valid($6::text,'timestamptz')
+ THEN $6::text::timestamptz >= (existing.details->>'last_updated')::timestamptz ELSE false END`,
+		store, scope.Site, scope.Logistic, id, raw, detail.LastUpdated)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
 func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, row tokenSnapshot, id string, detail *listingDetail, unavailableAt *time.Time) error {
 	if (detail == nil) == (unavailableAt == nil) {
 		return ErrListingResponse
@@ -538,40 +590,12 @@ func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, r
 			return err
 		}
 	} else {
-		raw, marshalErr := json.Marshal(detail)
-		if marshalErr != nil {
-			return marshalErr
-		}
-		if detail.Partial {
-			var previous json.RawMessage
-			readErr := tx.QueryRow(ctx, `SELECT details FROM app.meli_published_listings
-				WHERE (store_id,site_id,logistic_type,listing_id)=($1::uuid,$2,$3,$4)
-				AND details->>'seller_id'=$5`, c.Store, c.Scope.Site, c.Scope.Logistic, id, c.Seller).Scan(&previous)
-			if readErr != nil && !errors.Is(readErr, pgx.ErrNoRows) {
-				return readErr
-			}
-			if readErr == nil {
-				raw, err = mergePartialListing(previous, raw)
-				if err != nil {
-					return err
-				}
-			}
-			nextState = "partial"
-		} else {
-			nextState = "saved"
-		}
-		_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings AS existing
-			(store_id,site_id,logistic_type,listing_id,details) VALUES ($1::uuid,$2,$3,$4,$5)
-			ON CONFLICT (store_id,site_id,logistic_type,listing_id)
-			DO UPDATE SET details=CASE
-				WHEN EXCLUDED.details->'tags' = 'null'::jsonb
-				  AND existing.details->>'seller_id'=EXCLUDED.details->>'seller_id'
-				  AND existing.details ? 'tags'
-				THEN jsonb_set(EXCLUDED.details,'{tags}',existing.details->'tags')
-				ELSE EXCLUDED.details END,detail_unavailable_at=NULL`,
-			c.Store, c.Scope.Site, c.Scope.Logistic, id, raw)
-		if err != nil {
+		if err = saveListingDetail(ctx, tx, c.Store, c.Scope, detail); err != nil {
 			return err
+		}
+		nextState = "saved"
+		if detail.Partial {
+			nextState = "partial"
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_task_items SET state=$3
