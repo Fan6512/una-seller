@@ -10,6 +10,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
   let deferNavigation=false,pendingNavigation;
+  const pageWrites=[];
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -36,7 +37,17 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
       archived=b.action==="archive";revision++;return Response.json({changed:1});
     }
     if(u.pathname==="/api/v1/products/"+id+"/publication"){
-      if(options.method==="GET")return Response.json({targets:[{store_id:"fixture",store_name:"Test",site_id:"MLB",listing_type_id:"gold_pro"}],records:[]});
+      if(options.method==="GET")return Response.json({targets:[
+        {store_id:"fixture",store_name:"Test",site_id:"MLB",listing_type_id:"gold_pro"},
+        {store_id:"fixture",store_name:"Test",site_id:"MLM",listing_type_id:"gold_pro"},
+        {store_id:"second",store_name:"Other",site_id:"MLB",listing_type_id:"gold_pro"},
+        {store_id:"second",store_name:"Other",site_id:"MLC",listing_type_id:"gold_pro"}
+      ],records:[]});
+      if (document.querySelector(".up-page")) {
+        const body=JSON.parse(options.body);
+        pageWrites.push([body.store_id,body.site_id]);
+        return Response.json({site_id:"MLB",state:"success",variants:[],pending:[]});
+      }
       publishRequests++;return new Promise(resolve=>{completePublish=()=>resolve(Response.json({site_id:"MLB",state:"success",variants:[],pending:[]}))});
     }
     throw Error("unexpected product test request: "+u.pathname);
@@ -52,12 +63,41 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync}) 
   flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
   await wait(()=>button("移入回收站（1）"),"no batch archive action");
   flushSync(()=>button("上传（1）").click());
-  await wait(()=>document.querySelector(".up-targets button"),"UP product target missing");
+  flushSync(()=>button("返回产品库").click());
+  assert(document.querySelector('[aria-label="选择 Cleaner 200ml"]').checked&&!pageWrites.length,"cancel lost selection or wrote");
+  flushSync(()=>button("上传（1）").click());
+  const storeSelect=()=>document.querySelector('.up-page select[aria-label="选择店铺"]');
+  await wait(()=>storeSelect()?.options.length===3,"UP product stores missing");
+  assert(!document.querySelector("dialog[open]")&&document.querySelector(".up-page").textContent.includes("9007199254740993"),"expected page with exact product number");
+  const choose=id=>flushSync(()=>{storeSelect().value=id;storeSelect().dispatchEvent(new Event("change",{bubbles:true}));});
+  const sites=()=>[...document.querySelectorAll(".up-targets input[type=checkbox]")];
   assert(!publishRequests && !button("确认上传"),"opening UP selected a target or submitted");
-  flushSync(()=>document.querySelector(".up-targets button").click());
+  choose("fixture");
+  assert(sites().length===3&&!sites().some(s=>s.checked),"store switch auto-selected sites");
+  flushSync(()=>sites()[0].click());
+  assert(sites().every(s=>s.checked)&&!button("确认上传")&&!publishRequests,"multi-site allowed a partial write");
+  choose("second");
+  assert(sites()[1].checked&&!sites()[2].checked,"shared site was lost or extra site silently added");
   await wait(()=>button("确认上传"),"UP did not show confirmation");
-  flushSync(()=>document.querySelector("dialog[open] .una-dialog-header button").click());
-  await wait(()=>!document.querySelector("dialog[open]")&&button("准备刊登")&&!button("准备刊登").disabled&&!document.querySelector('[aria-label="选择 Cleaner 200ml"]').disabled,"UP close failed");
+  choose("fixture");
+  assert(sites()[1].checked&&!sites()[2].checked&&!publishRequests,"unexpected restored selection or write");
+  assert(!pageWrites.length,"selection dispatched a create");
+  flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
+  flushSync(()=>button("确认上传").click());
+  assert(!pageWrites.length,"cancelled confirmation wrote");
+  confirm=true;
+  flushSync(()=>button("确认上传").click());
+  await wait(()=>document.querySelector(".up-page")?.textContent.includes("刊登成功"),"page receipt missing");
+  assert(JSON.stringify(pageWrites)==='[["fixture","MLB"]]'&&!button("确认上传"),"wrong destination or duplicate write enabled");
+  choose("second");
+  assert(button("确认上传")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
+  choose("fixture");
+  assert(!button("确认上传")&&pageWrites.length===1,"same-store retry enabled");
+  confirm=false;
+  const readsBeforeClose=listReads;
+  flushSync(()=>button("返回产品库").click());
+  await wait(()=>listReads>readsBeforeClose&&!button("移入回收站（1）"),"publication refresh missing");
+  await wait(()=>!document.querySelector(".up-page")&&button("准备刊登")&&!button("准备刊登").disabled&&!document.querySelector('[aria-label="选择 Cleaner 200ml"]').disabled,"UP close failed");
   if(!document.querySelector('[aria-label="选择 Cleaner 200ml"]').checked)flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
   flushSync(()=>button("移入回收站（1）").click());
   assert(writes.length===0,"cancelled archive wrote a product");
