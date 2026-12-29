@@ -12,6 +12,7 @@ export type ProductPricingState = {
 };
 export const pricingReason = (reason?: string) => ({purchase_missing:"缺少人民币采购成本",settings_missing:"未保存定价设置",tier_missing:"缺少利润率档位",fx_missing:"缺少有效汇率",inputs_invalid:"计算输入无效或结果超出金额范围",ready:"已计算",manual:"手动值"}[reason ?? ""] ?? "保存后计算");
 export type ListingVariant = {
+  weight_g?:string; length_cm?:string; width_cm?:string; height_cm?:string;
   variant_id?: string;
   available_quantity?: number | null;
   seller_sku: string;

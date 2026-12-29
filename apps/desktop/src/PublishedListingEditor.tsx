@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ensureStoreConnection, storeRequest, StoreRequestError } from "./stores";
+import ListingActions from "./ListingActions";
 import type { Listing } from "./PublishedListingView";
 import { publishedMetadataLabel, publishedChoiceLabel } from "./publishedMetadataLabels";
 
@@ -54,7 +55,7 @@ type Draft = {
   attributes: Record<string, string>;
   title: string; price: string; quantity: string; description: string;
 };
-type Props = { listing: Listing; site: string; logistic: string; store: string; members: Listing[]; onDirtyChange: (dirty: boolean) => void };
+type Props = { onUpdated?:()=>void; listing: Listing; site: string; logistic: string; store: string; members: Listing[]; onDirtyChange: (dirty: boolean) => void };
 
 const defaultLabel = "未返回";
 const titleLimit = 255;
@@ -189,7 +190,7 @@ function AttributeGroup({ title, fields, draft, onChange, display, displayChoice
           onClick={() => setExpanded(true)}>显示其余 {fields.length - visible.length} 项其他属性</button>}
   </div>;
 }
-export default function PublishedListingEditor({ listing, site, logistic, store, members, onDirtyChange }: Props) {
+export default function PublishedListingEditor({ onUpdated, listing, site, logistic, store, members, onDirtyChange }: Props) {
   const localKey = keyFor(store, site, logistic, listing);
   const [draft, setDraft] = useState<Draft>(() => loadDraft(localKey, listing));
   const [saved, setSaved] = useState("");
@@ -593,6 +594,12 @@ export default function PublishedListingEditor({ listing, site, logistic, store,
         </div>
       </details>
     </section>
+    {onUpdated&&site!=="CBT"&&logistic&&<section className="published-block">
+      <h3>更新平台 · 每次只提交所选字段</h3>
+      <p className="published-hint">标题请填写家族通用名称，规格由平台追加。图片、包装、库存和净回款请在刊登视图勾选单件修改。</p>
+      <div className="published-draft-actions"><ListingActions store={store} site={site} logistic={logistic}
+        rows={[listing]} draft={draft} refresh={onUpdated}/></div>
+    </section>}
     <div className="published-draft-toolbar">
       <div><strong>商品编辑草稿</strong>
         <p>只存储在当前电脑；不调用商品刊登或修改接口。</p>

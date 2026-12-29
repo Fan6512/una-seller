@@ -1015,7 +1015,7 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 	if err != nil {
 		return publication.Prepared{}, err
 	}
-	makeVariant := func(key, sku string, quantity *int, net *string, child *[]collections.ListingCategoryAttribute) (publication.Variant, error) {
+	makeVariant := func(key, sku string, quantity *int, net *string, child *[]collections.ListingCategoryAttribute, packageAttributes []publication.Attribute) (publication.Variant, error) {
 		var v publication.Variant
 		if net == nil || len(approval.pictures[key]) == 0 {
 			return v, ErrPublicationNotReady
@@ -1062,7 +1062,7 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 		return v, nil
 	}
 	if f.Variants == nil || len(*f.Variants) == 0 {
-		v, err := makeVariant(publication.SingleKey, f.SellerSKU, f.AvailableQuantity, f.TargetNetProceedsUSD, nil)
+		v, err := makeVariant(publication.SingleKey, f.SellerSKU, f.AvailableQuantity, f.TargetNetProceedsUSD, nil, packageAttributes)
 		if err != nil {
 			return publication.Prepared{}, err
 		}
@@ -1072,7 +1072,28 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 			return publication.Prepared{}, ErrPublicationConflict
 		}
 		for _, entry := range *f.Variants {
-			v, err := makeVariant(entry.VariantID, entry.SellerSKU, entry.AvailableQuantity, entry.TargetNetProceedsUSD, entry.CategoryAttributes)
+			attrs := packageAttributes
+			if entry.WeightG != "" || entry.LengthCM != "" || entry.WidthCM != "" || entry.HeightCM != "" {
+				metrics := f
+				if entry.WeightG != "" {
+					metrics.WeightG = entry.WeightG
+				}
+				if entry.LengthCM != "" {
+					metrics.LengthCM = entry.LengthCM
+				}
+				if entry.WidthCM != "" {
+					metrics.WidthCM = entry.WidthCM
+				}
+				if entry.HeightCM != "" {
+					metrics.HeightCM = entry.HeightCM
+				}
+				own, err := buildPackagePublicationAttributes(metrics, fields)
+				if err != nil {
+					return publication.Prepared{}, err
+				}
+				attrs = own
+			}
+			v, err := makeVariant(entry.VariantID, entry.SellerSKU, entry.AvailableQuantity, entry.TargetNetProceedsUSD, entry.CategoryAttributes, attrs)
 			if err != nil {
 				return publication.Prepared{}, err
 			}

@@ -116,6 +116,10 @@ type ListingCategoryAttribute struct {
 var listingCategoryAttributeID = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,79}$`)
 
 type ListingVariant struct {
+	WeightG              string                      `json:"weight_g,omitempty"`
+	LengthCM             string                      `json:"length_cm,omitempty"`
+	WidthCM              string                      `json:"width_cm,omitempty"`
+	HeightCM             string                      `json:"height_cm,omitempty"`
 	Pricing              *ProductPricingState        `json:"pricing,omitempty"`
 	SellerSKU            string                      `json:"seller_sku"`
 	Attributes           map[string]string           `json:"attributes"`
@@ -468,7 +472,7 @@ func (f ListingFields) validate(allowIncomplete bool) error {
 			return errors.New("too many variants")
 		}
 		for _, v := range *f.Variants {
-			if !validListingText(v.SellerSKU, 120) || len(v.Attributes) > 12 ||
+			if !listingDecimal(v.WeightG, 1000000, true) || !listingDecimal(v.LengthCM, 10000, false) || !listingDecimal(v.WidthCM, 10000, false) || !listingDecimal(v.HeightCM, 10000, false) || !validListingText(v.SellerSKU, 120) || len(v.Attributes) > 12 ||
 				(v.VariantID != "" && !variantIDPattern.MatchString(v.VariantID)) || !validAvailableQuantity(v.AvailableQuantity) ||
 				!validPricingState(v.Pricing) || !listingMoney(v.Price) || !optionalListingMoney(v.PurchaseCostCNY) || !optionalListingMoney(v.TargetNetProceedsUSD) || (v.Currency != "" && !currencyPattern.MatchString(v.Currency)) ||
 				len(v.ImageURLs) > 30 {

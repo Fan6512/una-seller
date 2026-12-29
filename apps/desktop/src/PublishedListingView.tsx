@@ -1,4 +1,5 @@
 import { CatalogCacheDetails } from "./CatalogCacheDetails";
+import ListingActions from "./ListingActions";
 import Icon from "./Icon";
 import { listingLifecycle } from "./listingLifecycle";
 import { SegmentedControl } from "./uiInteractions";
@@ -39,7 +40,7 @@ export type Listing = {
 };
 type Group = { key: string; familyId?: string; members: Listing[] };
 export type PublishedViewMode = "family" | "listing";
-type Props = { listingGrid: boolean; onGridChange: (grid: boolean) => void; mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
+type Props = { onUpdated?:()=>void; listingGrid: boolean; onGridChange: (grid: boolean) => void; mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
 type SkuRow = { key: string; sku?: string; name: string; pictures: Picture[]; stock?: number | null; fromItem: Listing };
 
 function getFamily(item: Listing): { key: string; id?: string } {
@@ -134,7 +135,7 @@ function SkuGallery({ members }: { members: Listing[] }) {
   </section>;
 }
 
-function Detail({ group, selected, site, logistic, store, familyMode, onDirtyChange }: { group: Group; selected: Listing; site: string; logistic: string; store: string; familyMode: boolean; onDirtyChange: (dirty: boolean) => void }) {
+function Detail({ onUpdated, group, selected, site, logistic, store, familyMode, onDirtyChange }: { onUpdated?:()=>void; group: Group; selected: Listing; site: string; logistic: string; store: string; familyMode: boolean; onDirtyChange: (dirty: boolean) => void }) {
   const lifecycle = listingLifecycle(selected.status, selected.sub_status, site);
   return <article className="published-detail-card">
     <header className="published-detail-header">
@@ -150,7 +151,7 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
     {selected.detail_unavailable_at && <p className="published-warning">平台当前无法取得详情，下方展示上次保存的信息。</p>}
     <CatalogCacheDetails key={[store,site,logistic,selected.id].join(":")} site={site} logistic={logistic} row={selected}/>
     <SkuGallery members={[selected]}/>
-    <PublishedListingEditor key={selected.id + ":" + site} listing={selected} site={site} logistic={logistic} store={store} members={group.members} onDirtyChange={onDirtyChange}/>
+    <PublishedListingEditor onUpdated={onUpdated} key={selected.id + ":" + site} listing={selected} site={site} logistic={logistic} store={store} members={group.members} onDirtyChange={onDirtyChange}/>
   </article>;
 }
 
@@ -171,7 +172,7 @@ function ListingFacts({ item, site }: { item: Listing; site: string }) {
   </span>;
 }
 
-export default function PublishedListingView({ listingGrid, onGridChange, items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
+export default function PublishedListingView({ onUpdated, listingGrid, onGridChange, items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
   const [expandedKey, setExpandedKey] = useState("");
   const [variantKey, setVariantKey] = useState("");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -252,6 +253,9 @@ export default function PublishedListingView({ listingGrid, onGridChange, items,
     onSelect("");
   }
 
+  const [checked,setChecked]=useState<string[]>([]);
+  const targets=items.filter(t=>checked.includes(t.id));
+  const manage=onUpdated&&mode==="listing"&&site!=="CBT"&&!!logistic;
   const compact = mode === "listing" && !listingGrid;
   return <div className="published-browser">
     <div className="published-browser-toolbar">
@@ -265,6 +269,8 @@ export default function PublishedListingView({ listingGrid, onGridChange, items,
       <span className="published-browser-count">本页 {items.length} 条刊登{mode === "family" && ` · ${groups.length} 组 · 家族可能跨页`} · 已保存数据</span>
       {mode === "listing" && <SegmentedControl label="刊登布局" value={listingGrid ? "grid" : "rows"}
         onChange={next => onGridChange(next === "grid")} items={[{ id: "rows", label: "列表" }, { id: "grid", label: "图片墙" }]} />}
+      {manage&&<ListingActions store={store} site={site} logistic={logistic} rows={targets} disabled={copyDisabled}
+        refresh={ids=>{setChecked(old=>old.filter(id=>!ids.includes(id)));onUpdated();}}/>}
     </div>
     <div className={"published-browser-main" + (selected ? " has-detail" : "")}>
       <section className="published-wall" data-layout={compact ? "rows" : "grid"} aria-label={compact ? "刊登列表" : "商品图片墙"}>
@@ -278,6 +284,8 @@ export default function PublishedListingView({ listingGrid, onGridChange, items,
             const isExpanded = expandedKey === group.key && mode === "family";
             return <Fragment key={group.key}>
               <article className={"published-gallery-card" + (group === active ? " selected" : "") + (isExpanded ? " expanded" : "")}>
+                {manage&&<label><input type="checkbox" aria-label={"管理刊登 "+item.id} checked={checked.includes(item.id)} disabled={copyDisabled}
+                  onChange={e=>{const add=e.target.checked;setChecked(old=>add?[...old,item.id]:old.filter(id=>id!==item.id));}}/> 管理</label>}
                 {copyBatchEnabled&&mode==="listing"&&copyTaskStore&&<BatchCheckbox store={copyTaskStore}
                   source={{store_id:store,site_id:site,logistic_type:logistic,item_id:item.id}} disabled={copyDisabled}/>}
                 <button type="button" className="published-cover-button" disabled={selectionDisabled} aria-pressed={group === active} onClick={() => select(item)}>
@@ -338,7 +346,7 @@ export default function PublishedListingView({ listingGrid, onGridChange, items,
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
             disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
           <button type="button" aria-label="关闭商品详情" title="关闭商品详情 (Esc)" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
-        <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
+        <Detail onUpdated={onUpdated} key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
       </aside>}
     </div>

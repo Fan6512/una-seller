@@ -1,0 +1,243 @@
+package meli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"image"
+	"image/png"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
+	"testing"
+)
+
+func TestListingActionScope(t *testing.T) {
+	paused := "paused"
+	family := json.Number("123")
+	d := listingDetail{ID: "MLB1", Status: &paused, Family: &family, Pictures: json.RawMessage(`[{"id":"one"}]`), NetProceeds: &publicationHistoryProceeds{Currency: "USD", Amount: "5"}}
+	for _, tc := range []struct {
+		a    ListingAction
+		want string
+	}{
+		{ListingAction{Kind: "resume", Confirm: "item"}, `{"listing_sites":[{"listing_id":"MLB1","status":"active"}]}`},
+		{ListingAction{Kind: "delete", Confirm: "delete"}, `{"listing_sites":[{"deleted":true,"listing_id":"MLB1"}]}`},
+		{ListingAction{Kind: "net", Confirm: "item", Value: "51.99"}, `{"listing_sites":[{"listing_id":"MLB1","net_proceeds":51.99}]}`},
+		{ListingAction{Kind: "stock", Confirm: "shared", Value: "0", Logistic: "cross_docking"}, `{"available_quantity":0}`},
+		{ListingAction{Kind: "stock", Confirm: "shared", Value: "8", Logistic: "remote", Warehouse: "W1", Node: "N1"}, `{"locations":[{"network_node_id":"N1","quantity":8,"store_id":"W1"}]}`},
+		{ListingAction{Kind: "pictures", Confirm: "shared", Original: []string{"one"}, Pictures: []string{"two", "one"}}, `{"pictures":[{"id":"two"},{"id":"one"}]}`},
+		{ListingAction{Kind: "title", Confirm: "family:123", Value: "Dress"}, `{"listing_sites":[{"family_name":"Dress","listing_id":"MLB1"}]}`},
+		{ListingAction{Kind: "description", Confirm: "item", Value: "Cotton"}, `{"listing_sites":[{"description":{"plain_text":"Cotton"},"listing_id":"MLB1"}]}`},
+	} {
+		b, e := tc.a.payload(d)
+		raw, _ := json.Marshal(b)
+		if e != nil || string(raw) != tc.want {
+			t.Fatalf("%s %s %v", tc.a.Kind, raw, e)
+		}
+		tc.a.Confirm = ""
+		if _, e := tc.a.payload(d); e == nil {
+			t.Fatal("missing confirmation", tc.a.Kind)
+		}
+	}
+	paused = "active"
+	for _, a := range []ListingAction{
+		{Kind: "delete", Confirm: "delete"}, {Kind: "title", Confirm: "family:444", Value: "Wrong"},
+		{Kind: "stock", Logistic: "remote", Confirm: "shared", Value: "1"},
+		{Kind: "pictures", Confirm: "shared", Pictures: []string{"one"}},
+		{Kind: "package", Confirm: "shared", Package: map[string]string{"sku": "1"}},
+	} {
+		if _, e := a.payload(d); e == nil {
+			t.Fatal("accepted invalid", a.Kind)
+		}
+	}
+}
+
+func TestListingActionPostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx := t.Context()
+	s.cfg.ListingActionsEnabled = true
+	var parent string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET read_only_protection=true,publication_enabled=true,access_token_expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	exec := func(sql string) {
+		if _, e := db.Exec(ctx, sql, store); e != nil {
+			t.Fatal(e)
+		}
+	}
+	exec(`INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+ VALUES($1,'MLB','remote','MLB1','{"id":"MLB1","site_id":"MLB","seller_id":987654,"status":"active","user_product_id":"MLBU1","siteless_user_product_id":"U1"}')`)
+	defer db.Exec(context.Background(), "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
+	var puts, uploads atomic.Int32
+	var applied, finished atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/pictures/items/upload":
+			uploads.Add(1)
+			f, _, e := r.FormFile("file")
+			if r.Method != "POST" || e != nil {
+				t.Error("bad upload")
+				return
+			}
+			defer f.Close()
+			if _, e := png.Decode(f); e != nil {
+				t.Error(e)
+			}
+			fmt.Fprint(w, `{"id":"CBT-picture"}`)
+		case "/marketplace/items/MLB1":
+			status := "active"
+			if applied.Load() {
+				status = "paused"
+			}
+			fmt.Fprintf(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"user_product_id":"MLBU1","siteless_user_product_id":"U1","user_logistic_type":"remote","status":%q,"available_quantity":8,"tags":["net_proceeds_prices"],"net_proceeds":{"amount":12,"currency_id":"USD"}}`, status)
+		case "/marketplace/user-products/U1/mapping":
+			fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLB1","site_id":"MLB","logistic_type":"remote"}]}]`, parent)
+		case "/marketplace/items/MLB1/prices/automate":
+			fmt.Fprint(w, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT"}}`)
+		case "/user-products-families/tasks/task1":
+			product := "MLBU9"
+			if finished.Load() {
+				product = "MLBU1"
+			}
+			fmt.Fprintf(w, `{"task_id":"task1","status":"finished","user_products":[{"id":%q,"status":"succeeded"}]}`, product)
+		case "/global/user-products/U1":
+			if r.Method != "PUT" {
+				t.Error("wrong method")
+			}
+			switch puts.Add(1) {
+			case 1:
+				w.WriteHeader(206)
+				fmt.Fprint(w, `{"id":"U1","success":true,"listing_sites":[{"id":"MLB1","success":false,"errors":[{"code":5014}]}]}`)
+			case 2:
+				w.WriteHeader(504)
+			case 3:
+				w.WriteHeader(206)
+				fmt.Fprint(w, `{"id":"U1","success":true,"listing_sites":[{"listing_id":"MLB1","success":false,"errors":{"cause":[{"cause_id":5120}]}}]}`)
+			case 4:
+				fmt.Fprint(w, `{"id":"U1","success":true,"listing_sites":[{"id":"MLB1","task_id":"task1"}]}`)
+			case 5:
+				fmt.Fprint(w, `{"id":"U1","success":true,"locations":[{"success":true}]}`)
+			case 6:
+				fmt.Fprint(w, `{"id":"U1","success":true}`)
+			default:
+				t.Error("unexpected replay")
+			}
+		default:
+			t.Error("unexpected path", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	run := func(n int, kind, expected string) {
+		a := ListingAction{Request: fmt.Sprintf("12345678-1234-4000-8000-%012d", n), Kind: kind, Site: "MLB", Logistic: "remote", Confirm: "item", Value: "13.50"}
+		r := s.ApplyListingAction(ctx, owner, store, "MLB1", a)
+		if r.State != expected {
+			t.Fatalf("%s expected %s got %+v", kind, expected, r)
+		}
+	}
+	run(1, "pause", "failed")
+	exec("UPDATE app.meli_store_connections SET read_only_protection=false WHERE id=$1")
+	run(2, "net", "failed")
+	if puts.Load() != 0 {
+		t.Fatal("read-only or price automation bypass")
+	}
+	pic := ListingAction{Request: "12345678-1234-4000-8000-000000000099", Site: "MLB", Logistic: "remote", Kind: "upload", Confirm: "upload", Image: []byte("invalid")}
+	if r := s.ApplyListingAction(ctx, owner, store, "MLB1", pic); r.State != "failed" {
+		t.Fatal(r)
+	}
+	var buf bytes.Buffer
+	if e := png.Encode(&buf, image.NewRGBA(image.Rect(0, 0, 4, 4))); e != nil {
+		t.Fatal(e)
+	}
+	pic.Image = buf.Bytes()
+	for range 2 {
+		if r := s.ApplyListingAction(ctx, owner, store, "MLB1", pic); r.State != "verified" || r.Message != "CBT-picture" {
+			t.Fatal(r)
+		}
+	}
+	if uploads.Load() != 1 {
+		t.Fatal("upload replay")
+	}
+	run(3, "pause", "rejected")
+	run(4, "pause", "pending")
+	run(5, "pause", "pending")
+	applied.Store(true)
+	run(6, "verify", "verified")
+	run(4, "pause", "verified")
+	var status string
+	if err := db.QueryRow(ctx, "SELECT details->>'status' FROM app.meli_published_listings WHERE store_id=$1", store).Scan(&status); err != nil || status != "paused" || puts.Load() != 2 {
+		t.Fatal(status, err, puts.Load())
+	}
+	run(4, "resume", "failed")
+	run(7, "resume", "rejected")
+	applied.Store(false)
+	run(8, "resume", "pending")
+	finished.Store(true)
+	exec(`UPDATE app.meli_published_listings SET details=details||'{"last_updated":"2030-01-01T00:00:00Z"}'::jsonb WHERE store_id=$1`)
+	run(9, "verify", "pending")
+	exec(`UPDATE app.meli_published_listings SET details=details-'last_updated' WHERE store_id=$1`)
+	run(9, "verify", "verified")
+	stock := ListingAction{Request: "12345678-1234-4000-8000-000000000010", Site: "MLB", Logistic: "remote", Kind: "stock", Confirm: "shared", Value: "8", Warehouse: "W1", Node: "N1"}
+	if r := s.ApplyListingAction(ctx, owner, store, "MLB1", stock); r.State != "verified" {
+		t.Fatal(r)
+	}
+	stock.Request = "12345678-1234-4000-8000-000000000011"
+	if r := s.ApplyListingAction(ctx, owner, store, "MLB1", stock); r.State != "pending" {
+		t.Fatal(r)
+	}
+}
+
+func TestListingActionDeletePostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	s.cfg.ListingActionsEnabled = true
+	ctx := t.Context()
+	var parent string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET read_only_protection=false,publication_enabled=true,access_token_expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+    SELECT $1,'MLB','remote',v,jsonb_build_object('id',v,'site_id','MLB','seller_id',987654,'status','paused','user_product_id','MLBU1','siteless_user_product_id','U1') FROM unnest(ARRAY['MLB1','MLB2']) v`, store); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec(context.Background(), "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
+	var puts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/marketplace/items/MLB1":
+			state := `"status":"paused"`
+			if puts.Load() > 0 {
+				state = `"status":"closed","sub_status":["deleted"]`
+			}
+			fmt.Fprintf(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"user_product_id":"MLBU1","siteless_user_product_id":"U1","user_logistic_type":"remote",%s}`, state)
+		case "/marketplace/user-products/U1/mapping":
+			fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLB1","site_id":"MLB","logistic_type":"remote"},{"item_id":"MLB2","site_id":"MLB","logistic_type":"remote"}]}]`, parent)
+		case "/global/user-products/U1":
+			var b json.RawMessage
+			if r.Method != "PUT" || json.NewDecoder(r.Body).Decode(&b) != nil || string(b) != `{"listing_sites":[{"deleted":true,"listing_id":"MLB1"}]}` {
+				t.Error("unsafe delete", string(b))
+			}
+			puts.Add(1)
+			fmt.Fprint(w, `{"id":"U1","success":true}`)
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer srv.Close()
+	s.apiURL = srv.URL
+	a := ListingAction{Request: "12345678-1234-4000-8000-000000000001", Site: "MLB", Logistic: "remote", Kind: "delete", Confirm: "item"}
+	if r := s.ApplyListingAction(ctx, owner, store, "MLB1", a); r.State != "failed" || puts.Load() != 0 {
+		t.Fatal(r)
+	}
+	a.Confirm = "delete"
+	for range 2 {
+		if r := s.ApplyListingAction(ctx, owner, store, "MLB1", a); r.State != "verified" {
+			t.Fatal(r)
+		}
+	}
+	var statuses []string
+	if e := db.QueryRow(ctx, `SELECT array_agg(details->>'status' ORDER BY listing_id) FROM app.meli_published_listings WHERE store_id=$1`, store).Scan(&statuses); e != nil || fmt.Sprint(statuses) != "[closed paused]" || puts.Load() != 1 {
+		t.Fatal(statuses, e)
+	}
+}

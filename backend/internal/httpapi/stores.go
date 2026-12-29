@@ -557,6 +557,31 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if len(listingSyncParts) == 4 && listingSyncParts[1] == "published-listings" && (listingSyncParts[3] == "action" || listingSyncParts[3] == "picture") {
+		owner, ok := a.requireOwner(w, r)
+		if !ok {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var in meli.ListingAction
+		limit := int64(256 << 10)
+		upload := listingSyncParts[3] == "picture"
+		if upload {
+			limit = 8 << 20
+		}
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+		d.DisallowUnknownFields()
+		if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || upload != (in.Kind == "upload") {
+			writeError(w, 400, "invalid listing action")
+			return
+		}
+		writeJSON(w, 200, a.service.ApplyListingAction(r.Context(), owner, listingSyncParts[0], listingSyncParts[2], in))
+		return
+	}
 	priceAutomationParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(priceAutomationParts) == 4 && priceAutomationParts[0] != "" &&
 		priceAutomationParts[1] == "published-listings" && priceAutomationParts[2] != "" &&
