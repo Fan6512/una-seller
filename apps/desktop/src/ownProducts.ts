@@ -137,10 +137,11 @@ type ProductPublicationResult = {
   variants: { Key: string; TitleVerified: boolean; Listing: { SKU: string; ItemID: string } }[];
 };
 // Only expose allowlisted provider codes, never arbitrary response text.
-export function publicationRejectionReason(result: Pick<ProductPublicationResult,"state"|"platform_http_status"|"platform_error_code"> | ProductPublicationTarget): string {
+export function publicationRejectionReason(result: Pick<ProductPublicationResult,"state"|"platform_http_status"|"platform_error_code"> | ProductPublicationTarget, concise = false): string {
   const status=result.platform_http_status??0,code=result.platform_error_code??"";
   if(result.state==="success"||status<400||status>=500)return "";
   const labels:Record<string,string>={"body.required_fields":"平台确认缺少请求必填字段","body.invalid_fields":"平台确认请求字段无效",validation_error:"商品资料校验未通过",bad_request:"平台拒绝请求参数",invalid_token:"店铺授权无效",forbidden:"平台拒绝操作权限","user.quota_exceeded":"刊登额度已用完","item.max_limit_publish":"达到平台刊登数量上限"};
+  if(concise)return Object.hasOwn(labels,code)?labels[code]:"平台未提供具体原因";
   return Object.prototype.hasOwnProperty.call(labels,code)?labels[code]+"（HTTP "+status+" · "+code+"）":"HTTP "+status+"（平台未提供可展示的具体原因）";
 }
 const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent(id) + "/publication";

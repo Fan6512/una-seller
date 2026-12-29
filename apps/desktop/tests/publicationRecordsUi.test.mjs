@@ -134,8 +134,8 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const field=document.querySelector('input[aria-label="搜索刊登记录"]');
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"missing");
  field.dispatchEvent(new Event("input",{bubbles:true}));
- const status=document.querySelector('select[aria-label="提交状态"]');
- status.value="pending_verify";status.dispatchEvent(new Event("change",{bubbles:true}));
+ const status=document.querySelector('[aria-label="提交状态"] input[value="pending_verify"]');
+ status.click();
  await wait(()=>button("Sample"),"state change");
  assert(historyCalls.at(-1).get("q")==="" && historyCalls.at(-1).get("state")==="pending_verify","draft query applied");
  button("搜索").click();

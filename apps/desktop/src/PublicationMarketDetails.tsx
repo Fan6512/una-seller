@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { ProductImage } from "./ProductImage";
 
 type HistoryItem = {
@@ -50,23 +49,22 @@ function MarketItem({item}:{item:HistoryItem}){
     <ProductImage src={item.thumbnail} alt={item.sku+" 线上商品图片"} className="history-market-thumb" placeholder={<span className="history-market-thumb history-market-placeholder">暂无图片</span>}/>
     <div>
       <strong>{item.listing_id} · {item.sku}</strong>
-      <small>{item.cache_confirmed?"当前已同步缓存（非当次刊登快照、非实时）":"线上缓存未核实"}</small>
+      <small>{item.cache_confirmed?"已同步":"线上缓存未核实"}</small>
       <dl>
         <dt>售价</dt><dd>{price}</dd>
         <dt>库存</dt><dd>{item.available_quantity??"未知"}</dd>
-        <dt>销量（平台返回）</dt><dd>{item.sold_quantity??"未知"}</dd>
+        <dt>平台销量</dt><dd>{item.sold_quantity??"未知"}</dd>
         <dt>平台净回款（USD）</dt><dd>{item.net_proceeds_usd===undefined?"未知":item.net_proceeds_usd+" USD"}</dd>
       </dl>
-      {item.listing_last_updated&&<small>平台资料时间：{new Date(item.listing_last_updated).toLocaleString()}</small>}
+      {item.listing_last_updated&&<small>资料更新 {new Date(item.listing_last_updated).toLocaleString()}</small>}
     </div>
   </li>;
 }
 export function PublicationMarketDetails({record}:{record:{site_id:string;state:string;scope_current:boolean;market_items?:unknown}}){
-  const items=marketDetails(record);const [expanded,setExpanded]=useState(false);
-  if(!items.length)return <small>线上商品资料：未核实</small>;
-  const list = <><ul className="history-market-items">{items.map(item=><MarketItem key={item.listing_id} item={item}/>)}</ul>
-    <small>净回款不是售价或实际利润。资料仅用于查看，不会重发或更新刊登。</small></>;
-  return items.length===1?list:<details onToggle={e=>setExpanded(e.currentTarget.open)}>
-    <summary>{items.length} 个已核实刊登身份 · 查看 SKU 资料</summary>{expanded&&list}
-  </details>;
+  const items = marketDetails(record);
+  if (!items.length) return <small>线上商品资料：未核实</small>;
+  return <>
+    <ul className="history-market-items">{items.map(item => <MarketItem key={item.listing_id} item={item}/>)}</ul>
+    <small>仅供查看 · 已同步资料非实时，也不代表提交时的数据。净回款不等于售价或利润。</small>
+  </>;
 }
