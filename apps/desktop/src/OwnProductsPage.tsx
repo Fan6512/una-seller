@@ -4,7 +4,9 @@ import { createProductDraftStore } from "./productDraftStore";
 import CopyImageWall from "./CopyImageWall";
 import { ProductImage } from "./ProductImage";
 import { Dialog, SegmentedControl } from "./uiInteractions";
-import { Button } from "./ui";
+import { Button, Checkbox } from "./ui";
+import { useStoreSitePreferences } from "./StoreSitePreferences";
+import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { marketplaceSiteLabel } from "./marketplaceLabels";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
@@ -258,11 +260,11 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
     publicationInFlight.current=start;setPublicationBusy(start);return true;
   };
   const listAction=()=>!mutation.current&&!publicationInFlight.current;
-  return <>
-    {queue.length>0 && <PublicationQueue items={queue} onMutation={publicationMutation}
+  if(queue.length>0) return <PublicationQueue items={queue} onMutation={publicationMutation}
       close={submitted=>{setQueue([]);if(submitted) refresh();}}
       viewRecords={()=>{setQueue([]);onViewRecords?.();}}
-      edit={id=>{setQueue([]);changeSelection(id);setReload(n=>n+1);}}/>}
+      edit={id=>{setQueue([]);changeSelection(id);setReload(n=>n+1);}}/>;
+  return <>
     <WorkbenchViewControls view={split.view} onChange={v=>{if(listAction())split.setView(v);}} detailAvailable={selected!==null&&!listError} />
     <div ref={workspaceRef} className="workspace" data-workbench-view={effectiveWorkbenchView(split.view,selected!==null&&!listError)}
     style={{gridTemplateColumns:workbenchGridTemplateColumns(split.ratio,275,300),columnGap:0,rowGap:0}}>
@@ -300,7 +302,7 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
         {checked.length>0 && <div className="up-actions">
         {!trash && <Button size="compact" disabled={!mayMove} onClick={()=>{
           if(!listAction()||store.getDirty())return;
-          setQueue(items.filter(x=>checked.includes(x.id)&&!x.archived).map(({id,title})=>({id,title})));
+          setQueue(items.filter(x=>checked.includes(x.id)&&!x.archived).map(({id,title,product_number})=>({id,title,product_number})));
         }}>上传（{checked.length}）</Button>}
         <Button size="compact" variant="secondary" disabled={!mayMove} onClick={()=>void moveProducts(items.filter(x=>checked.includes(x.id)),!trash)}>{trash?"恢复":"移入回收站"}（{checked.length}）</Button>
         </div>}
@@ -393,7 +395,7 @@ export default function OwnProductsPage({ onViewRecords, onDirtyChange, onRegist
   </div></>;
 }
 
-export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete}: {retry?:ProductPublicationRecord;complete?:(message:string)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
+export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
   const [open,setOpen]=useState(Boolean(complete));
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
@@ -413,7 +415,16 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const [uncertainTargets,setUncertainTargets]=useState<Record<string,boolean>>({});
   const [staleRevision,setStaleRevision]=useState(false);
   const key=(target: ProductPublicationTarget)=>publicationTargetKey(target.store_id,target.site_id);
-  const target=targets.find(t=>key(t)===selection);
+  const visibility=useStoreSitePreferences();
+  const visible=scope && visibility.ready && !visibility.loadError
+    ? targets.filter(t=>isStoreSiteVisible(visibility.hidden,t.store_id,t.site_id)) : [];
+  const stores=new Map(visible.map(t=>[t.store_id,t.store_name]));
+  const destination=scope?.destination;
+  const sites=visible.filter(t=>t.store_id===destination?.store);
+  // Until the server accepts a multi-site request, never fan out or silently submit a subset.
+  const target=destination
+    ? sites.find(t=>!scope?.outcome && !staleRevision && destination.sites.length===1 && t.site_id===destination.sites[0])
+    : targets.find(t=>key(t)===selection);
   const targetKey=target?key(target):"";
   const result=results[targetKey]??null;
   const message=messages[targetKey]||loadMessage;
@@ -467,6 +478,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]),createInput);
       if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
       if(complete){
+        if(next.state==="rejected")setStaleRevision(true);
         complete(next.state==="success"?"刊登成功":next.state==="rejected"?"未创建，需修正后再申请":next.state==="submitting"?"正在提交":"结果待核实，请勿重发");
         return;
       }
@@ -512,7 +524,38 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         <small>提交时间：{new Date(record.submitted_at).toLocaleString()} · 请求 ID：{record.request_id}</small>
       </li>)}</ul>
     </section>}
-    {complete ? <div className="up-targets" role="group" aria-label="店铺和站点">
+    {scope ? <div className="up-targets" role="group" aria-label="店铺和站点">
+      <label>选择店铺 <select aria-label="选择店铺" value={scope.destination.store} disabled={loading||busy||!visibility.ready}
+        onChange={e=>{
+          const store=e.target.value;
+          setManualMode(null);
+          scope.change({store,sites:scope.destination.sites.filter(id=>visible.some(t=>t.store_id===store&&t.site_id===id))});
+        }}>
+        <option value="" disabled>请选择店铺</option>
+        {scope.destination.store&&!stores.has(scope.destination.store)&&<option disabled value={scope.destination.store}>当前店铺无可用目标</option>}
+        {Array.from(stores,([id,name])=><option key={id} value={id}>{name}</option>)}
+      </select></label>
+      {loading && <span role="status">正在核实授权…</span>}
+      {visibility.loadError ? <Button variant="secondary" disabled={visibility.busy} onClick={()=>void visibility.loadOnce()}>重新读取站点设置</Button>
+        : !visibility.ready ? <span role="status">正在读取站点设置…</span>
+        : !loading&&targets.length>0&&!visible.length&&<span>获批站点均已隐藏，请查看店铺设置。</span>}
+      {sites.length>0&&<strong>选择站点 · 自发货</strong>}
+      {sites.length>1&&<Checkbox label="全选" disabled={busy||loading}
+        indeterminate={sites.some(t=>scope.destination.sites.includes(t.site_id))&&sites.some(t=>!scope.destination.sites.includes(t.site_id))}
+        checked={sites.every(t=>scope.destination.sites.includes(t.site_id))}
+        onChange={e=>scope.change({...scope.destination,sites:e.target.checked?sites.map(t=>t.site_id):[]})}/>}
+      {sites.map(t=><Checkbox key={key(t)} label={marketplaceSiteLabel(t.site_id)} disabled={busy||loading}
+        checked={scope.destination.sites.includes(t.site_id)}
+        onChange={e=>scope.change({...scope.destination,sites:e.target.checked?
+          [...scope.destination.sites,t.site_id]:scope.destination.sites.filter(id=>id!==t.site_id)})}/>)}
+      {staleRevision&&!scope.outcome&&<p role="alert">商品版本已失效，请返回产品库重新读取。</p>}
+      {scope.outcome ? <p role="status">{scope.outcome}，请查看刊登记录。</p>
+        : !loading&&scope.destination.sites.some(id=>!sites.some(t=>t.site_id===id)) ?
+          <p role="alert">所选站点不适用于当前商品。
+            <Button variant="ghost" disabled={busy} onClick={()=>scope.change({...scope.destination,sites:[]})}>清空站点</Button>
+          </p>
+        : scope.destination.sites.length>1&&<p role="status">当前服务仅支持单站点确认，多站点暂不可提交。</p>}
+    </div> : complete ? <div className="up-targets" role="group" aria-label="店铺和站点">
       <strong>{retry?"原店铺和站点":"选择店铺和站点"}</strong>
       {loading && <span role="status">正在核实授权…</span>}
       {targets.map(t=><Button key={key(t)} variant="outline" disabled={busy||loading} aria-pressed={key(t)===selection}
@@ -574,7 +617,15 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   </div>;
 }
 
+type Destination = {store:string; sites:string[]};
+type UploadScope = {
+  destination: Destination;
+  change: (next:Destination)=>void;
+  outcome?: string;
+};
+
 type QueueItem = {
+  product_number?: string;
   id: string;
   title: string;
   retry?: ProductPublicationRecord;
@@ -590,7 +641,9 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
   const [index, setIndex] = useState(0);
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
-  const [outcomes, setOutcomes] = useState<Record<number, string>>({});
+  const [destination,change]=useState<Destination>({store:"",sites:[]});
+  const [outcomes, setOutcomes] = useState<Record<string, string>>({});
+  const outcomeKey=(i:number)=>JSON.stringify([i,destination.store]);
   const item = items[index];
   const mutation = (start: boolean) => {
     if (start && inFlight.current) return false;
@@ -600,9 +653,7 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
     return true;
   };
   const exit = (action: () => void) => { if (!inFlight.current) action(); };
-  return <Dialog open title="UP 刊登" closeDisabled={busy} onRequestClose={()=>exit(()=>close(Object.keys(outcomes).length>0))}
-    onUnavailable={()=>{ window.alert("无法打开刊登页，请重试。"); close(false); }}
-    onCloseFailure={()=>window.alert("刊登页未能关闭，请重试。")}>
+  const content = (
     <div className="up-queue">
       <nav aria-label="待刊登商品">
         <strong>商品清单 · {items.length}</strong>
@@ -610,16 +661,18 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
           aria-current={i===index ? "step" : undefined} disabled={busy}
           onClick={()=>{if (!inFlight.current) setIndex(i);}}>
           {row.title}
+          {row.product_number && <small>商品编号 {row.product_number}</small>}
           {row.retry && <small>{row.retry.store_name} · {marketplaceSiteLabel(row.retry.site_id)}</small>}
-          {outcomes[i] && <small>{outcomes[i]}</small>}
+          {outcomes[outcomeKey(i)] && <small>{outcomes[outcomeKey(i)]}</small>}
         </button>)}
       </nav>
       <section>
         <h3>{item.title}</h3>
         {item.retry && <p>上次未创建 · {publicationRejectionReason({...item.retry,state:undefined},true)||"请核对商品资料"}</p>}
-        {outcomes[index] ? <p role="status">{outcomes[index]}，请查看刊登记录。</p> :
+        {item.retry && outcomes[outcomeKey(index)] ? <p role="status">{outcomes[outcomeKey(index)]}，请查看刊登记录。</p> :
           <QueueProduct key={index} item={item} mutation={mutation}
-            complete={message=>setOutcomes(old=>({...old,[index]:message}))}/>}
+            scope={item.retry?undefined:{destination,change,outcome:outcomes[outcomeKey(index)]}}
+            complete={message=>setOutcomes(old=>({...old,[outcomeKey(index)]:item.retry?message:marketplaceSiteLabel(destination.sites[0])+" · "+message}))}/>}
         <footer>
           <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>edit(item.id))}>编辑商品</Button>
           <Button variant="secondary" disabled={busy} onClick={()=>exit(viewRecords)}>查看刊登记录</Button>
@@ -627,10 +680,22 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
         </footer>
       </section>
     </div>
+  );
+  if (item.retry) return <Dialog open title="UP 刊登" closeDisabled={busy} onRequestClose={()=>exit(()=>close(Object.keys(outcomes).length>0))}
+    onUnavailable={()=>{ window.alert("无法打开刊登页，请重试。"); close(false); }}
+    onCloseFailure={()=>window.alert("刊登页未能关闭，请重试。")}>
+    {content}
   </Dialog>;
+  return <section className="up-page" aria-label="批量刊登">
+    <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>close(Object.keys(outcomes).length>0))}>返回产品库</Button>
+    <h2>批量刊登</h2>
+    <p>当前逐件确认，切换店铺可继续使用本次商品清单。</p>
+    {content}
+  </section>;
 }
 
-function QueueProduct({item,mutation,complete}: {
+function QueueProduct({item,mutation,complete,scope}: {
+  scope?: UploadScope;
   item:QueueItem; mutation:(start:boolean)=>boolean; complete:(message:string)=>void;
 }) {
   const [product,setProduct] = useState<OwnProduct>();
@@ -652,6 +717,6 @@ function QueueProduct({item,mutation,complete}: {
   if(!product) return <p role="status">正在读取商品…</p>;
   return <>
     <p>当前版本 {product.revision}{product.title!==item.title && " · "+product.title}</p>
-    <ProductPublication product={product} disabled={false} onMutation={mutation} retry={item.retry} complete={complete}/>
+    <ProductPublication product={product} disabled={false} onMutation={mutation} retry={item.retry} complete={complete} scope={scope}/>
   </>;
 }

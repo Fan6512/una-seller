@@ -59,6 +59,12 @@
 
 .history-retry { display:flex; gap:12px; flex-wrap:wrap; align-items:center; margin-bottom:12px; font-size:12px; color:var(--ui-muted); }
 .history-product .una-check { gap:0; }
+.up-page { flex:1; min-height:0; overflow:auto; padding:20px 24px; }
+.up-page h2 { margin:16px 0 4px; font-size:20px; }
+.up-page > p { color:var(--ui-muted); font-size:13px; }
+.up-page .up-targets > label:first-child { width:100%; }
+.up-page select { max-width:100%; }
+.up-page .up-targets p { width:100%; }
 .una-dialog:has(.up-queue) { width:min(900px,calc(100vw - 32px)); }
 .up-queue { display:grid; grid-template-columns:minmax(175px,30%) minmax(0,1fr); gap:24px; margin-top:20px; font-size:13px; }
 .up-queue nav { overflow:auto; max-height:55vh; }
