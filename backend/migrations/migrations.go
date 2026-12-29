@@ -203,6 +203,15 @@ var publicationSitesSQL string
 //go:embed 0065_publication_skips.sql
 var publicationSkipsSQL string
 
+//go:embed 0066_publication_jobs.sql
+var publicationJobsSQL string
+
+//go:embed 0067_publication_verification.sql
+var publicationVerificationSQL string
+
+//go:embed 0068_publication_category.sql
+var publicationCategorySQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -488,6 +497,15 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, publicationSkipsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply publication skips: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationJobsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication jobs: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationVerificationSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication verification: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationCategorySQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication category retry: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

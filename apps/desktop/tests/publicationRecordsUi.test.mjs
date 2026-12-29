@@ -19,11 +19,20 @@ const wait=async(check,msg)=>{for(let i=0;i<100;i++){if(check())return;await new
 const button=text=>[...document.querySelectorAll("button")].find(b=>b.textContent===text);
 const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"MLB",logistic_type:"remote",state:"confirmed_not_created",scope_current:true,submitted_at:"2026-11-21T00:00:00Z",platform_http_status:400,platform_error_code:"body.required_fields"}];
 let historyCalls=[], failHistory=false;
+let batchRetry,progressReads=0;
 let posts=0,reads=0,pending=false,manualExercise=false;
 const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
 const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/products/publication-batches")){
+   if(opt.method==="POST"){
+     batchRetry=JSON.parse(opt.body);
+     return Response.json({batch_id:"bg-123"});
+   }
+   const first=++progressReads===1;
+   return Response.json({jobs:["MLB","MLM","MLC"].map((site_id,i)=>({batch_id:"bg-123",product_id:"p",revision:3,generation:2,site_id,store_name:"Fixture",title:"BG",created_at:"2026-12-30T00:00:00Z",done:!first,state:first?"running":i===2?"pending_verify":i===1&&!batchRetry?"site_failed":"success",retry:!first&&i===1&&!batchRetry?0:null}))});
+ }
  if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
  if(String(url).includes("/api/v1/products/publication-records?") && opt.method==="GET"){
   const params=new URL(url,location.href).searchParams;
@@ -128,6 +137,16 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  let opened="";
  flushSync(()=>root.render(React.createElement(PublicationHistory,{open:id=>{opened=id}})));
  await wait(()=>button("Sample"),"history missing");
+ await wait(()=>document.body.textContent.includes("刊登中 3"),"no server progress");
+ const before=historyCalls.length;
+ await new Promise(resolve=>setTimeout(resolve,3200));
+ assert(historyCalls.length>before&&button("只重试失败目标（1）"),"no automatic refresh");
+ flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"reopened",open:id=>{opened=id}})));
+ await wait(()=>button("只重试失败目标（1）")&&button("Sample"),"no durable progress");
+ document.querySelector("summary").click();
+ button("只重试失败目标（1）").click();
+ await wait(()=>document.body.textContent.includes("成功 2"),"no refreshed progress");
+ assert(batchRetry.retry.length===1&&JSON.stringify(batchRetry.retry[0].sites)==='{"MLM":0}'&&batchRetry.retry[0].generation===2,"wrong targets");
  assert(document.body.textContent.includes("平台确认缺少请求必填字段"),"reason missing");
  button("Sample").click();
  assert(opened==="p" && !button("下一页").disabled,"history navigation");
@@ -137,10 +156,10 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const field=document.querySelector('input[aria-label="搜索刊登记录"]');
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(field,"missing");
  field.dispatchEvent(new Event("input",{bubbles:true}));
- const status=document.querySelector('[aria-label="提交状态"] input[value="pending_verify"]');
+ const status=document.querySelector('[aria-label="提交状态"] input[value="publishing"]');
  status.click();
  await wait(()=>button("Sample"),"state change");
- assert(historyCalls.at(-1).get("q")==="" && historyCalls.at(-1).get("state")==="pending_verify","draft query applied");
+ assert(historyCalls.at(-1).get("q")==="" && historyCalls.at(-1).get("state")==="publishing","draft query applied");
  button("搜索").click();
  await wait(()=>document.body.textContent.includes("没有匹配"),"filtered empty");
  failHistory=true;button("重置筛选").click();
@@ -154,11 +173,14 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const failure={...records[0],product_id:"p",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
  const historyRows=[failure,...["pending_verify","unknown","success","submitting","confirmed_not_created"].map((state,i)=>({...failure,state,request_id:"hold"+i,scope_current:i!==4}))];
  const rejectedSite={...failure,request_id:"mex",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
- historyRows.push(rejectedSite);
+ for(const verification of ["limited","timeout","candidate"])historyRows.push({...failure,request_id:verification,state:"failed_locked",verification,platform_http_status:0,platform_error_code:""});
+ historyRows.push(rejectedSite,{...failure,request_id:"held",state:"failed_locked",verification:"missing",platform_http_status:400,platform_error_code:"item.size_chart_resolution.domain_chart_mismatch"});
+ historyRows.push({...failure,request_id:"blocked",state:"not_submitted",scope_current:false,site_id:"MLM",skip_reason:"MLM · CBT416197 · 美客多禁止刊登，请修改类目后重新刊登"});
  let siteCalls=0;
  let retryWrites=0,stale=true,accept=false;
  window.confirm=()=>accept;
  window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/products/publication-batches"))return Response.json({jobs:[]});
  if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
    const path=new URL(String(url),location.href).pathname;
    if(path.endsWith("/publication-records"))return Response.json({records:historyRows,more:false});
@@ -184,6 +206,10 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>root.render(React.createElement(PublicationHistory,{key:"retry",open:()=>{}})));
  const retryBoxes=()=>[...document.querySelectorAll(".history-product input:enabled")];
  await wait(()=>retryBoxes().length===1,"unsafe retry selection");
+ const blocked=document.querySelector('tr[data-state="not_submitted"]');
+ assert(blocked?.textContent.includes("刊登失败")&&blocked.textContent.includes("MLM · CBT416197 · 美客多禁止刊登，请修改类目后重新刊登"),"missing prohibited category reason");
+ assert(["平台查询限频","平台查询超时","查到同 SKU 商品"].every(text=>document.body.textContent.includes(text))&&document.querySelectorAll('tr[data-state="failed_locked"]').length===4&&button("重新提交核实"),"manual checks missing");
+ assert(document.body.textContent.includes("尺码表与商品类目不匹配")&&document.body.textContent.includes("查询均无结果")&&document.querySelector('tr[data-state="failed_locked"] input').disabled,"missing verification evidence");
  assert(document.querySelectorAll('tr[data-state="site_failed"]').length===1&&button("仅补刊本站")&&document.body.textContent.includes("item.invalid"),"missing site failure");
  flushSync(()=>button("仅补刊本站").click());
  assert(!siteCalls&&!retryWrites,"cancelled site retry wrote");

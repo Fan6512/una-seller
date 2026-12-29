@@ -65,6 +65,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/products", api.ownProducts)
 	mux.HandleFunc("/api/v1/products/", api.ownProductDetail)
 	mux.HandleFunc("/api/v1/products/lifecycle", api.productLifecycle)
+	mux.HandleFunc("/api/v1/products/publication-batches", api.publicationBatches(storeService))
 	mux.HandleFunc("/api/v1/products/publication-records", api.publicationHistory(storeService))
 	mux.HandleFunc("/api/v1/products/{id}/size-charts", api.productCharts(storeService))
 	mux.HandleFunc("/api/v1/products/{id}/publication", api.productPublication(storeService))

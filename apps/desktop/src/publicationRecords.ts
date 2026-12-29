@@ -12,6 +12,8 @@ export function publicationRecordLabel(record:ProductPublicationRecord):string {
     case "submitting":return "正在提交";
     case "not_submitted":return "未提交";
     case "site_failed":return "站点刊登失败";
+    case "failed_locked":return "刊登失败（仅可核实，不重发）";
+    case "queued":return "排队中";
     case "pending_verify":return "结果待核实（不重发）";
     default:return "结果未知（人工核实，不重发）";
   }

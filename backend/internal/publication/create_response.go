@@ -134,6 +134,7 @@ func SiteFailures(p Prepared, scope ReadbackScope, body []byte) map[string]strin
 					Code   string `json:"error"`
 					Cause  []struct {
 						Code string `json:"code"`
+						Type string `json:"type"`
 					} `json:"cause"`
 				} `json:"error"`
 			}
@@ -149,8 +150,11 @@ func SiteFailures(p Prepared, scope ReadbackScope, body []byte) map[string]strin
 				continue
 			}
 			code := e.Code
-			if len(e.Cause) > 0 {
-				code = e.Cause[0].Code
+			for _, cause := range e.Cause {
+				if cause.Type == "error" || cause.Type == "" {
+					code = cause.Code
+					break
+				}
 			}
 			if safeSiteCode.MatchString(code) {
 				failed[id] = code

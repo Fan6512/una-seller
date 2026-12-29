@@ -49,6 +49,7 @@ func TestPublicationReservationLocksStoreBeforeProduct(t *testing.T) {
 			`DELETE FROM app.cbt_publication_identities i USING app.cbt_publication_attempts a
  WHERE i.request_id=a.request_id AND a.own_product_id=$1::uuid`,
 			`DELETE FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`,
+			`DELETE FROM app.cbt_publication_jobs WHERE own_product_id=$1::uuid`,
 			`DELETE FROM app.cbt_publication_skips WHERE own_product_id=$1::uuid`,
 			`DELETE FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid`,
 			`DELETE FROM app.own_products WHERE id=$1::uuid`,
@@ -175,6 +176,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "multi_prohibited", mode: publication.PlatformAuto, family: true},
 		{name: "batch_failed", mode: publication.PlatformAuto, family: true},
 		{name: "batch", mode: publication.PlatformAuto, family: true},
+		{name: "job_corrected", mode: publication.PlatformAuto, family: true},
+		{name: "job_reselect", mode: publication.PlatformAuto, family: true},
+		{name: "job_skipped", mode: publication.PlatformAuto, family: true},
+		{name: "multi_job_unknown", mode: publication.PlatformAuto, family: true},
+		{name: "multi_job", mode: publication.PlatformAuto, family: true},
 		{name: "multi_unknown", mode: publication.PlatformAuto, family: true},
 		{name: "multi_rejected", mode: publication.PlatformAuto, family: true},
 		{name: "multi", mode: publication.PlatformAuto, family: true},
@@ -273,6 +279,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				for _, query := range []string{
 					`DELETE FROM app.cbt_publication_identities i USING app.cbt_publication_attempts a WHERE i.request_id=a.request_id AND a.own_product_id=$1::uuid`,
 					`DELETE FROM app.cbt_publication_attempts WHERE own_product_id=$1::uuid`,
+					`DELETE FROM app.cbt_publication_jobs WHERE own_product_id=$1::uuid`,
 					`DELETE FROM app.cbt_publication_skips WHERE own_product_id=$1::uuid`,
 					`DELETE FROM app.cbt_publication_inputs WHERE own_product_id=$1::uuid`,
 					`DELETE FROM app.own_products WHERE id=$1::uuid`,
@@ -312,7 +319,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 
 			const globalFamily = "9007199254740993"
-			prohibited := scenario.name == "multi_prohibited"
+			corrected := scenario.name == "job_corrected" || scenario.name == "multi_prohibited"
+			skipped := scenario.name == "job_corrected" || scenario.name == "job_skipped" || scenario.name == "job_reselect"
+			var mapped [3]atomic.Bool
+			prohibited := scenario.name == "multi_prohibited" || skipped
 			multi := strings.HasPrefix(scenario.name, "multi") && !prohibited
 			var added atomic.Int32
 			const siteFamily = "9007199254740995"
@@ -325,12 +335,22 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Error("missing scoped OAuth token")
 				}
 				if r.Method == http.MethodPost {
+					if skipped && (r.URL.Path == "/global/user-products/U1" || r.URL.Path == "/global/user-products/U2") {
+						n := int(r.URL.Path[len(r.URL.Path)-1] - '0')
+						body, _ := io.ReadAll(r.Body)
+						if mapped[n].Swap(true) || bytes.Contains(body, []byte("MLB")) || !bytes.Contains(body, []byte("MLM")) {
+							t.Error("wrong skipped retry")
+						}
+						added.Add(1)
+						fmt.Fprintf(w, `{"site_id":"CBT","seller_id":%s,"siteless_user_product_id":"U%d","site_items":[{"site_id":"MLM","item_id":"MLM%d"}]}`, parent, n, n)
+						return
+					}
 					if multi && r.URL.Path == "/global/user-products/U1" {
 						b, _ := io.ReadAll(r.Body)
 						if added.Add(1) != 1 || bytes.Contains(b, []byte("MLB")) || bytes.Count(b, []byte("MLM")) != 1 || !bytes.Contains(b, []byte(`"net_proceeds":25.125`)) {
 							t.Errorf("bad retry %s", b)
 						}
-						if scenario.name == "multi_unknown" {
+						if scenario.name == "multi_unknown" || scenario.name == "multi_job_unknown" {
 							http.Error(w, "unknown", 500)
 							return
 						}
@@ -342,7 +362,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						return
 					}
 					post := posts.Add(1)
-					if post != 1 && !(post == 2 && scenario.rejectedRetry && retryApproved.Load()) {
+					if post != 1 && !(post == 2 && corrected && resolved.Load()) && !(post == 2 && scenario.rejectedRetry && retryApproved.Load()) {
 						t.Error("duplicate official POST")
 						http.Error(w, "duplicate", 500)
 						return
@@ -357,6 +377,14 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					body, err := io.ReadAll(r.Body)
 					if err != nil {
 						t.Error(err)
+					}
+					if corrected && post == 2 {
+						if bytes.Contains(body, []byte("MLB")) || bytes.Count(body, []byte(`"site_id":"MLM"`)) != 2 || bytes.Count(body, []byte("CBT888")) != 2 {
+							t.Errorf("wrong corrected request %s", body)
+						}
+						w.WriteHeader(http.StatusCreated)
+						fmt.Fprintf(w, `[{"seller_id":%s,"site_id":"CBT","siteless_user_product_id":"U11","siteless_family_id":777,"site_items":[{"item_id":"MLM1","site_id":"MLM","seller_id":987655,"logistic_type":"remote"}]},{"seller_id":%s,"site_id":"CBT","siteless_user_product_id":"U12","siteless_family_id":777,"site_items":[{"item_id":"MLM2","site_id":"MLM","seller_id":987655,"logistic_type":"remote"}]}]`, parent, parent)
+						return
 					}
 					if (prohibited || scenario.name == "batch") && (bytes.Contains(body, []byte("MLM")) || bytes.Contains(body, []byte("MLC")) || bytes.Count(body, []byte(`"site_id":"MLB"`)) != 2) {
 						t.Errorf("skipped site sent: %s", body)
@@ -415,7 +443,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 					if post == 1 && (scenario.name == "confirmed_absent" || scenario.rejectedRetry) {
 						w.WriteHeader(http.StatusBadRequest)
-						fmt.Fprint(w, `{"error":"validation_error","message":"private response"}`)
+						fmt.Fprint(w, `{"error":"validation_error","message":"private response","cause":[{"type":"warning","code":"item.title.empty"},{"type":"error","code":"item.price.below_minimum"}]}`)
 						return
 					}
 					if scenario.lost && post == 1 {
@@ -433,11 +461,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 							dest = fmt.Sprintf(`{"item_id":"MLB%d","site_id":"MLB","seller_id":%s,"user_product_id":"MLBU%d","logistic_type":"remote"}`, n, child, n)
 						}
 						if scenario.name == "batch_failed" {
-							dest = fmt.Sprintf(`{"site_id":"MLB","logistic_type":"remote","seller_id":%s,"error":{"error":"validation_error","status":400,"cause":[{"code":"item.invalid"}]}}`, child)
+							dest = fmt.Sprintf(`{"site_id":"MLB","logistic_type":"remote","seller_id":%s,"error":{"error":"validation_error","status":400,"cause":[{"type":"warning","code":"item.title.empty"},{"type":"error","code":"item.invalid"}]}}`, child)
 						}
 						if multi {
 							if n == 1 {
-								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"error":{"error":"validation_error","status":400,"cause":[{"code":"item.invalid"}]}}`
+								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"error":{"error":"validation_error","status":400,"cause":[{"type":"warning","code":"item.title.empty"},{"type":"error","code":"item.invalid"}]}}`
 							} else {
 								dest += `,{"site_id":"MLM","logistic_type":"remote","seller_id":987655,"item_id":"MLM2","user_product_id":"MLMU2"}`
 							}
@@ -452,7 +480,34 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					fmt.Fprint(w, hint(1, true))
 					return
 				}
+				category := category
+				if corrected && resolved.Load() {
+					category = "CBT888"
+				}
 				switch r.URL.Path {
+				case "/user-products/U11", "/user-products/U12":
+					n := r.URL.Path[len(r.URL.Path)-1:]
+					fmt.Fprintf(w, `{"id":"U1%s","user_id":%s,"family_id":777,"attributes":[{"id":"SELLER_SKU","values":[{"name":%q}]}]}`, n, parent, map[string]string{"1": "RED", "2": "BLUE"}[n])
+				case "/marketplace/user-products/U11/mapping", "/marketplace/user-products/U12/mapping":
+					n := strings.Split(r.URL.Path, "/")[3][2:]
+					fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U1%s","site_items":[{"item_id":"MLM%s","site_id":"MLM","logistic_type":"remote"}]}]`, parent, n, n)
+				case "/sites/CBT/user-products-families/777":
+					fmt.Fprintf(w, `{"family_id":777,"user_id":%s,"user_products_ids":["U11","U12"]}`, parent)
+				case "/marketplace/users/987655/items/search":
+					fmt.Fprint(w, `{"seller_id":987655,"results":["MLM123"],"paging":{"total":1}}`)
+				case "/marketplace/users/" + child + "/items/search":
+					if r.Method != "GET" || r.URL.Query().Get("seller_sku") == "" {
+						t.Error("missing exact seller SKU")
+					}
+					if scenario.transient == 500 {
+						w.WriteHeader(504)
+						return
+					}
+					if scenario.transient == 429 {
+						w.WriteHeader(429)
+						return
+					}
+					fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"total":0}}`, child)
 				case "/users/me":
 					fmt.Fprintf(w, `{"id":%s,"site_id":"CBT","status":{"sell":{"allow":true}}}`, parent)
 				case "/users/" + parent:
@@ -491,7 +546,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					case 6:
 						state = "future_unknown"
 					}
-					if multi {
+					if multi || (skipped || corrected) && resolved.Load() {
 						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"allowed"}]}]}`, returnedCategory, state)
 					} else {
 						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
@@ -527,7 +582,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						return
 					}
 					extra := ""
-					if multi && (n == "2" || scenario.name == "multi" && added.Load() > 0) {
+					if skipped && mapped[n[0]-'0'].Load() || multi && (n == "2" || (scenario.name == "multi" || scenario.name == "multi_job") && added.Load() > 0) {
 						extra = fmt.Sprintf(`{"item_id":"MLM%s","site_id":"MLM","logistic_type":"remote"},`, n)
 					}
 					fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U%s","site_items":[%s{"item_id":"MLB%s","site_id":"MLB","logistic_type":"remote"}]}]`, parent, n, extra, n)
@@ -703,14 +758,214 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				close(release)
+				changeCategory := func() {
+					rows, e := s.PublicationHistory(ctx, owner, "saved", "failed", 0)
+					if e != nil || len(rows) != 1 || rows[0].Site != "MLM" || !strings.Contains(rows[0].SkipReason, "MLM · "+category) || !strings.Contains(rows[0].SkipReason, "重新刊登") {
+						t.Fatalf("category failure %+v %v", rows, e)
+					}
+					if _, e = db.Exec(ctx, `UPDATE app.own_products SET listing_fields=replace(listing_fields::text,'CBT416197','CBT888')::jsonb,revision=revision+1 WHERE id=$1`, product); e != nil {
+						t.Fatal(e)
+					}
+					p, e = box.GetOwnProduct(ctx, owner, product)
+					if e != nil || p.Revision != 2 {
+						t.Fatal(e)
+					}
+					unapproved := in
+					unapproved.Site, unapproved.Sites, unapproved.Revision = "MLM", nil, 2
+					if _, e = s.SubmitPublication(ctx, owner, p, unapproved); e == nil || posts.Load() != 1 {
+						t.Fatal("unapproved category retry", e)
+					}
+					if _, e = db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=2 WHERE own_product_id=$1 AND site_id='MLM'`, product); e != nil {
+						t.Fatal(e)
+					}
+					available, e := s.PublicationTargets(ctx, owner, p)
+					if e != nil || len(available) != 2 || available[1].Site != "MLM" || available[1].State != "" {
+						t.Fatalf("corrected targets %+v %v", available, e)
+					}
+					resolved.Store(true)
+				}
+				verifyCorrection := func() {
+					rows, e := s.PublicationHistory(ctx, owner, "saved", "failed", 0)
+					if e != nil || len(rows) != 0 || posts.Load() != 2 || added.Load() != 0 {
+						t.Fatalf("failure after correction %+v %v posts=%d", rows, e, posts.Load())
+					}
+					rows, e = s.PublicationHistory(ctx, owner, "", "success", 0)
+					if e != nil || len(rows) != 2 || rows[0].Site != "MLM" || rows[0].Revision != 2 || rows[1].Site != "MLB" || rows[1].Revision != 1 {
+						t.Fatalf("corrected history %+v %v", rows, e)
+					}
+				}
+				if strings.HasPrefix(scenario.name, "multi_job") || skipped {
+					want, version, count := "site_failed", 0, int32(1)
+					if skipped {
+						want, version, count = "not_submitted", -1, 2
+					}
+					var b PublicationBatch
+					if err = json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB","MLM"],"title_mode":"platform_auto"},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, product)), &b); err != nil {
+						t.Fatal(err)
+					}
+					var stale string
+					if e := db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,notes,listing_fields)
+ VALUES($1,'amazon','US','https://example.invalid/stale','source','stale','',$2::jsonb) RETURNING id::text`, owner, string(fields)).Scan(&stale); e != nil {
+						t.Fatal(e)
+					}
+					t.Cleanup(func() {
+						for _, query := range []string{`DELETE FROM app.cbt_publication_jobs WHERE own_product_id=$1`, `DELETE FROM app.own_products WHERE id=$1`} {
+							if _, e := db.Exec(context.Background(), query, stale); e != nil {
+								t.Error(e)
+							}
+						}
+					})
+					b.Items = append(b.Items, b.Items[0])
+					b.Items[0].Product = stale
+					b.Items[0].Revision = 2
+					if e := s.QueuePublication(ctx, owner, b); e != nil {
+						t.Fatal(e)
+					}
+					if e := s.QueuePublication(ctx, owner, b); !errors.Is(e, ErrPublicationConflict) {
+						t.Fatal("duplicate", e)
+					}
+					check := func(first, second string) {
+						t.Helper()
+						jobs, e := s.PublicationJobs(ctx, owner, 0)
+						if e != nil || len(jobs) != 4 || jobs[2].State != first || jobs[3].State != second {
+							t.Fatalf("jobs %+v %v", jobs, e)
+						}
+					}
+					run := func() {
+						t.Helper()
+						if ok, e := s.runPublicationJob(ctx); !ok || e != nil {
+							t.Fatal("work", ok, e)
+						}
+					}
+					check("queued", "queued")
+					if rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0); e != nil || len(rows) != 4 || rows[0].State != "queued" {
+						t.Fatalf("queued rows: %+v %v", rows, e)
+					}
+					if jobs, e := s.PublicationJobs(ctx, store, 0); e != nil || len(jobs) != 0 {
+						t.Fatal("owner isolation", e)
+					}
+					run()
+					jobs, e := s.PublicationJobs(ctx, owner, 0)
+					if e != nil || len(jobs) != 4 || jobs[0].State != "not_submitted" || jobs[1].Reason == "" || jobs[2].State != "queued" || posts.Load() != 0 {
+						t.Fatalf("stale %+v %v", jobs, e)
+					}
+					run()
+					check("success", want)
+					if _, e := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=false,lease_until=now()-interval '1 minute' WHERE batch_id=$1 AND own_product_id=$1`, product); e != nil {
+						t.Fatal(e)
+					}
+					run()
+					check("success", want)
+					if added.Load() != 0 || posts.Load() != 1 {
+						t.Fatal("replayed after restart")
+					}
+					var retry PublicationBatch
+					if e := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"retry":[{"product_id":%q,"generation":0,"revision":1,"sites":{"MLB":0}}]}`, product, product)), &retry); e != nil {
+						t.Fatal(e)
+					}
+					if e := s.QueuePublication(ctx, owner, retry); !errors.Is(e, ErrPublicationConflict) {
+						t.Fatal("retried success", e)
+					}
+					if scenario.name == "job_corrected" {
+						changeCategory()
+						retry.Retry[0].Revision = 2
+						retry.Retry[0].Sites = map[string]int{"MLM": -1}
+						if e := s.QueuePublication(ctx, owner, retry); e != nil {
+							t.Fatal(e)
+						}
+						run()
+						verifyCorrection()
+						return
+					}
+					resolved.Store(true)
+					if scenario.name == "job_reselect" {
+						available, e := s.PublicationTargets(ctx, owner, p)
+						if e != nil || len(available) != 2 || available[0].Site != "MLB" || available[0].State != "success" || available[1].Site != "MLM" || available[1].State != "" {
+							t.Fatalf("supplement destinations %+v %v", available, e)
+						}
+						b.ID = stale
+						b.Items = b.Items[1:]
+						if e := s.QueuePublication(ctx, owner, b); e != nil {
+							t.Fatal(e)
+						}
+						rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0)
+						if e != nil || len(rows) != 1 || rows[0].Site != "MLM" || rows[0].ProductID != product {
+							t.Fatalf("mixed targets %+v %v", rows, e)
+						}
+						run()
+						rows, e = s.PublicationHistory(ctx, owner, "", "success", 0)
+						if e != nil || len(rows) != 2 || added.Load() != 2 || posts.Load() != 1 {
+							t.Fatalf("reselect result %+v %v posts=%d added=%d", rows, e, posts.Load(), added.Load())
+						}
+						return
+					}
+					retry.Retry[0].Sites = map[string]int{"MLM": version}
+					if e := s.QueuePublication(ctx, owner, retry); e != nil {
+						t.Fatal(e)
+					}
+					check("success", "queued")
+					run()
+					if scenario.name == "multi_job_unknown" {
+						check("success", "failed_locked")
+						jobs, e := s.PublicationJobs(ctx, owner, 0)
+						if e != nil || jobs[3].Retry == nil || *jobs[3].Retry != -2 {
+							t.Fatalf("manual recheck disabled %+v %v", jobs, e)
+						}
+						retry.Retry[0].Generation = jobs[3].Generation
+						retry.Retry[0].Sites = map[string]int{"MLM": -2}
+						if e := s.QueuePublication(ctx, owner, retry); e != nil {
+							t.Fatal(e)
+						}
+						run()
+						check("success", "failed_locked")
+						if posts.Load() != 1 || added.Load() != 1 {
+							t.Fatal("unconfirmed SKU retried a write")
+						}
+						return
+					}
+					check("success", "success")
+					b.ID = stale
+					b.Items = b.Items[1:]
+					if e := s.QueuePublication(ctx, owner, b); e != nil {
+						t.Fatal(e)
+					}
+					if jobs, e := s.PublicationJobs(ctx, owner, 0); e != nil || len(jobs) != 4 {
+						t.Fatalf("repeated success enqueued %+v %v", jobs, e)
+					}
+					for _, group := range []string{"failed", "publishing"} {
+						rows, e := s.PublicationHistory(ctx, owner, "", group, 0)
+						if e != nil {
+							t.Fatal(e)
+						}
+						for _, row := range rows {
+							if row.ProductID == product {
+								t.Fatalf("duplicate success in %s: %+v", group, row)
+							}
+						}
+					}
+					if added.Load() != count || posts.Load() != 1 {
+						t.Fatal("wrong posts")
+					}
+					if e := s.QueuePublication(ctx, owner, retry); !errors.Is(e, ErrPublicationConflict) {
+						t.Fatal("replayed", e)
+					}
+					return
+				}
 				if prohibited {
-					in.AllowPartial = true
 					in.Site = "MLM"
 					in.Sites = []string{"MLM", "MLB"}
 					got, e := s.SubmitPublication(ctx, owner, p, in)
-					if e != nil || len(got.Results) != 2 || got.Results[0].State != "not_submitted" || got.Results[0].SkipReason != categoryRestrictionProhibited || got.Results[1].State != "success" || posts.Load() != 1 {
+					if e != nil || len(got.Results) != 2 || got.Results[0].State != "not_submitted" || !strings.Contains(got.Results[0].SkipReason, categoryRestrictionProhibited) || got.Results[1].State != "success" || posts.Load() != 1 {
 						t.Fatalf("category isolation %+v %v", got, e)
 					}
+					changeCategory()
+					in.Revision = 2
+					in.Sites = nil
+					got, e = s.SubmitPublication(ctx, owner, p, in)
+					if e != nil || got.State != "success" {
+						t.Fatalf("corrected %+v %v", got, e)
+					}
+					verifyCorrection()
 					return
 				}
 				in.Sites = []string{"MLB", "MLC"}
@@ -742,6 +997,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if e != nil || got.State != want || added.Load() != 1 {
 					t.Fatalf("retry %+v %v count=%d", got, e, added.Load())
 				}
+				if scenario.name == "multi_unknown" {
+					rows, e := s.PublicationHistory(ctx, owner, "", "failed", 0)
+					if e != nil || len(rows) != 1 || rows[0].Verification != "candidate" {
+						t.Fatalf("unverified match %+v %v", rows, e)
+					}
+				}
 				if _, e = s.RetryPublicationSite(ctx, owner, p, store, "MLM", id, 0); e == nil || added.Load() != 1 || posts.Load() != 1 {
 					t.Fatal("repeated")
 				}
@@ -763,10 +1024,17 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				} {
 					restrictionCase.Store(check.scenario)
 					before := restrictionCalls.Load()
-					_, err := s.SubmitPublication(ctx, owner, p, in)
-					var invalid PublicationInputError
-					if !errors.As(err, &invalid) || err.Error() != check.want || (restrictionCalls.Load() == before+1) != check.get || (!check.get && restrictionCalls.Load() != before) {
-						t.Fatalf("restriction case %d: %v GET delta=%d", check.scenario, err, restrictionCalls.Load()-before)
+					got, err := s.SubmitPublication(ctx, owner, p, in)
+					if check.scenario == 1 {
+						rows, e := s.PublicationHistory(ctx, owner, "", "failed", 0)
+						if e != nil || err != nil || got.State != "not_submitted" || len(rows) != 1 || rows[0].Site != "MLB" || rows[0].SkipReason != got.SkipReason || !strings.Contains(got.SkipReason, category) || !strings.Contains(got.SkipReason, check.want) || restrictionCalls.Load() != before+1 {
+							t.Fatalf("single prohibited %+v %+v %v %v", got, rows, err, e)
+						}
+					} else {
+						var invalid PublicationInputError
+						if !errors.As(err, &invalid) || err.Error() != check.want || (restrictionCalls.Load() == before+1) != check.get || (!check.get && restrictionCalls.Load() != before) {
+							t.Fatalf("restriction case %d: %v GET delta=%d", check.scenario, err, restrictionCalls.Load()-before)
+						}
 					}
 					var attempts int
 					if err := db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid`, owner, product).Scan(&attempts); err != nil || attempts != 0 || posts.Load() != 0 {
@@ -940,6 +1208,28 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET active_request_deadline=now()-interval '1 second' WHERE request_id=$1::uuid`, read.RequestID); err != nil {
 					t.Fatal(err)
 				}
+				if scenario.name == "lost_response" || scenario.transient != 0 {
+					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET verify_after=now()-interval '1 second',checked_at=now()-interval '3 minutes' WHERE request_id=$1`, read.RequestID); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.verifyDuePublication(ctx); err != nil {
+						t.Fatal(err)
+					}
+					filter, want := "failed", "missing"
+					if scenario.transient == 429 {
+						filter, want = "failed", "limited"
+					}
+					if scenario.transient == 500 {
+						want = "timeout"
+					}
+					records, e := s.PublicationHistory(ctx, owner, "", filter, 0)
+					if scenario.transient != 0 && len(records) == 1 && records[0].Checks != 0 {
+						t.Fatalf("failed query automatically retried: %+v", records)
+					}
+					if e != nil || len(records) != 1 || records[0].Verification != want || records[0].Guidance != "verify_only" || posts.Load() != 1 {
+						t.Fatalf("readback %v %+v", e, records)
+					}
+				}
 				recoverAttempt := func(up *string) error {
 					_, err := db.Exec(ctx, `SELECT app.cbt_recover_publication($1,$2,$3,$4,'case-123',$5)`, read.RequestID, owner, product, store, up)
 					return err
@@ -962,15 +1252,17 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				}
 				if scenario.name == "confirmed_absent" || scenario.rejectedRetry {
 					expected := 400
+					wantCode := "item.price.below_minimum"
 					if scenario.transient != 0 {
+						wantCode = "validation_error"
 						expected = scenario.transient
 					}
 					var status int
 					var code string
-					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != expected || code != "validation_error" {
+					if err := db.QueryRow(ctx, `SELECT platform_http_status,platform_error_code FROM app.cbt_publication_attempts WHERE request_id=$1::uuid`, read.RequestID).Scan(&status, &code); err != nil || status != expected || code != wantCode {
 						t.Fatalf("official error evidence: %d %q %v", status, code, err)
 					}
-					if read.PlatformHTTPStatus != expected || read.PlatformErrorCode != "validation_error" {
+					if read.PlatformHTTPStatus != expected || read.PlatformErrorCode != wantCode {
 						t.Fatalf("readback lost rejection evidence: %+v", read)
 					}
 					// Even an explicit 400 does not independently prove no creation.

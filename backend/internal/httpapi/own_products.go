@@ -413,3 +413,62 @@ func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFun
 		writeJSON(w, 200, map[string]any{"records": records[:min(len(records), 50)], "more": len(records) > 50})
 	}
 }
+
+func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		if s == nil {
+			writeError(w, 503, "刊登服务不可用")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		switch r.Method {
+		case http.MethodGet:
+			offset, e := strconv.Atoi(r.URL.Query().Get("offset"))
+			if e != nil || offset < 0 || offset > 1000000 {
+				writeError(w, 400, "invalid offset")
+				return
+			}
+			jobs, e := s.PublicationJobs(ctx, owner, offset)
+			if e != nil {
+				writeError(w, 503, "读取刊登进度失败")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"jobs": jobs})
+		case http.MethodPost:
+			if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
+				writeError(w, 403, "origin not allowed")
+				return
+			}
+			if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+				writeError(w, 415, "expected application/json")
+				return
+			}
+			var b meli.PublicationBatch
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF {
+				writeError(w, 400, "批次参数无效")
+				return
+			}
+			e := s.QueuePublication(ctx, owner, b)
+			if errors.Is(e, meli.ErrPublicationConflict) {
+				writeError(w, 409, "批次或商品状态已变化，请刷新刊登进度")
+				return
+			}
+			if e != nil {
+				writeError(w, 503, "无法确认批次，请核实刊登进度")
+				return
+			}
+			writeJSON(w, 201, map[string]string{"batch_id": b.ID})
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeError(w, 405, "method not allowed")
+		}
+	}
+}
