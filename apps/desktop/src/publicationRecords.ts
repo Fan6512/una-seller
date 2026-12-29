@@ -10,6 +10,7 @@ export function publicationRecordLabel(record:ProductPublicationRecord):string {
     case "success":return "刊登成功（不重复刊登）";
     case "confirmed_not_created":return "确认未创建（须取得新审批）";
     case "submitting":return "正在提交";
+    case "not_submitted":return "未提交";
     case "site_failed":return "站点刊登失败";
     case "pending_verify":return "结果待核实（不重发）";
     default:return "结果未知（人工核实，不重发）";

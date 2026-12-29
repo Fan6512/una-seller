@@ -16,7 +16,7 @@ type Props = { open: (id: string, guard: () => boolean) => void };
 const filters = [
   { id: "", label: "全部" }, { id: "success", label: "成功" },
   { id: "submitting", label: "提交中" }, { id: "pending_verify", label: "待核实" },
-  { id:"site_failed",label:"站点失败" }, { id: "confirmed_not_created", label: "失败 · 确认未创建" }, { id: "unknown", label: "未知" },
+  { id:"not_submitted",label:"未提交" }, { id:"site_failed",label:"站点失败" }, { id: "confirmed_not_created", label: "失败 · 确认未创建" }, { id: "unknown", label: "未知" },
 ];
 
 type HistoryRecord = Page["records"][number];
@@ -66,15 +66,16 @@ function HistoryRow({ record: r, open, selected, toggle, refresh }: Props & {
         </div>
       </div></td>
       <td>{r.store_name}<small>{marketplaceScopeLabel(r.site_id, r.logistic_type)}</small>
-        {!r.scope_current && <small className="history-warning">当前映射未确认</small>}</td>
+        {!r.scope_current && r.state!=="not_submitted" && <small className="history-warning">当前映射未确认</small>}</td>
       <td><strong>{publicationRecordLabel(r)}</strong>
+        {r.skip_reason&&<small className="history-warning">{r.skip_reason}</small>}
         {reason && <small className="history-warning">{reason}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {code}</small>)}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>
       <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||r.state==="pending_verify")&&<>
-        {retry&&<Button size="compact" disabled={!!progress} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
+        {retry&&!r.single_site_failure&&<Button size="compact" disabled={!!progress} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
         <Button size="compact" variant="ghost" disabled={!!progress} onClick={()=>void reconcile(false)}>核实结果</Button>
       </>}<Button size="compact" variant="ghost" aria-expanded={expanded}
         aria-controls={expanded ? detailsId : undefined} aria-label={(expanded ? "收起" : "查看") + title + "的刊登明细"}

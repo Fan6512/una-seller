@@ -8,6 +8,8 @@ import (
 // PublicationRecord is read-only historical evidence, never a submission
 // target. The active product/store reservation is deliberately unchanged.
 type PublicationRecord struct {
+	SingleSiteFailure  bool              `json:"single_site_failure,omitempty"`
+	SkipReason         string            `json:"skip_reason,omitempty"`
 	RetryVersion       int               `json:"retry_version,omitempty"`
 	SiteErrors         map[string]string `json:"site_errors,omitempty"`
 	ProductID          string            `json:"product_id"`
@@ -34,7 +36,7 @@ type PublicationRecord struct {
 // Latest durable record per exact target. A currently active attempt wins over
 // released history even if a prior revision had a different timestamp.
 func (s *Service) PublicationRecords(ctx context.Context, owner, product string) ([]PublicationRecord, error) {
-	return s.readPublicationRecords(ctx, publicationColumns+`, ''::text FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
+	return s.readPublicationRecords(ctx, publicationColumns+`, ''::text, ''::text FROM (SELECT DISTINCT ON (store_id,site_id,logistic_type) * FROM app.cbt_publication_attempts
  WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid
  ORDER BY store_id,site_id,logistic_type,(released_at IS NULL) DESC,submitted_at DESC,request_id DESC) a
 `+publicationJoins+` ORDER BY 3,4,5,2`, owner, product)
@@ -44,11 +46,18 @@ func (s *Service) PublicationRecords(ctx context.Context, owner, product string)
 func (s *Service) PublicationHistory(ctx context.Context, owner, query, state string, offset int) ([]PublicationRecord, error) {
 	return s.readPublicationRecords(ctx, publicationColumns+`,
  COALESCE(CASE WHEN p.listing_fields ? 'images' THEN p.listing_fields->'images'->0->>'url'
-               ELSE p.images->0->>'url' END,'')
+               ELSE p.images->0->>'url' END,''), ''::text
  FROM app.cbt_publication_attempts a `+publicationJoins+`
  WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
  AND ($3='' OR (`+publicationState+`)=$3)
- ORDER BY a.submitted_at DESC,a.request_id DESC LIMIT 51 OFFSET $4`, owner, query, state, offset)
+ UNION ALL
+ SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),
+ a.site_id,'remote','','',a.product_revision,'not_submitted',false,0,'',a.submitted_at,a.submitted_at,
+ p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',a.reason
+ FROM app.cbt_publication_skips a `+publicationJoins+`
+ WHERE a.owner_user_id=$1::uuid AND ($3='' OR $3='not_submitted')
+ AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,'remote',a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
+ ORDER BY 13 DESC,1 DESC LIMIT 51 OFFSET $4`, owner, query, state, offset)
 }
 
 const publicationState = `CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
@@ -59,7 +68,9 @@ const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(
  AND (SELECT count(*) FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type)=1
  AND EXISTS (SELECT 1 FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=a.site_id AND m->>'logistic_type'=a.logistic_type AND m->>'user_id'=a.site_seller_id),
  COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,''),a.submitted_at,a.completed_at
-,p.id::text,p.title,p.product_number::text,a.retry_version,a.site_errors `
+,p.id::text,p.title,p.product_number::text,a.retry_version,a.site_errors,
+ a.site_errors<>'{}'::jsonb AND a.primary_request IS NULL AND NOT EXISTS
+ (SELECT 1 FROM app.cbt_publication_attempts b WHERE b.primary_request=a.request_id AND b.owner_user_id=a.owner_user_id) `
 const publicationJoins = ` JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
  JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id AND c.unbound_at IS NULL
 `
@@ -73,7 +84,7 @@ func (s *Service) readPublicationRecords(ctx context.Context, query string, args
 	records := []PublicationRecord{}
 	for rows.Next() {
 		var r PublicationRecord
-		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber, &r.RetryVersion, &r.SiteErrors, &r.MainImageURL); err != nil {
+		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber, &r.RetryVersion, &r.SiteErrors, &r.SingleSiteFailure, &r.MainImageURL, &r.SkipReason); err != nil {
 			return nil, err
 		}
 		// Guidance is informational; even confirmed absence is not an approval.
