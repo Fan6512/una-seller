@@ -68,9 +68,12 @@ type PublicationJob struct {
 
 // Project from the same attempts used by manual verification and site retry.
 // -1 allows a new approved target. -2 only rechecks an unresolved attempt.
-const otherSuccess = `EXISTS (SELECT FROM app.cbt_publication_attempts ok
+const otherReservation = `EXISTS (SELECT FROM app.cbt_publication_attempts ok
  WHERE ok.owner_user_id=j.owner_user_id AND ok.own_product_id=j.own_product_id AND ok.store_id=j.store_id
- AND ok.site_id=d.site AND ok.logistic_type='remote' AND ok.state='success' AND ok.released_at IS NULL AND ok.batch_id IS DISTINCT FROM j.batch_id)`
+ AND ok.site_id=d.site AND ok.logistic_type='remote' AND ok.released_at IS NULL AND ok.batch_id IS DISTINCT FROM j.batch_id)`
+
+const activeJob = `EXISTS (SELECT FROM app.cbt_publication_jobs active
+ WHERE active.owner_user_id=j.owner_user_id AND active.store_id=j.store_id AND active.own_product_id=j.own_product_id AND NOT active.done)`
 
 const jobTargets = ` FROM app.cbt_publication_jobs j
  JOIN app.own_products p ON p.id=j.own_product_id AND p.owner_user_id=j.owner_user_id
@@ -82,7 +85,7 @@ const jobTargets = ` FROM app.cbt_publication_jobs j
  CROSS JOIN LATERAL (SELECT CASE WHEN a.request_id IS NULL THEN 'not_submitted' ELSE ` + publicationState + ` END AS outcome,
  (` + retrySiteEligible + `) AS can_retry_site) info
  CROSS JOIN LATERAL (SELECT CASE
- WHEN (` + otherSuccess + `) THEN NULL
+ WHEN (` + activeJob + `) OR (` + otherReservation + `) THEN NULL
  WHEN p.archived_at IS NOT NULL OR c.unbound_at IS NOT NULL OR j.settings->>'draft'='true' THEN NULL
  WHEN outcome='failed_locked' AND a.released_at IS NULL THEN -2
  WHEN outcome='site_failed' AND can_retry_site THEN a.retry_version
@@ -95,7 +98,7 @@ func (s *Service) PublicationJobs(ctx context.Context, owner string, offset int)
  CASE WHEN outcome='success' THEN outcome WHEN NOT j.done AND j.targets ? d.site THEN CASE WHEN j.lease IS NULL THEN 'queued' WHEN j.lease_until<now() THEN 'resuming' ELSE 'running' END ELSE outcome END,
  COALESCE(j.reasons->>d.site,''),j.generation,p.revision,CASE WHEN j.done THEN eligible END,j.created_at,j.done`+jobTargets+`
  WHERE j.owner_user_id=$1 AND j.batch_id IN (SELECT batch_id FROM recent)
- AND (outcome='success' OR NOT (`+otherSuccess+`))
+ AND (outcome='success' OR NOT (`+otherReservation+`))
  ORDER BY j.created_at DESC,j.batch_id,j.position,d.ord`, owner, offset)
 	if e != nil {
 		return nil, e
@@ -185,10 +188,13 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		// own_product_id is the immutable FK of the server-assigned product number.
 		// Filter before persisting either the job settings or the retry targets.
 		var published []string
+		var unresolved bool
 		e = tx.QueryRow(ctx, `SELECT ARRAY(SELECT a.site_id FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=p.owner_user_id AND a.own_product_id=p.id AND a.store_id=$3 AND a.logistic_type='remote'
- AND a.state='success' AND a.released_at IS NULL)
- FROM app.own_products p WHERE p.owner_user_id=$1 AND p.id=$2`, owner, item.Product, in.StoreID).Scan(&published)
+ AND a.state='success' AND a.released_at IS NULL),
+ EXISTS(SELECT FROM app.cbt_publication_attempts a WHERE a.owner_user_id=p.owner_user_id
+ AND a.own_product_id=p.id AND a.store_id=$3 AND a.state<>'success' AND a.released_at IS NULL)
+ FROM app.own_products p WHERE p.owner_user_id=$1 AND p.id=$2`, owner, item.Product, in.StoreID).Scan(&published, &unresolved)
 		if errors.Is(e, pgx.ErrNoRows) {
 			return ErrPublicationConflict
 		}
@@ -205,6 +211,9 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		}
 		if len(in.Sites) == 0 {
 			continue
+		}
+		if unresolved {
+			return ErrPublicationConflict
 		}
 		if item.Draft {
 			return ErrPublicationChartDraft

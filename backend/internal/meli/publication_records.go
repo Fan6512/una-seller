@@ -70,7 +70,9 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
  p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,COALESCE(a.batch_id::text,''),(
  SELECT j.generation FROM app.cbt_publication_jobs j
  WHERE j.owner_user_id=a.owner_user_id AND j.store_id=a.store_id AND j.batch_id=a.batch_id AND j.own_product_id=p.id
- AND j.done AND j.settings->'site_ids' ? a.site_id AND NOT EXISTS (
+ AND j.done AND NOT (`+activeJob+`) AND NOT EXISTS (SELECT FROM app.cbt_publication_attempts taken
+ WHERE taken.owner_user_id=j.owner_user_id AND taken.store_id=j.store_id AND taken.own_product_id=p.id AND taken.site_id=a.site_id AND taken.released_at IS NULL)
+ AND j.settings->'site_ids' ? a.site_id AND NOT EXISTS (
  SELECT FROM app.cbt_publication_skips newer WHERE newer.batch_id=j.batch_id AND newer.own_product_id=p.id
  AND newer.site_id=a.site_id AND newer.submitted_at>a.submitted_at)), ARRAY[]::text[],false,'',a.reason
  FROM app.cbt_publication_skips a `+publicationJoins+`
@@ -86,7 +88,7 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
  true,0,'',j.created_at,NULL,p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,j.batch_id::text,CASE WHEN j.done AND eligible=-1 THEN j.generation END,ARRAY[]::text[],false,'',
  CASE WHEN j.done THEN COALESCE(j.reasons->>d.site,'后台任务已结束，未找到平台提交记录，请核实商品版本和店铺配置') ELSE '' END
  `+jobTargets+`
- WHERE j.owner_user_id=$1 AND c.unbound_at IS NULL AND NOT (`+otherSuccess+`) AND outcome<>'success' AND (NOT j.done AND j.targets ? d.site AND (j.lease IS NULL OR outcome IN ('site_failed','confirmed_not_created','failed_locked')) OR a.request_id IS NULL AND (j.done OR j.targets ? d.site))
+ WHERE j.owner_user_id=$1 AND c.unbound_at IS NULL AND NOT (`+otherReservation+`) AND outcome<>'success' AND (NOT j.done AND j.targets ? d.site AND (j.lease IS NULL OR outcome IN ('site_failed','confirmed_not_created','failed_locked')) OR a.request_id IS NULL AND (j.done OR j.targets ? d.site))
  AND (NOT j.done OR NOT EXISTS (SELECT FROM app.cbt_publication_skips s WHERE s.owner_user_id=j.owner_user_id AND s.batch_id=j.batch_id AND s.own_product_id=p.id AND s.site_id=d.site))
  AND ($3='' OR $3=CASE WHEN j.done THEN 'failed' ELSE 'publishing' END)
  AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,d.site,'remote',j.batch_id,p.id,j.store_id)),lower($2))>0)

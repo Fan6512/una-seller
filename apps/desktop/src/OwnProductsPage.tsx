@@ -505,6 +505,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const [messages,setMessages]=useState<Record<string,string>>({});
   const [refresh,setRefresh]=useState(0);
   const [results,setResults]=useState<Record<string,Awaited<ReturnType<typeof confirmPublication>>|null>>({});
+  const [receipts,setReceipts]=useState<Record<string,string>>({});
   const [uncertainTargets,setUncertainTargets]=useState<Record<string,boolean>>({});
   const [staleRevision,setStaleRevision]=useState(false);
   const key=(target: ProductPublicationTarget)=>publicationTargetKey(target.store_id,target.site_id);
@@ -515,8 +516,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const stores=new Map(visible.map(t=>[t.store_id,t.store_name]));
   const destination=scope?.destination;
   const sites=visible.filter(t=>t.store_id===destination?.store);
+  const outcome=batch?scope?.outcome:destination&&receipts[destination.store];
   const target=destination
-    ? sites.find(t=>!scope?.outcome && !staleRevision && destination.sites.every(id=>sites.some(s=>s.site_id===id)) && t.site_id===destination.sites[0])
+    ? sites.find(t=>!outcome && !staleRevision && destination.sites.every(id=>sites.some(s=>s.site_id===id)) && t.site_id===destination.sites[0])
     : visible.find(t=>key(t)===selection);
   const localOptions=usePublicationOptions();
   const options=scope?.options??localOptions;
@@ -582,10 +584,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const rulesBlocked=(!batch&&(!!invalidChart||!!chartState.draft||tooLong))||!draft||draft.dirty||!!ruleMessage||!!overrideError;
   const targetKey=target?key(target):"";
   const result=results[targetKey]??null;
-  const message=messages[targetKey]||loadMessage;
+  const message=messages[targetKey]||loadMessage||(!scope&&target&&receipts[target.store_id]);
   // Feedback belongs to the site; the durable creation reservation belongs
   // to the product/store. An unresolved create must still block sibling sites.
-  const uncertain=Boolean(target&&publicationStoreUncertain(uncertainTargets,target.store_id));
+  const uncertain=Boolean(target&&(receipts[target.store_id]||publicationStoreUncertain(uncertainTargets,target.store_id)));
   const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"&&t.state!=="success"));
   useEffect(()=>{
     if(!open||batch)return;
@@ -609,6 +611,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         });
         setLoadMessage(next.length?"":"暂无获批目标，请核对商品资料、店铺权限及当前版本的刊登授权。");
       }
+      setReceipts({});
       setTargets(next);
       setRecords(history??[]);
       // Historical records never unlock a locally uncertain request.
@@ -647,20 +650,22 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         try{
           const result=await queuePublication({batch_id,items,settings},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
           status=result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8);
+          if(!batch){
+            setReceipts(old=>({...old,[target.store_id]:status}));
+            if(result.all_skipped)setRefresh(n=>n+1);
+          }
         }catch(e){
           if(e instanceof ProductRequestError&&[400,403,404,409,415,422].includes(e.status)){
             setMessages(old=>({...old,[selectedKey]:e.message}));
             return;
           }
           status="批次 "+batch_id.slice(0,8)+" 待核实，请勿重发";
+          if(!batch)setUncertainTargets(old=>({...old,[selectedKey]:true}));
           if(!complete)setRefresh(n=>n+1);
+          setMessages(old=>({...old,[selectedKey]:status+"，请查看刊登记录。"}));
         }
         if(batch)batch.report(status);
         else if(complete)complete(status);
-        else{
-          setUncertainTargets(old=>({...old,[selectedKey]:true}));
-          setMessages(old=>({...old,[selectedKey]:status+"，请查看刊登记录。"}));
-        }
         return;
       }
       if(!target.state)return;
@@ -668,6 +673,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
       if(complete){
         if(next.state==="rejected")setStaleRevision(true);
+        if(next.state==="success")setUncertainTargets(old=>({...old,[selectedKey]:false}));
         const verified=marketplaceSiteLabel(next.site_id)+" · "+(next.state==="success"?"刊登成功":
           next.state==="site_failed"?"站点失败，请查看刊登记录":next.state==="rejected"?"未创建，需修正后再申请":
           next.state==="submitting"?"正在提交":"结果待核实，请勿重发");
@@ -738,8 +744,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         checked={scope.destination.sites.includes(t.site_id)}
         onChange={e=>{setRemovedSites([]);scope.change({...scope.destination,sites:e.target.checked?
           [...scope.destination.sites,t.site_id]:scope.destination.sites.filter(id=>id!==t.site_id)})}}/>)}
-      {staleRevision&&!scope.outcome&&<p role="alert">商品版本已失效，请返回产品库重新读取。</p>}
-      {scope.outcome ? <p role="status">{scope.outcome}，请查看刊登记录。</p>
+      {staleRevision&&!outcome&&<p role="alert">商品版本已失效，请返回产品库重新读取。</p>}
+      {outcome ? <p role="status">{outcome}，请查看刊登记录。</p>
         : !loading&&scope.destination.sites.some(id=>!sites.some(t=>t.site_id===id)) ?
           <p role="alert">所选站点不适用于当前商品。
             <Button variant="ghost" disabled={busy} onClick={()=>scope.change({...scope.destination,sites:[]})}>清空站点</Button>
@@ -806,7 +812,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         {c.lang!=="en"&&!c.description.trim()?"沿用英文描述":"描述 "+c.descriptionCount+"/20000"}
       </p>)}
       {tooLong&&<p role="alert">应用规则后文案超长，请缩短标题或描述。{batch&&"后台逐件校验，超限目标不会发送。"}</p>}
-      <p>{!batch&&"后台接收后可关闭页面或客户端，在刊登记录查看进度。"}自动翻译超过 60 字符可能被截断。</p>
+      <p>{!batch&&"后台接收后可关闭页面或客户端，在刊登记录查看进度。"}以上为 ERP 上限，后台还会校验类目限制。自动翻译超过 60 字符可能被截断。</p>
     </>}
     {target?.state&&chartSites.length>1&&<p>本次只核实{marketplaceSiteLabel(target.site_id)}，请切换站点查看其他结果。</p>}
     {target?.state&&target.state!=="rejected"&&<p role="status">{target.state==="success"?"官方商品身份已确认":target.state==="submitting"?"正在提交":"刊登结果待核实"}</p>}
@@ -816,7 +822,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       {result.pending.length>0&&<li>{result.pending.length} 个规格待核实</li>}</ul>}
     {result&&result.state!=="rejected"&&publicationRejectionReason(result)&&<p role="alert">平台返回拒绝：{publicationRejectionReason(result)}。尚无未创建的可靠证据，请联系管理员核实原尝试；确认未创建并取得新修订授权后可重新刊登，不自动重发。</p>}
     {message&&<p role="alert">{message}</p>}
-    {uncertain&&target?.state!=="rejected"&&result?.state!=="rejected"&&<p>该店铺已有提交，请在刊登记录核实进度，暂不能重复提交。</p>}
+    {uncertain&&target?.state!=="rejected"&&result?.state!=="rejected"&&<p>该店铺已有提交，请在刊登记录核实进度，暂不能重复提交。{target&&!receipts[target.store_id]&&"确认未发送且没有待核实任务后，可关闭并重新打开页面。"}</p>}
     {siblingReserved&&<p>该店铺已有刊登尝试，请切换到对应站点读取结果，不可重复创建。</p>}
     <div className="own-editor-actions">
       <Button size="compact" variant="secondary" disabled={suspended||busy||loading} onClick={()=>{if(suspended)return;setLoadMessage("");if(batch)batch.refresh();else setRefresh(n=>n+1);}}>刷新目标</Button>
