@@ -646,7 +646,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         };
         try{
           const result=await queuePublication({batch_id,items,settings},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
-          report(result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8));
+          report(result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8)+(result.busy?"，已跳过 "+result.busy+" 件正在刊登或待处理的商品，请查看原刊登记录":""));
         }catch(e){
           if(e instanceof ProductRequestError&&[400,403,409,415,422].includes(e.status)){
             setMessages(old=>({...old,[selectedKey]:"刊登失败："+e.message.replace("missing required attribute ","缺少必填属性 ")}));

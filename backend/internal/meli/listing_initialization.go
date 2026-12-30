@@ -73,6 +73,12 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 	return s.startListingInitialization(ctx, owner, store, false)
 }
 
+// ResumeListingInitialization preserves completed scopes even if the scheduler
+// already reconciled the new marketplace mapping before this request arrived.
+func (s *Service) ResumeListingInitialization(ctx context.Context, owner, store string) (string, error) {
+	return s.startListingInitialization(ctx, owner, store, true)
+}
+
 func (s *Service) startListingInitialization(ctx context.Context, owner, store string, automatic bool) (string, error) {
 	if !s.ListingTasksEnabled() {
 		return "", errors.New("background listing sync is disabled")
@@ -133,31 +139,41 @@ func (s *Service) startListingInitialization(ctx context.Context, owner, store s
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	if err == nil && !automatic {
-		var active bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM app.meli_listing_sync_run_tasks rt
-			JOIN app.meli_listing_tasks t ON t.id=rt.task_id
-			WHERE rt.run_id=$1::uuid AND t.state NOT IN ('completed','failed')
-		)`, latest).Scan(&active); err != nil {
+	reuse := automatic
+	if latest != "" {
+		matches, err := listingInitializationScopesMatch(ctx, tx, latest, markets)
+		if err != nil {
 			return "", err
 		}
-		if active {
-			matches, err := listingInitializationScopesMatch(ctx, tx, latest, markets)
-			if err != nil {
+		if matches && automatic {
+			return latest, tx.Commit(ctx)
+		}
+		reuse = reuse || !matches
+		if !reuse {
+			var active bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM app.meli_listing_sync_run_tasks rt JOIN app.meli_listing_tasks t ON t.id=rt.task_id
+				WHERE rt.run_id=$1::uuid AND t.state NOT IN ('completed','failed'))`, latest).Scan(&active); err != nil {
 				return "", err
 			}
-			if !matches {
-				return "", ErrListingAuthorizationChanged
+			if active {
+				return latest, tx.Commit(ctx)
 			}
-			return latest, tx.Commit(ctx)
 		}
 	}
 
 	var runID string
-	if automatic && latest != "" {
+	if reuse && latest != "" {
 		runID = latest
 		if _, err = tx.Exec(ctx, `UPDATE app.meli_listing_sync_runs SET total_scopes=$2 WHERE id=$1::uuid`, latest, len(markets)); err != nil {
+			return "", err
+		}
+		// Detach superseded links, keeping the original task and staged IDs.
+		if _, err := tx.Exec(ctx, `DELETE FROM app.meli_listing_sync_run_tasks rt USING app.meli_listing_tasks t
+			WHERE rt.run_id=$1::uuid AND rt.task_id=t.id
+			AND NOT EXISTS(SELECT FROM jsonb_array_elements($2::jsonb) m
+				WHERE m->>'site_id'=t.site_id AND m->>'logistic_type'=t.logistic_type AND m->>'user_id'=t.seller_id)`,
+			latest, row.marketsJSON); err != nil {
 			return "", err
 		}
 	} else if err := tx.QueryRow(ctx, `INSERT INTO app.meli_listing_sync_runs
@@ -173,31 +189,20 @@ func (s *Service) startListingInitialization(ctx context.Context, owner, store s
 		var taskID, state, taskOwner, parentSeller, seller string
 		err := tx.QueryRow(ctx, `SELECT id::text,state,owner_user_id::text,parent_seller_id,seller_id
 			FROM app.meli_listing_tasks
-			WHERE (store_id,site_id,logistic_type)=($1::uuid,$2,$3) FOR UPDATE`,
-			store, scope.Site, scope.Logistic).Scan(&taskID, &state, &taskOwner, &parentSeller, &seller)
+			WHERE (store_id,site_id,logistic_type,seller_id)=($1::uuid,$2,$3,$4) FOR UPDATE`,
+			store, scope.Site, scope.Logistic, childSeller).Scan(&taskID, &state, &taskOwner, &parentSeller, &seller)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
 		}
 		if err == nil {
-			if taskOwner != owner {
+			if taskOwner != owner || parentSeller != row.sellerID || seller != childSeller {
 				return "", ErrListingAuthorizationChanged
 			}
-			if automatic {
-				if parentSeller != row.sellerID || seller != childSeller {
-					return "", ErrListingAuthorizationChanged
-				}
-				if latest != "" {
-					continue
-				}
-			} else if state == "completed" || state == "failed" {
-				// Terminal tasks can be replaced after a reverified seller/site
-				// mapping change; their saved listing snapshots remain untouched.
+			if !reuse && (state == "completed" || state == "failed") {
 				if _, err := tx.Exec(ctx, `DELETE FROM app.meli_listing_tasks WHERE id=$1::uuid`, taskID); err != nil {
 					return "", err
 				}
 				taskID = ""
-			} else if parentSeller != row.sellerID || seller != childSeller {
-				return "", ErrListingAuthorizationChanged
 			}
 		}
 		if taskID == "" {
@@ -209,13 +214,13 @@ func (s *Service) startListingInitialization(ctx context.Context, owner, store s
 			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_listing_sync_run_tasks
-			(run_id,task_id,site_id,logistic_type) VALUES ($1::uuid,$2::uuid,$3,$4)`,
+			(run_id,task_id,site_id,logistic_type) VALUES ($1::uuid,$2::uuid,$3,$4)
+			ON CONFLICT (task_id) DO NOTHING`,
 			runID, taskID, scope.Site, scope.Logistic); err != nil {
 			return "", err
 		}
 	}
-	if automatic {
-		// Only extend an unchanged set of prior seller mappings.
+	if reuse {
 		matches, e := listingInitializationScopesMatch(ctx, tx, runID, markets)
 		if e != nil {
 			return "", e

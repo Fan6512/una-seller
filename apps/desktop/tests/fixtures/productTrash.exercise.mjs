@@ -303,7 +303,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
     if(path.endsWith("/publication-batches")){
       const b=JSON.parse(opt.body);
       sent.push(b);
-      return new Promise(resolve=>{releaseFirst=()=>resolve(Response.json({batch_id:b.batch_id},{status:201}));});
+      return new Promise(resolve=>{releaseFirst=()=>resolve(Response.json({batch_id:b.batch_id,busy:1},{status:201}));});
     }
     const current=products.find(p=>path.includes("/products/"+p.id));
     if(!current)throw Error("unexpected batch request "+path);
@@ -328,6 +328,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(storeSelect().disabled&&button("返回产品库").disabled&&sent.length===1,"batch not locked");
   releaseFirst();
   await wait(()=>document.body.textContent.includes("已提交后台"),"batch not accepted");
+  assert(document.body.textContent.includes("已跳过 1 件"),"missing busy product count");
   assert(sent.length===1&&sent[0].settings.store_id==="fixture"&&sent[0].settings.site_ids.join()==="MLB,MLM"&&sent[0].items.length===3&&products.every((p,i)=>sent[0].items[i].product_id===p.id&&sent[0].items[i].expected_revision===p.revision),"wrong batch "+JSON.stringify(sent));
   assert(!button("确认批量刊登")&&!button("返回产品库").disabled,"batch still locked");
   flushSync(()=>sites()[2].click());

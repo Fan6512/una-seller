@@ -76,7 +76,7 @@ func (s *Service) claimOrderListingBackfill(ctx context.Context) (orderListingBa
 	err := s.db.QueryRow(ctx, `WITH candidate AS (
  SELECT t.id FROM app.meli_order_listing_backfills t
  JOIN app.meli_store_connections c ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id
- WHERE c.operations_enabled AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
+ WHERE c.operations_enabled AND c.status IN ('connected','reauth_required') AND `+listingTaskCurrentMapping+` AND ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
  OR (t.state='running' AND t.lease_until<=clock_timestamp()))
  ORDER BY t.next_due_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED)
  UPDATE app.meli_order_listing_backfills t SET state='running',
@@ -216,6 +216,9 @@ func (s *Service) finishOrderListingFailure(parent context.Context, c orderListi
 	defer cancel()
 	if errors.Is(cause, ErrStoreOperationsPaused) {
 		return s.finishOrderListingBackfill(ctx, c, "retry_wait", "store_paused", time.Second, false)
+	}
+	if listingBindingUnavailable(cause) {
+		return s.finishOrderListingBackfill(ctx, c, "retry_wait", "authorization_changed", time.Second, false)
 	}
 	var deferred *listingWorkerDeferred
 	if errors.As(cause, &deferred) {

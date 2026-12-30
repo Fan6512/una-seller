@@ -2,11 +2,15 @@ package meli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 )
 
 func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) {
@@ -127,47 +131,30 @@ func TestListingInitializationCreatesOneChildPerVerifiedSiteScope(t *testing.T) 
 		SET marketplaces=$2::jsonb,marketplaces_status='verified' WHERE id=$1::uuid`, store, changedMarkets); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.StartListingInitialization(ctx, owner, store); err != ErrListingAuthorizationChanged {
-		t.Fatalf("must not reuse a parent run with stale site scopes: %v", err)
-	}
 	staleStatus, err := s.GetListingInitializationStatus(ctx, owner, store)
-	if err != nil || staleStatus.ID != runID || !staleStatus.ScopesChanged || len(staleStatus.Items) != 3 {
-		t.Fatalf("stale parent progress must remain visible with a scope-change marker: status=%+v err=%v", staleStatus, err)
+	if err != nil || staleStatus.ID != runID || !staleStatus.ScopesChanged {
+		t.Fatalf("expected stale scope marker: status=%+v err=%v", staleStatus, err)
 	}
-	var runCount int
-	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_sync_runs WHERE store_id=$1::uuid`, store).Scan(&runCount); err != nil {
+	original := make(map[string]string)
+	for _, item := range staleStatus.Items {
+		original[item.Site] = item.ID
+	}
+	if err := s.scheduleListingContinuity(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if runCount != 1 {
-		t.Fatalf("stale mapping must not create a second parent run before old tasks finish: runs=%d", runCount)
+	current, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil || current.ID != runID || current.ScopesChanged || len(current.Items) != 3 {
+		t.Fatalf("expected current verified scopes: status=%+v err=%v", current, err)
 	}
-
-	// Once old child tasks are terminal, the next explicit initialization may
-	// replace those task rows using the newly verified child seller identity.
-	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks
-		SET state='failed',finished_at=clock_timestamp(),updated_at=clock_timestamp(),error_code='test'
-		WHERE store_id=$1::uuid`, store); err != nil {
-		t.Fatal(err)
+	for _, item := range current.Items {
+		if (item.Site == "MLB" || item.Site == "MLM") && original[item.Site] != item.ID {
+			t.Fatalf("unchanged scope lost its checkpoint: %+v", item)
+		}
 	}
-	remappedMarkets := `[
-		{"user_id":987657,"site_id":"MLA","logistic_type":"remote"},
-		{"user_id":987659,"site_id":"MLB","logistic_type":"remote"},
-		{"user_id":987656,"site_id":"MLM","logistic_type":"cross_docking"}
-	]`
-	if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections
-		SET marketplaces=$2::jsonb,marketplaces_status='verified' WHERE id=$1::uuid`, store, remappedMarkets); err != nil {
-		t.Fatal(err)
-	}
-	newRunID, err := s.StartListingInitialization(ctx, owner, store)
-	if err != nil || newRunID == "" || newRunID == runID {
-		t.Fatalf("terminal tasks should be replaced after a verified child seller remap: old=%s new=%s err=%v", runID, newRunID, err)
-	}
-	newStatus, err := s.GetListingInitializationStatus(ctx, owner, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if newStatus.ID != newRunID || newStatus.TotalScopes != 3 || len(newStatus.Items) != 3 || newStatus.ScopesChanged {
-		t.Fatalf("new run did not use the remapped marketplace set: %+v", newStatus)
+	var runs, taskCount int
+	if err := db.QueryRow(ctx, `SELECT (SELECT count(*) FROM app.meli_listing_sync_runs WHERE store_id=$1),
+		(SELECT count(*) FROM app.meli_listing_tasks WHERE store_id=$1)`, store).Scan(&runs, &taskCount); err != nil || runs != 1 || taskCount != 4 {
+		t.Fatalf("want one parent and four retained tasks: runs=%d tasks=%d err=%v", runs, taskCount, err)
 	}
 }
 
@@ -414,5 +401,111 @@ func TestListingContinuityPostgres(t *testing.T) {
 	expanded, e := s.GetListingInitializationStatus(ctx, owner, store)
 	if e != nil || expanded.ID != initial.ID || expanded.TotalScopes != 2 || expanded.CompletedScopes != 1 || expanded.Saved != 3 || expanded.ScopesChanged {
 		t.Fatalf("added site %+v %v", expanded, e)
+	}
+}
+
+func TestListingBindingArchivePostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	s.cfg.ListingTasksEnabled = true
+	ctx := context.Background()
+	scope := ListingScope{Site: "MLB", Logistic: "remote"}
+	bind := func(child string) {
+		t.Helper()
+		mapping := fmt.Sprintf(`[{"user_id":%s,"site_id":"MLB","logistic_type":"remote"}]`, child)
+		if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb,
+			marketplaces_status='verified' WHERE id=$1`, store, mapping); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save := func(child, up, title, updated string, partial bool) {
+		t.Helper()
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		detail := listingDetail{ID: "MLB777", Site: scope.Site, Seller: json.Number(child),
+			UserProduct: &up, Title: &title, LastUpdated: &updated, Partial: partial}
+		if err := saveListingDetail(ctx, tx, store, scope, &detail); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(ctx); err != nil {
+			t.Fatal(err)
+		}
+	}
+	checkTitle := func(want string) {
+		t.Helper()
+		page, err := s.ListPublished(ctx, owner, store, scope, 0)
+		var detail listingDetail
+		if err != nil || len(page.Items) != 1 || json.Unmarshal(page.Items[0], &detail) != nil || detail.Title == nil || *detail.Title != want {
+			t.Fatalf("wanted only %q, page=%+v err=%v", want, page, err)
+		}
+	}
+	const original, replacement = "987654", "987659"
+	const firstDate, newDate = "2025-02-01T12:00:00Z", "2025-02-02T12:00:00Z"
+	bind(original)
+	run, err := s.StartListingInitialization(ctx, owner, store)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, err := s.claimListingTask(ctx)
+	if err != nil || old.Seller != original {
+		t.Fatalf("claim original: %+v %v", old, err)
+	}
+	oldBinding, _, err := s.listingScope(ctx, owner, store, scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	save(original, "MLBU77", "Original", firstDate, false)
+	checkTitle("Original")
+
+	bind(replacement)
+	if _, err := s.claimListingTask(ctx); !errors.Is(err, pgx.ErrNoRows) {
+		t.Fatalf("archived scope was claimable: %v", err)
+	}
+	if err := s.saveListingTaskItem(ctx, old, oldBinding, "MLB777", &listingDetail{ID: "MLB777"}, nil); !errors.Is(err, ErrListingAuthorizationChanged) {
+		t.Fatalf("old authorization passed the checkpoint fence: %v", err)
+	}
+	if err := s.scheduleListingContinuity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	current, err := s.claimListingTask(ctx)
+	if err != nil || current.Seller != replacement || current.ID == old.ID {
+		t.Fatalf("claim replacement: %+v %v", current, err)
+	}
+	save(replacement, "MLBU99", "Replacement", newDate, false)
+	checkTitle("Replacement")
+
+	bind(original)
+	if err := s.scheduleListingContinuity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.GetListingInitializationStatus(ctx, owner, store)
+	if err != nil || status.ID != run || status.ScopesChanged || len(status.Items) != 1 || status.Items[0].ID != old.ID {
+		t.Fatalf("old checkpoint not restored: %+v %v", status, err)
+	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='completed',scan_complete=true,lease_token=NULL,lease_until=NULL,finished_at=now() WHERE id=$1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, err := s.ResumeListingInitialization(ctx, owner, store); err != nil || resumed != run {
+		t.Fatalf("late resume restarted completed scope: %s %v", resumed, err)
+	}
+	checkTitle("Original")
+	save(original, "MLBU79", "Partial", newDate, true)
+	save(original, "MLBU79", "Same timestamp", firstDate, false)
+	checkTitle("Original")
+	save(original, "MLBU79", "Verified reassignment", newDate, false)
+	save(original, "MLBU77", "Late original", firstDate, false)
+	save(original, "", "Missing UP", "2025-02-03T12:00:00Z", false)
+	checkTitle("Verified reassignment")
+	t.Cleanup(func() {
+		if _, err := db.Exec(context.Background(), `DELETE FROM app.meli_listing_variant_archive WHERE store_id=$1`, store); err != nil {
+			t.Error(err)
+		}
+	})
+	var archived int
+	if err := db.QueryRow(ctx, `SELECT count(*) FROM app.meli_listing_variant_archive
+		WHERE store_id=$1 AND seller_id=$2 AND details->>'user_product_id'='MLBU77'`, store, original).Scan(&archived); err != nil || archived != 1 {
+		t.Fatalf("old variant snapshot count=%d err=%v", archived, err)
 	}
 }

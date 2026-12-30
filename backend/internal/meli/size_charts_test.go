@@ -49,7 +49,7 @@ func TestSizeCharts(t *testing.T) {
 		b, _ := io.ReadAll(r.Body)
 		switch r.URL.Path {
 		case "/categories/CBT123":
-			fmt.Fprint(w, `{"id":"CBT123","settings":{"catalog_domain":"CBT-PANTS"}}`)
+			fmt.Fprint(w, `{"id":"CBT123","settings":{"catalog_domain":"CBT-PANTS","max_title_length":60,"max_description_length":50000}}`)
 		case "/catalog/charts/CBT/configurations/active_domains":
 			fmt.Fprint(w, `{"domains":[{"domain_id":"CBT-PANTS"}]}`)
 		case "/domains/CBT-PANTS/technical_specs":

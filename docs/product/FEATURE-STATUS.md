@@ -248,6 +248,10 @@
 
 **PUB-05B · 第十四批（开发分支，未上线）** 已刊登商品按所选站点的变体和子卖家读取可用库存节点，一次只更新同一全球变体的一个卖家仓节点。保存后核对该节点数量，数值已一致时跳过写入，平台仓维持只读。图片更新提交同一全球变体的完整有序图集。确认上传成功的文件可按摘要取回图片 ID，结果未知的上传不自动重发，图集保存结果待核实时仅做回读。公开文档未提供跨境专用节点回读或按文件摘要查询上传结果的接口。当前节点回读参照官方站点接口，真实跨境授权下的可用性待 CBT-02。参考 [Global Selling 变体更新](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt) 和 [多仓库存接口](https://developers.mercadolibre.com.mx/en_us/tools/multi-origin-stock)。
 
+**PUB-05B · 第十五批（开发分支，未上线）** 迁移 0071 按店铺、站点、物流和子卖家隔离刊登快照与同步断点。解绑后保留历史，同一 ERP 用户和全球卖家在原有 720 小时内重授权时恢复原店铺。映射一致的站点继续原任务，新增或更换的子卖家使用独立任务，旧映射恢复时可继续原断点。缺少子卖家证据的旧快照留作历史。变体归属变化须经更新且完整的官方回读确认，旧快照归档后才切换当前数据。仍待核实的商品写入会阻止解绑。迁移修改了表主键，API 与数据库须协调升级及回退。参考 [Global Selling 店铺及站点映射](https://global-selling.mercadolibre.com/devsite/api-docs/manage-users-global-selling) 和 [UP 变体映射](https://global-selling.mercadolibre.com/devsite/en_us/support-for-integrators/price-per-variation-cbt)。
+
+**PUB-05B · #370–386 联审（开发分支，未上线）** 第十二批沿 #383 继续，#382 为平行实现，不重复合入。#386 补齐旧入口与后台任务互斥、旧批次重试限制、类目身份与文案上限核对。混合批次跳过已有进行中或未解决记录的商品并返回数量，其他商品继续。站点变化后的续传请求保留已完成断点，显式重新初始化仍为独立操作。
+
 ### 4.5 订单、物流与财务（11）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |

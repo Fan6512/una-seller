@@ -144,9 +144,11 @@ func TestOrderListingBackfillNotificationPostgres(t *testing.T) {
 	}
 	save("10004", "MLB104")
 	exec(`UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987655,"site_id":"MLB","logistic_type":"remote"}]' WHERE id=$1`, c.store)
-	step()
-	if itemCalls.Load() != before || count("SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB104' AND state='failed'", c.store) != 1 {
-		t.Fatal("revoked mapping dispatched")
+	if worked, err := c.service.runOrderListingBackfillStep(ctx); err != nil || worked {
+		t.Fatalf("revoked mapping must stay dormant: worked=%v err=%v", worked, err)
+	}
+	if itemCalls.Load() != before || count("SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB104' AND state='queued'", c.store) != 1 {
+		t.Fatal("revoked mapping lost its checkpoint or dispatched")
 	}
 }
 
@@ -201,9 +203,10 @@ func TestOrderListingBackfillAuthorizationBoundariesPostgres(t *testing.T) {
 	if err = c.service.runAuthorizedOrderListingBackfill(ctx, ctx, claim, rowB, authA); err != nil {
 		t.Fatal(err)
 	}
-	if itemCalls.Load() != 0 || c.count(t, `SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB201' AND state='failed'`, c.store) != 1 || c.count(t, `SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB201'`, c.store) != 0 {
-		t.Fatal("stale authorization dispatched or persisted")
+	if itemCalls.Load() != 0 || c.count(t, `SELECT count(*) FROM app.meli_order_listing_backfills WHERE store_id=$1 AND listing_id='MLB201' AND state='retry_wait' AND error_code='authorization_changed' AND failures=0`, c.store) != 1 || c.count(t, `SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB201'`, c.store) != 0 {
+		t.Fatal("stale authorization dispatched, persisted, or consumed the retry budget")
 	}
+	exec(`UPDATE app.meli_order_listing_backfills SET next_due_at=now()+interval '1 hour' WHERE store_id=$1 AND listing_id='MLB201'`, c.store)
 	// Identical site+child can legitimately have two different logistics scopes.
 	// A detail response without the discriminator cannot prove either one.
 	exec(`UPDATE app.meli_store_connections SET marketplaces='[{"user_id":987654,"site_id":"MLB","logistic_type":"remote"},{"user_id":987654,"site_id":"MLB","logistic_type":"fulfillment"}]' WHERE id=$1`, c.store)

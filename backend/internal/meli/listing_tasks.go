@@ -18,7 +18,21 @@ type listingTaskSchemaQuerier interface {
 	QueryRow(context.Context, string, ...any) pgx.Row
 }
 
+// Requires task t and its store connection c.
+const listingTaskCurrentBinding = `c.status='connected' AND ` + listingTaskCurrentMapping
+
+const listingTaskCurrentMapping = `c.unbound_at IS NULL
+ AND c.seller_id=t.parent_seller_id
+ AND ((t.site_id='CBT' AND t.logistic_type='' AND t.seller_id=c.seller_id)
+   OR (c.marketplaces_status='verified'
+ AND (SELECT count(*) FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.marketplaces)='array' THEN c.marketplaces ELSE '[]' END) m
+      WHERE m->>'site_id'=t.site_id AND m->>'logistic_type'=t.logistic_type)=1
+ AND EXISTS(SELECT FROM jsonb_array_elements(CASE WHEN jsonb_typeof(c.marketplaces)='array' THEN c.marketplaces ELSE '[]' END) m
+      WHERE m->>'site_id'=t.site_id AND m->>'logistic_type'=t.logistic_type AND m->>'user_id'=t.seller_id)))`
+
 const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
+ AND to_regclass('app.meli_listing_variant_archive') IS NOT NULL
+ AND to_regclass('app.meli_published_listings_binding_pk') IS NOT NULL
 	AND to_regclass('app.meli_listing_task_items') IS NOT NULL
  AND 3=(SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND (table_name,column_name,data_type) IN (
  ('meli_listing_tasks','incremental','boolean'),('meli_order_listing_backfills','refresh_after','timestamp with time zone'),
@@ -135,11 +149,12 @@ func (s *Service) claimListingTask(ctx context.Context) (listingTaskClaim, error
 		FROM app.meli_listing_tasks t
 		WHERE ((t.state IN ('queued','retry_wait') AND t.next_due_at<=clock_timestamp())
 			OR (t.state='running' AND t.lease_until<=clock_timestamp()))
-			AND NOT EXISTS (SELECT 1 FROM app.meli_store_connections c WHERE c.id=t.store_id AND c.owner_user_id=t.owner_user_id AND NOT c.operations_enabled)
+			AND EXISTS (SELECT FROM app.meli_store_connections c WHERE c.id=t.store_id AND c.owner_user_id=t.owner_user_id
+                AND c.operations_enabled AND `+listingTaskCurrentBinding+`)
             AND NOT EXISTS (
 				SELECT 1 FROM app.meli_listing_tasks active
 				WHERE active.id<>t.id AND active.store_id=t.store_id
-					AND active.site_id=t.site_id AND active.logistic_type=t.logistic_type
+					AND active.site_id=t.site_id AND active.logistic_type=t.logistic_type AND active.seller_id=t.seller_id
 					AND active.state='running' AND active.lease_until>clock_timestamp()
 			)
 		ORDER BY t.next_due_at,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED
@@ -536,7 +551,7 @@ func saveListingDetail(ctx context.Context, tx pgx.Tx, store string, scope Listi
 		var previous json.RawMessage
 		readErr := tx.QueryRow(ctx, `SELECT details FROM app.meli_published_listings
 				WHERE (store_id,site_id,logistic_type,listing_id)=($1::uuid,$2,$3,$4)
-				AND details->>'seller_id'=$5`, store, scope.Site, scope.Logistic, id, detail.Seller.String()).Scan(&previous)
+				AND seller_id=$5`, store, scope.Site, scope.Logistic, id, detail.Seller.String()).Scan(&previous)
 		if readErr != nil && !errors.Is(readErr, pgx.ErrNoRows) {
 			return readErr
 		}
@@ -549,15 +564,13 @@ func saveListingDetail(ctx context.Context, tx pgx.Tx, store string, scope Listi
 	}
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings AS existing
 			(store_id,site_id,logistic_type,listing_id,details,checked_at) VALUES ($1::uuid,$2,$3,$4,$5,clock_timestamp())
-			ON CONFLICT (store_id,site_id,logistic_type,listing_id)
+			ON CONFLICT (store_id,site_id,logistic_type,seller_id,listing_id)
 			DO UPDATE SET details=CASE
 				WHEN EXCLUDED.details->'tags' = 'null'::jsonb
-				  AND existing.details->>'seller_id'=EXCLUDED.details->>'seller_id'
 				  AND existing.details ? 'tags'
 				THEN jsonb_set(EXCLUDED.details,'{tags}',existing.details->'tags')
 				ELSE EXCLUDED.details END,detail_unavailable_at=NULL,checked_at=EXCLUDED.checked_at
- WHERE existing.details->>'seller_id'<>EXCLUDED.details->>'seller_id'
- OR NOT COALESCE(pg_input_is_valid(existing.details->>'last_updated','timestamptz'),false)
+ WHERE NOT COALESCE(pg_input_is_valid(existing.details->>'last_updated','timestamptz'),false)
  OR CASE WHEN pg_input_is_valid(existing.details->>'last_updated','timestamptz') AND pg_input_is_valid($6::text,'timestamptz')
  THEN $6::text::timestamptz >= (existing.details->>'last_updated')::timestamptz ELSE false END`,
 		store, scope.Site, scope.Logistic, id, raw, detail.LastUpdated)
@@ -586,7 +599,7 @@ func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, r
 	if unavailableAt != nil {
 		_, err = tx.Exec(ctx, `UPDATE app.meli_published_listings SET detail_unavailable_at=$6
 			WHERE (store_id,site_id,logistic_type,listing_id)=($1::uuid,$2,$3,$4)
-			AND details->>'seller_id'=$5`, c.Store, c.Scope.Site, c.Scope.Logistic, id, c.Seller, unavailableAt)
+			AND seller_id=$5`, c.Store, c.Scope.Site, c.Scope.Logistic, id, c.Seller, unavailableAt)
 		if err != nil {
 			return err
 		}
@@ -652,8 +665,8 @@ func (s *Service) completeListingTask(ctx context.Context, c listingTaskClaim, r
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_syncs
 		(store_id,site_id,logistic_type,seller_id,synced_at)
 		VALUES ($1::uuid,$2,$3,$4,clock_timestamp())
-		ON CONFLICT (store_id,site_id,logistic_type) DO UPDATE SET
-		seller_id=EXCLUDED.seller_id,synced_at=EXCLUDED.synced_at`,
+		ON CONFLICT (store_id,site_id,logistic_type,seller_id) DO UPDATE SET
+		synced_at=EXCLUDED.synced_at`,
 		c.Store, c.Scope.Site, c.Scope.Logistic, c.Seller)
 	if err != nil {
 		return err
@@ -711,8 +724,8 @@ func (s *Service) skipListingTaskItem(ctx context.Context, owner, store string, 
 	_, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_syncs AS state
 		(store_id,site_id,logistic_type,seller_id,last_skipped_review)
 		VALUES ($1::uuid,$2,$3,$4,$5::jsonb || jsonb_build_object('confirmed_at',clock_timestamp()))
-		ON CONFLICT (store_id,site_id,logistic_type) DO UPDATE SET
-		seller_id=EXCLUDED.seller_id,last_skipped_review=EXCLUDED.last_skipped_review`,
+		ON CONFLICT (store_id,site_id,logistic_type,seller_id) DO UPDATE SET
+		last_skipped_review=EXCLUDED.last_skipped_review`,
 		store, scope.Site, scope.Logistic, seller, string(reviewRaw))
 	if err != nil {
 		return err
@@ -826,8 +839,8 @@ func (s *Service) restartListingTask(ctx context.Context, owner, store string, s
 	var id, state, taskOwner, parent, taskSeller, reviewReason string
 	err = tx.QueryRow(ctx, `SELECT id::text,state,owner_user_id::text,parent_seller_id,seller_id,
 		COALESCE(review->>'reason','')
-		FROM app.meli_listing_tasks WHERE (store_id,site_id,logistic_type)=($1::uuid,$2,$3)
-		FOR UPDATE`, store, scope.Site, scope.Logistic).Scan(&id, &state, &taskOwner, &parent, &taskSeller, &reviewReason)
+		FROM app.meli_listing_tasks WHERE (store_id,site_id,logistic_type,seller_id)=($1::uuid,$2,$3,$4)
+		FOR UPDATE`, store, scope.Site, scope.Logistic, seller).Scan(&id, &state, &taskOwner, &parent, &taskSeller, &reviewReason)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return "", ErrListingTaskNotFound
 	}
@@ -884,7 +897,7 @@ func (s *Service) ListListingTaskStatuses(ctx context.Context, owner string) ([]
 				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
 			FROM app.meli_listing_task_items WHERE task_id=t.id
 		) counts
-		WHERE t.owner_user_id=$1::uuid AND (
+		WHERE t.owner_user_id=$1::uuid AND `+listingTaskCurrentBinding+` AND (
 			t.state IN ('queued','running','retry_wait','needs_review')
 			OR t.finished_at>clock_timestamp()-interval '10 minutes'
 			OR EXISTS (

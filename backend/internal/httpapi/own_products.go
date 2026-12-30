@@ -456,7 +456,7 @@ func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
 				writeError(w, 400, "批次参数无效")
 				return
 			}
-			e := s.QueuePublication(ctx, owner, b)
+			e := s.QueuePublication(ctx, owner, &b)
 			switch {
 			case errors.Is(e, meli.ErrPublicationAlreadyListed):
 				writeJSON(w, 200, map[string]any{"batch_id": b.ID, "all_skipped": true})
@@ -492,7 +492,7 @@ func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
 				writeError(w, 503, "无法确认批次，请核实刊登进度")
 				return
 			}
-			writeJSON(w, 201, map[string]string{"batch_id": b.ID})
+			writeJSON(w, 201, map[string]any{"batch_id": b.ID, "busy": b.Busy})
 		default:
 			w.Header().Set("Allow", "GET, POST")
 			writeError(w, 405, "method not allowed")
