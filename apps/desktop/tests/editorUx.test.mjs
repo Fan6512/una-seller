@@ -1137,17 +1137,23 @@ window.fetch=async(path,options={})=>{
       if(recoveryPhase===3){successReads++;return Response.json({targets:[{...targets[2],state:"success"}]});}
       return Response.json({targets:recoveryPhase===1?[{...targets[2],state:"rejected",platform_http_status:400,platform_error_code:"body.required_fields"}]:recoveryPhase===2?[targets[2]]:targets});
     }
-    creates++;const body=JSON.parse(options.body);
-    if(body.store_id==="a"&&body.site_id==="MLB")return Response.json({error:"缺少葡语站点标题"},{status:422});
+    throw Error("unexpected direct create");
+  }
+  if(url.pathname.endsWith("/publication-batches")&&options.method==="POST"){
+    creates++;
+    const {settings:body,items,batch_id}=JSON.parse(options.body);
+    if(items.length!==1||items[0].product_id!==record.id||body.site_ids.length!==1)throw Error("wrong job");
+    if(body.store_id==="a"&&body.site_ids[0]==="MLB")return Response.json({error:"缺少葡语站点标题"},{status:422});
     if(body.store_id==="a")throw new TypeError("fixture lost response");
     if(recoveryPhase===2){
-      if(body.expected_revision!==record.revision)throw Error("stale retry");
+      if(items[0].expected_revision!==record.revision)throw Error("stale retry");
       recoveryPhase=3;
-      return Response.json({request_id:"retry",site_id:"MLB",state:"success",variants:[],pending:[]});
+      return Response.json({batch_id},{status:201});
     }
     if(creates===3)return Response.json({error:"缺少类目"},{status:422});
+    if(creates===4)return Response.json({batch_id},{status:201});
     recoveryPhase=1;record={...record,revision:record.revision+1};
-    return Response.json({request_id:"rejected",site_id:"MLB",state:"rejected",platform_http_status:400,platform_error_code:"body.required_fields",variants:[],pending:[]});
+    return Response.json({batch_id},{status:201});
   }
   throw Error("unexpected fixture fetch "+url.pathname);
 };
@@ -1189,39 +1195,47 @@ const run=async()=>{
   click("准备刊登");
   await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"missing title must not disable click");
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"first target failure");
+  await waitFor(()=>document.body.textContent.includes("缺少葡语站点标题"),"first target failure");
   selectTarget("a:MLM");
-  check(!document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"failure leaked to sibling site");
+  check(!document.body.textContent.includes("缺少葡语站点标题"),"failure leaked to sibling site");
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("刊登结果待核实：")&&findButton("确认刊登")?.disabled,"unknown result must block resend");
+  await waitFor(()=>document.body.textContent.includes("待核实，请勿重发")&&findButton("确认刊登")?.disabled,"unknown result must block resend");
   await waitFor(()=>[...document.querySelectorAll("select")].some(n=>!n.disabled&&[...n.options].some(o=>o.value==="a:MLB")),"target refresh complete");
   selectTarget("a:MLB");
   check(findButton("确认刊登").disabled,"same store unknown reservation not blocked");
-  check(document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"original site reason lost");
+  check(document.body.textContent.includes("缺少葡语站点标题"),"original site reason lost");
   selectTarget("b:MLB");
   await waitFor(()=>!findButton("确认刊登").disabled,"unrelated store incorrectly blocked");
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("刊登失败：缺少类目"),"unrelated store reason");
+  await waitFor(()=>document.body.textContent.includes("缺少类目"),"unrelated store reason");
   check(creates===3,"unexpected replay count "+creates);
   click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("已提交后台")&&findButton("确认刊登")?.disabled,"queued without a platform result");
+  click("刷新目标");
+  await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"preflight skip did not release approved target");
+  click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("已提交后台")&&findButton("确认刊登")?.disabled,"resubmission pending");
+  click("刷新目标");
   await waitFor(()=>document.body.textContent.includes("已确认未创建")&&!findButton("确认刊登"),"definitive rejection displayed");
-  check(creates===4,"rejection unexpectedly resent");
+  check(creates===5,"rejection unexpectedly resent");
   flushSync(()=>root.render(null));mount();
   await waitFor(()=>reads===3&&q(".listing-active-title textarea"),"reopened rejected product");
   click("准备刊登");
   await waitFor(()=>document.body.textContent.includes("已确认未创建"),"durable rejection history");
-  check(!findButton("确认刊登")&&creates===4,"old approval available after release");
+  check(!findButton("确认刊登")&&creates===5,"old approval available after release");
   recoveryPhase=2;
   click("刷新目标");
   await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"new approval available");
   click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("已提交后台")&&findButton("确认刊登")?.disabled,"retry pending");
+  click("刷新目标");
   await waitFor(()=>successReads>=1&&document.body.textContent.includes("官方商品身份已确认")&&!findButton("读取官方结果")?.disabled,"fresh explicit retry survives target refresh");
-  check(!findButton("确认刊登")&&creates===5,"successful attempt must not offer another create");
+  check(!findButton("确认刊登")&&creates===6,"successful attempt must not offer another create");
   flushSync(()=>root.render(null));mount();
   await waitFor(()=>reads===4&&q(".listing-active-title textarea"),"reopened successful product");
   click("准备刊登");
   await waitFor(()=>successReads>=2&&document.body.textContent.includes("官方商品身份已确认")&&findButton("读取官方结果"),"durable success after reopen");
-  check(!findButton("确认刊登")&&creates===5,"reopening success offered or issued another create");
+  check(!findButton("确认刊登")&&creates===6,"reopening success offered or issued another create");
   document.body.dataset.result="pass";
 };
 void run().catch(error=>{document.body.dataset.result="fail";const el=document.createElement("pre");el.textContent=error.stack||String(error);document.body.append(el);});

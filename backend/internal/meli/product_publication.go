@@ -31,6 +31,7 @@ var (
 type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
+	Warranty               *publication.Warranty `json:"warranty,omitempty"`
 	batchID, lease, source string
 	frozenRules            *StorePublicationRules
 	AllowPartial           bool                  `json:"allow_partial,omitempty"`
@@ -73,6 +74,8 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  SELECT i.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),i.site_id,i.listing_type_id,'',0,'' FROM app.cbt_publication_inputs i
  JOIN app.meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id AND c.unbound_at IS NULL
  WHERE i.owner_user_id=$1::uuid AND i.own_product_id=$2::uuid AND i.product_revision=$3
+ AND NOT EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.owner_user_id=i.owner_user_id
+ AND j.store_id=i.store_id AND j.own_product_id=i.own_product_id AND NOT j.done)
  AND i.approved_until>now() AND c.seller_id=i.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=i.owner_user_id AND a.own_product_id=i.own_product_id AND a.store_id=i.store_id AND a.released_at IS NULL
@@ -578,6 +581,15 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
  AND settings->'frozen_rules' IS NOT DISTINCT FROM $6::jsonb FOR UPDATE`, owner, in.batchID, product, in.StoreID, in.lease, in.frozenRules).Scan(&ok); err != nil {
 			return publicationAttempt{}, ErrPublicationConflict
 		}
+	} else {
+		var queued bool
+		if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_publication_jobs
+ WHERE owner_user_id=$1 AND own_product_id=$2 AND store_id=$3 AND NOT done)`, owner, product, in.StoreID).Scan(&queued); err != nil {
+			return publicationAttempt{}, err
+		}
+		if queued {
+			return publicationAttempt{}, ErrPublicationConflict
+		}
 	}
 	var root, correction string
 	var hints publication.CreateHints
@@ -986,8 +998,22 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 	if !cbtCategoryID.MatchString(f.CategoryID) {
 		return publication.Prepared{}, PublicationInputError{ErrCategoryInvalid}
 	}
+	var info struct {
+		ID       string `json:"id"`
+		Settings struct {
+			Title       int `json:"max_title_length"`
+			Description int `json:"max_description_length"`
+		} `json:"settings"`
+	}
+	status, err := s.listingGET(ctx, token, "/categories/"+f.CategoryID, &info, nil)
+	if err != nil || status != http.StatusOK || info.ID != f.CategoryID || info.Settings.Title <= 0 || info.Settings.Description <= 0 {
+		return publication.Prepared{}, PublicationInputError{errors.New("无法核实当前类目的标题和描述长度限制，请稍后重试")}
+	}
+	if err := copy.CheckLengths(info.Settings.Title, info.Settings.Description); err != nil {
+		return publication.Prepared{}, PublicationInputError{err}
+	}
 	var metadata []publicationAttributeRule
-	status, err := s.listingGET(ctx, token, "/categories/"+f.CategoryID+"/attributes", &metadata, nil)
+	status, err = s.listingGET(ctx, token, "/categories/"+f.CategoryID+"/attributes", &metadata, nil)
 	if err != nil || status != http.StatusOK || len(metadata) == 0 {
 		return publication.Prepared{}, ErrPublicationNotReady
 	}
@@ -1008,7 +1034,7 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 	} else if category.chartRequired {
 		return publication.Prepared{}, chartError("当前类目需要手动选择尺码表和尺码行")
 	}
-	input := publication.Input{Copy: copy, Target: mode, CategoryID: f.CategoryID}
+	input := publication.Input{Warranty: in.Warranty, Copy: copy, Target: mode, CategoryID: f.CategoryID}
 	fields := make(map[string]publicationAttributeRule, len(metadata))
 	technical := make(map[string]bool, len(category.TechnicalRequirements))
 	for _, key := range category.TechnicalRequirements {

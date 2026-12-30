@@ -405,8 +405,8 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
   </div></>;
 }
 
-type RoundOverrides={stockOn:boolean;stock:string;brandOn:boolean;brand:string};
-const initialOverrides:RoundOverrides={stockOn:false,stock:"",brandOn:false,brand:""};
+type RoundOverrides={stockOn:boolean;stock:string;brandOn:boolean;brand:string;warranty:string;days:string};
+const initialOverrides:RoundOverrides={stockOn:false,stock:"",brandOn:false,brand:"",warranty:"",days:""};
 type RuleDraft={data:PublicationRules;dirty:boolean};
 function usePublicationOptions(){
   const [charts,setCharts]=useState<Record<string,ChartState>>({});
@@ -450,6 +450,18 @@ function PublicationOptions({draft,update,save,reload,locked,error,options}:{
       <div><Checkbox label="强制替换品牌" disabled={locked} checked={o.brandOn} onChange={e=>setOverrides({...o,brandOn:e.target.checked})}/>
         <input aria-label="替换品牌" maxLength={255} placeholder="商品真实品牌" disabled={locked||!o.brandOn} value={o.brand} onChange={e=>setOverrides({...o,brand:e.target.value})}/></div>
     </div>
+    <div className="up-rule-pair">
+      <label>保修类型
+        <select aria-label="保修类型" disabled={locked} value={o.warranty} onChange={e=>setOverrides({...o,warranty:e.target.value,days:""})}>
+          <option value="">不指定</option><option value="none">无保修</option>
+          <option value="seller">卖家保修</option><option value="factory">厂家保修</option>
+        </select>
+      </label>
+      {(o.warranty==="seller"||o.warranty==="factory")&&<label>保修天数
+        <input aria-label="保修天数" inputMode="numeric" disabled={locked} value={o.days} onChange={e=>setOverrides({...o,days:e.target.value})}/>
+      </label>}
+    </div>
+    <p>保修适用于本轮新建商品的全部变体。追加站点须与原商品设置一致。</p>
     <strong>店铺文案规则</strong>
     {rules&&<>
       {affixes("title")}
@@ -493,6 +505,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const [messages,setMessages]=useState<Record<string,string>>({});
   const [refresh,setRefresh]=useState(0);
   const [results,setResults]=useState<Record<string,Awaited<ReturnType<typeof confirmPublication>>|null>>({});
+  const [receipts,setReceipts]=useState<Record<string,string>>({});
   const [uncertainTargets,setUncertainTargets]=useState<Record<string,boolean>>({});
   const [staleRevision,setStaleRevision]=useState(false);
   const key=(target: ProductPublicationTarget)=>publicationTargetKey(target.store_id,target.site_id);
@@ -503,8 +516,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const stores=new Map(visible.map(t=>[t.store_id,t.store_name]));
   const destination=scope?.destination;
   const sites=visible.filter(t=>t.store_id===destination?.store);
+  const outcome=batch?scope?.outcome:destination&&receipts[destination.store];
   const target=destination
-    ? sites.find(t=>!scope?.outcome && !staleRevision && destination.sites.every(id=>sites.some(s=>s.site_id===id)) && t.site_id===destination.sites[0])
+    ? sites.find(t=>!outcome && !staleRevision && destination.sites.every(id=>sites.some(s=>s.site_id===id)) && t.site_id===destination.sites[0])
     : visible.find(t=>key(t)===selection);
   const localOptions=usePublicationOptions();
   const options=scope?.options??localOptions;
@@ -537,7 +551,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     finally{setBusy(false);onMutation?.(false);}
   };
   const overrideError=overrides.stockOn&&(!/^\d+$/.test(overrides.stock)||Number(overrides.stock)>2147483647)
-    ?"请填写 0 至 2147483647 的整数库存":overrides.brandOn&&!overrides.brand.trim()?"请填写真实品牌":"";
+    ?"请填写 0 至 2147483647 的整数库存":overrides.brandOn&&!overrides.brand.trim()?"请填写真实品牌":
+    (overrides.warranty==="seller"||overrides.warranty==="factory")&&(!/^[1-9]\d*$/.test(overrides.days)||Number(overrides.days)>36500)
+    ?"保修期限须为 1 至 36500 天的整数":"";
   const brand=overrides.brandOn?overrides.brand.trim():undefined;
   const chartKey=JSON.stringify([rulesKey,product.id,product.revision,brand]);
   const chartState=options.charts[chartKey]??{};
@@ -547,20 +563,31 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const variants=product.listing_fields.variants;
   const invalidChart=chart&&(variants?.length?variants.map(v=>v.variant_id):["single"]).some(key=>
     !key||!table?.rows?.some(r=>r.id===chart.rows[key]&&(!r.sites?.length||chartSites.every(s=>r.sites?.includes(s)))));
-  const rulesBlocked=(!batch&&(!!invalidChart||!!chartState.draft))||!draft||draft.dirty||!!ruleMessage||!!overrideError;
-  const previewTitle=(text?:string)=>{
+  const fields=product.listing_fields;
+  const preview=(text:string|undefined,key:"title"|"en"|"es"|"pt")=>{
     const r=draft?.data.rules;
-    if(!text||!r)return text;
-    const base=r.replace&&r.find?text.split(r.find).join(r.with):text;
+    if(!text?.trim()||!r)return text??"";
+    let base=r.replace&&r.find&&(key==="title"||!r.title_only)?text.split(r.find).join(r.with):text;
     if(!base.trim())return "";
-    return [r.title.prefix_on?r.title.prefix.trim():"",base.trim(),r.title.suffix_on?r.title.suffix.trim():""].filter(Boolean).join(" ");
+    const a=r[key],sep=key==="title"?" ":"\n";
+    if(a.prefix_on)base=a.prefix.trim()+sep+base.trim();
+    if(a.suffix_on)base=base.trim()+sep+a.suffix.trim();
+    return base;
   };
+  const languages=new Set<"en"|"es"|"pt">(["en"]);
+  if(mode==="localized")for(const id of chartSites)languages.add(id==="MLB"?"pt":"es");
+  const copy=[...languages].map(lang=>{
+    const title=preview(fields.titles?.[lang],"title"),description=preview(fields.descriptions?.[lang],lang);
+    return {lang,title,description,titleCount:Array.from(title).length,descriptionCount:Array.from(description).length};
+  });
+  const tooLong=copy.some(c=>c.titleCount>60||c.descriptionCount>20000);
+  const rulesBlocked=(!batch&&(!!invalidChart||!!chartState.draft||tooLong))||!draft||draft.dirty||!!ruleMessage||!!overrideError;
   const targetKey=target?key(target):"";
   const result=results[targetKey]??null;
-  const message=messages[targetKey]||loadMessage;
+  const message=messages[targetKey]||loadMessage||(!scope&&target&&receipts[target.store_id]);
   // Feedback belongs to the site; the durable creation reservation belongs
   // to the product/store. An unresolved create must still block sibling sites.
-  const uncertain=Boolean(target&&publicationStoreUncertain(uncertainTargets,target.store_id));
+  const uncertain=Boolean(target&&(receipts[target.store_id]||publicationStoreUncertain(uncertainTargets,target.store_id)));
   const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"&&t.state!=="success"));
   useEffect(()=>{
     if(!open||batch)return;
@@ -584,6 +611,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         });
         setLoadMessage(next.length?"":"暂无获批目标，请核对商品资料、店铺权限及当前版本的刊登授权。");
       }
+      setReceipts({});
       setTargets(next);
       setRecords(history??[]);
       // Historical records never unlock a locally uncertain request.
@@ -593,15 +621,11 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,open,refresh]);
-  const fields=product.listing_fields;
   const submit=async()=>{
     if(suspended||!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||uncertain||siblingReserved||staleRevision||!mode||rulesBlocked)))return;
     const livePreference=getTitlePreferenceSnapshot();
     if(livePreference.accountEpoch!==preference.accountEpoch)return;
     if(!target.state&&!selectedMode&&(livePreference.phase!=="ready"||livePreference.mode!==mode))return;
-    const createInput=target.state||!mode?undefined:{expected_revision:product.revision,title_mode:mode,rules_revision:draft.data.revision,
-      stock_override:overrides.stockOn?Number(overrides.stock):undefined,
-      brand_override:brand,chart,site_ids:chartSites.length>1?chartSites:undefined};
     if(!scope&&!target.state&&!window.confirm("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+marketplaceSiteLabel(target.site_id)+" / 自发货？"))return;
     if(onMutation&&!onMutation(true))return;
     const selectedKey=key(target);
@@ -609,17 +633,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     setMessages(old=>({...old,[selectedKey]:""}));
     setResults(old=>({...old,[selectedKey]:null}));
     try{
-      const receipt=(next:Awaited<ReturnType<typeof confirmPublication>>)=>{
-        const expected=target.state?[target.site_id]:chartSites;
-        const receipts=expected.length>1?next.site_results:[next];
-        if(!receipts||receipts.length!==expected.length||!expected.every(id=>receipts.some(r=>r.site_id===id)))throw Error("回执站点不完整");
-        return Object.fromEntries(receipts.map(r=>[r.site_id,marketplaceSiteLabel(r.site_id)+" · "+(r.state==="success"?"刊登成功":
-          r.state==="not_submitted"?"刊登失败 · "+r.skip_reason:r.state==="site_failed"?"站点失败，请查看刊登记录":
-          r.state==="rejected"?"未创建，需修正后再申请":r.state==="submitting"?"正在提交":"结果待核实，请勿重发")]));
-      };
-      if(batch&&createInput){
+      if(!target.state&&mode&&draft){
         const batch_id=crypto.randomUUID();
-        const items=batch.items.map(row=>{
+        const items=(batch?.items??[product]).map(row=>{
           const size=options.charts[JSON.stringify([rulesKey,row.id,row.revision,brand])];
           return {product_id:row.id,expected_revision:row.revision,chart:size?.selection,draft:!!size?.draft};
         });
@@ -627,33 +643,42 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           setMessages(old=>({...old,[selectedKey]:"请完成或取消未保存的尺码表后再提交。"}));
           return;
         }
-        const settings={...createInput,expected_revision:undefined,chart:undefined,store_id:target.store_id,site_ids:chartSites};
+        const settings={store_id:target.store_id,site_ids:chartSites,title_mode:mode,rules_revision:draft.data.revision,
+          stock_override:overrides.stockOn?Number(overrides.stock):undefined,brand_override:brand,
+          warranty:overrides.warranty?{type:overrides.warranty,days:overrides.days?Number(overrides.days):undefined}:undefined};
+        let status:string;
         try{
           const result=await queuePublication({batch_id,items,settings},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
-          batch.report(result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8));
+          status=result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8);
+          if(!batch){
+            setReceipts(old=>({...old,[target.store_id]:status}));
+            if(result.all_skipped)setRefresh(n=>n+1);
+          }
         }catch(e){
-          if(e instanceof ProductRequestError&&[400,403,409,415,422].includes(e.status)){
+          if(e instanceof ProductRequestError&&[400,403,404,409,415,422].includes(e.status)){
             setMessages(old=>({...old,[selectedKey]:e.message}));
-          }else batch.report("批次 "+batch_id.slice(0,8)+" 待核实，请勿重发");
+            return;
+          }
+          status="批次 "+batch_id.slice(0,8)+" 待核实，请勿重发";
+          if(!batch)setUncertainTargets(old=>({...old,[selectedKey]:true}));
+          if(!complete)setRefresh(n=>n+1);
+          setMessages(old=>({...old,[selectedKey]:status+"，请查看刊登记录。"}));
         }
+        if(batch)batch.report(status);
+        else if(complete)complete(status);
         return;
       }
-      const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]),createInput);
+      if(!target.state)return;
+      const next=await confirmPublication(product.id,target,AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]));
       if(next.site_id!==target.site_id)throw new Error("刊登回执站点不匹配");
       if(complete){
         if(next.state==="rejected")setStaleRevision(true);
-        if(target.state){
-          const verified=receipt(next)[target.site_id];
-          setMessages(old=>({...old,[selectedKey]:verified}));
-          setTargets(old=>old.map(t=>key(t)===selectedKey?{...t,state:next.state}:t));
-          return;
-        }
-        complete(receipt(next));
-        return;
-      }
-      if(next.state==="not_submitted"){
-        setMessages(old=>({...old,[selectedKey]:receipt(next)[target.site_id]}));
-        setUncertainTargets(old=>({...old,[selectedKey]:false}));
+        if(next.state==="success")setUncertainTargets(old=>({...old,[selectedKey]:false}));
+        const verified=marketplaceSiteLabel(next.site_id)+" · "+(next.state==="success"?"刊登成功":
+          next.state==="site_failed"?"站点失败，请查看刊登记录":next.state==="rejected"?"未创建，需修正后再申请":
+          next.state==="submitting"?"正在提交":"结果待核实，请勿重发");
+        setMessages(old=>({...old,[selectedKey]:verified}));
+        setTargets(old=>old.map(t=>key(t)===selectedKey?{...t,state:next.state}:t));
         return;
       }
       setResults(old=>({...old,[selectedKey]:next}));
@@ -673,24 +698,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       setRefresh(n=>n+1);
     }catch(e){
       const detail=e instanceof Error?e.message:"无法确认刊登结果";
-      const definiteInputRejection=!target.state&&e instanceof ProductRequestError&&[400,403,404,415,422].includes(e.status);
-      if(complete&&target.state){
-        setMessages(old=>({...old,[selectedKey]:marketplaceSiteLabel(target.site_id)+" · 核实失败，请重试查询："+detail}));
-        return;
-      }
-      if(complete&&e instanceof ProductRequestError&&e.status===422){
-        setMessages(old=>({...old,[selectedKey]:"提交被拒绝 · "+detail}));
-        return;
-      }
-      if(complete){
-        complete(definiteInputRejection?"提交被拒绝 · "+detail:"结果待核实，请勿重发");
-        return;
-      }
-      if(!target.state&&!definiteInputRejection){
-        setUncertainTargets(old=>({...old,[selectedKey]:true}));
-        setRefresh(n=>n+1);
-      }
-      setMessages(old=>({...old,[selectedKey]:(definiteInputRejection?"刊登失败：":"刊登结果待核实：")+detail.replace("missing required attribute ","缺少必填属性 ")}));
+      setMessages(old=>({...old,[selectedKey]:marketplaceSiteLabel(target.site_id)+" · 核实失败，请重试查询："+detail}));
     }finally{setBusy(false);onMutation?.(false);}
   };
   if(!open)return <button type="button" disabled={disabled||suspended} onClick={()=>{if(suspended)return;setManualMode(null);setOpen(true);}}>准备刊登</button>;
@@ -736,8 +744,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         checked={scope.destination.sites.includes(t.site_id)}
         onChange={e=>{setRemovedSites([]);scope.change({...scope.destination,sites:e.target.checked?
           [...scope.destination.sites,t.site_id]:scope.destination.sites.filter(id=>id!==t.site_id)})}}/>)}
-      {staleRevision&&!scope.outcome&&<p role="alert">商品版本已失效，请返回产品库重新读取。</p>}
-      {scope.outcome ? <p role="status">{scope.outcome}，请查看刊登记录。</p>
+      {staleRevision&&!outcome&&<p role="alert">商品版本已失效，请返回产品库重新读取。</p>}
+      {outcome ? <p role="status">{outcome}，请查看刊登记录。</p>
         : !loading&&scope.destination.sites.some(id=>!sites.some(t=>t.site_id===id)) ?
           <p role="alert">所选站点不适用于当前商品。
             <Button variant="ghost" disabled={busy} onClick={()=>scope.change({...scope.destination,sites:[]})}>清空站点</Button>
@@ -799,11 +807,12 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         {preference.phase!=="loading"&&preference.phase!=="saving"&&
           <button type="button" className="refresh-button" onClick={()=>void reloadTitlePreference()}>重新读取标题偏好</button>}
       </p>}
-      <p>英文 Family 名 · {previewTitle(fields.titles?.en)||"待填写"}</p>
-      {mode==="localized"&&chartSites.map(id=>{
-        const lang=id==="MLB"?"pt":"es";
-        return <p key={id}>{marketplaceSiteLabel(id)}站点标题 · {previewTitle(fields.titles?.[lang])||"待填写"}。{fields.descriptions?.[lang]?.trim()?"使用已保存的站点描述。":"沿用英文描述。"}</p>;
-      })}
+      {copy.map(c=><p key={c.lang}>
+        {{en:"英文 Family 名",pt:"葡语站点标题",es:"西语站点标题"}[c.lang]} · {c.title||"待填写"}（{c.titleCount}/60） ·
+        {c.lang!=="en"&&!c.description.trim()?"沿用英文描述":"描述 "+c.descriptionCount+"/20000"}
+      </p>)}
+      {tooLong&&<p role="alert">应用规则后文案超长，请缩短标题或描述。{batch&&"后台逐件校验，超限目标不会发送。"}</p>}
+      <p>{!batch&&"后台接收后可关闭页面或客户端，在刊登记录查看进度。"}以上为 ERP 上限，后台还会校验类目限制。自动翻译超过 60 字符可能被截断。</p>
     </>}
     {target?.state&&chartSites.length>1&&<p>本次只核实{marketplaceSiteLabel(target.site_id)}，请切换站点查看其他结果。</p>}
     {target?.state&&target.state!=="rejected"&&<p role="status">{target.state==="success"?"官方商品身份已确认":target.state==="submitting"?"正在提交":"刊登结果待核实"}</p>}
@@ -813,7 +822,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       {result.pending.length>0&&<li>{result.pending.length} 个规格待核实</li>}</ul>}
     {result&&result.state!=="rejected"&&publicationRejectionReason(result)&&<p role="alert">平台返回拒绝：{publicationRejectionReason(result)}。尚无未创建的可靠证据，请联系管理员核实原尝试；确认未创建并取得新修订授权后可重新刊登，不自动重发。</p>}
     {message&&<p role="alert">{message}</p>}
-    {uncertain&&target?.state!=="rejected"&&result?.state!=="rejected"&&<p>该店铺有创建结果待核实，暂不能提交同店其他站点；其他店铺不受影响。请刷新目标并读取已有尝试。</p>}
+    {uncertain&&target?.state!=="rejected"&&result?.state!=="rejected"&&<p>该店铺已有提交，请在刊登记录核实进度，暂不能重复提交。{target&&!receipts[target.store_id]&&"确认未发送且没有待核实任务后，可关闭并重新打开页面。"}</p>}
     {siblingReserved&&<p>该店铺已有刊登尝试，请切换到对应站点读取结果，不可重复创建。</p>}
     <div className="own-editor-actions">
       <Button size="compact" variant="secondary" disabled={suspended||busy||loading} onClick={()=>{if(suspended)return;setLoadMessage("");if(batch)batch.refresh();else setRefresh(n=>n+1);}}>刷新目标</Button>
@@ -932,9 +941,10 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
     onCloseFailure={()=>window.alert("刊登页未能关闭，请重试。")}>
     {content}
   </Dialog>;
-  return <section className="up-page" aria-label="批量刊登">
+  const heading=batchMode?"批量刊登":"单商品刊登";
+  return <section className="up-page" aria-label={heading}>
     <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>close(Object.keys(outcomes).length>0))}>返回产品库</Button>
-    <h2>批量刊登</h2>
+    <h2>{heading}</h2>
     <p>{batchMode?"后台接收后可关闭页面或客户端。在刊登记录中查看进度、重试失败站点。":"切换店铺可继续使用本次商品清单。"}</p>
     {batchMode&&<p role="status">{reading?"正在读取可用站点…":targetError}</p>}
     {content}

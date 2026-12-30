@@ -27,6 +27,35 @@ func sample() Input {
 	}
 }
 
+func TestWarrantyAndCopyLimits(t *testing.T) {
+	in := sample()
+	in.Copy.FamilyName = strings.Repeat("界", 60)
+	in.Copy.Description = strings.Repeat("á", 20000)
+	for _, w := range []*Warranty{nil, {Type: "none"}, {Type: "factory", Days: 30}} {
+		in.Warranty = w
+		p, err := Prepare(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := string(p.Body)
+		if w == nil && strings.Contains(body, "sale_terms") || w != nil && w.Type == "none" && (strings.Count(body, "6150835") != 2 || strings.Contains(body, "WARRANTY_TIME")) || w != nil && w.Type == "factory" && (strings.Count(body, "2230279") != 2 || strings.Count(body, "30 days") != 2) {
+			t.Fatal("wrong variant warranty")
+		}
+	}
+	for _, w := range []Warranty{{Type: "none", Days: 3}, {Type: "seller", Days: -1}, {Type: "factory", Days: 36501}, {Type: "unknown"}} {
+		in.Warranty = &w
+		if _, err := Prepare(in); err == nil {
+			t.Fatal(w)
+		}
+	}
+	in.Warranty = nil
+	for _, c := range []Copy{{Mode: PlatformAuto, FamilyName: in.Copy.FamilyName + "a", Description: "ok"}, {Mode: PlatformAuto, FamilyName: "ok", Description: in.Copy.Description + "a"}, {Mode: Localized, FamilyName: "ok", Description: "ok", SiteFamilyName: "ok", SiteDescription: in.Copy.Description + "a"}} {
+		if err := c.validate(); err == nil || !strings.Contains(err.Error(), "上限") {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestPrepareFamilyAndSingle(t *testing.T) {
 	in := sample()
 	got, err := Prepare(in)

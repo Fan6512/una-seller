@@ -164,6 +164,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		globalRejected          bool
 		transient               int
 	}{
+		{name: "single_job_title", mode: publication.PlatformAuto},
+		{name: "single_job_description", mode: publication.Localized},
+		{name: "single_job_category", mode: publication.PlatformAuto},
+		{name: "single_job_limits", mode: publication.PlatformAuto},
+		{name: "single_job_long", mode: publication.PlatformAuto},
+		{name: "single_job", mode: publication.PlatformAuto},
 		{name: "single_auto", mode: publication.PlatformAuto},
 		{name: "night_429", mode: publication.PlatformAuto, lost: true, rejectedRetry: true, transient: 429},
 		{name: "night_500", mode: publication.PlatformAuto, lost: true, rejectedRetry: true, transient: 500},
@@ -404,6 +410,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
+					if scenario.name == "single_job" && (!bytes.Contains(body, []byte(`"sale_terms":[{"value_id":"2230280","id":"WARRANTY_TYPE"},{"id":"WARRANTY_TIME","value_name":"90 days"}]`))) {
+						t.Errorf("missing seller warranty %s", body)
+					}
 					if corrected && post == 2 {
 						if bytes.Contains(body, []byte("MLB")) || bytes.Count(body, []byte(`"site_id":"MLM"`)) != 2 || bytes.Count(body, []byte("CBT888")) != 2 {
 							t.Errorf("wrong corrected request %s", body)
@@ -577,6 +586,19 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					} else {
 						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
 					}
+				case "/categories/" + category:
+					title, description := 60, 50000
+					switch scenario.name {
+					case "single_job_title":
+						title = 11
+					case "single_job_description":
+						description = 8
+					case "single_job_category":
+						category = "CBT9999999"
+					case "single_job_limits":
+						title = 0
+					}
+					fmt.Fprintf(w, `{"id":%q,"settings":{"max_title_length":%d,"max_description_length":%d}}`, category, title, description)
 				case "/categories/" + category + "/technical_specs/input":
 					fmt.Fprint(w, `{"groups":[{"components":[{"component":"TEXT","attributes":[{"id":"UNIT_VOLUME","tags":["required"]}]}]}]}`)
 				case "/categories/" + category + "/attributes":
@@ -720,6 +742,56 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				in.Revision = p.Revision
+			}
+			if strings.HasPrefix(scenario.name, "single_job") {
+				s.cfg.PublicationWorkerEnabled = true
+				var b PublicationBatch
+				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB"],"title_mode":"platform_auto","warranty":{"type":"seller","days":90}},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, product)), &b); err != nil {
+					t.Fatal(err)
+				}
+				b.Settings.TitleMode = scenario.mode
+				b.Settings.Warranty.Days = 0
+				if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationConflict) {
+					t.Fatal(err)
+				}
+				if scenario.name == "single_job_long" {
+					rules, err := s.PublicationRules(ctx, owner, store, &StorePublicationRules{Rules: &PublicationCopyRules{Title: PublicationAffixes{PrefixOn: true, Prefix: strings.Repeat("界", 50)}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					b.Settings.RulesRevision = rules.Revision
+				}
+				b.Settings.Warranty.Days = 90
+				if err := s.QueuePublication(ctx, owner, b); err != nil || posts.Load() != 0 {
+					t.Fatalf("enqueue %v", err)
+				}
+				if targets, err := s.PublicationTargets(ctx, owner, p); err != nil || len(targets) != 0 {
+					t.Fatalf("queued target still offered: %+v %v", targets, err)
+				}
+				b.Settings.Warranty.Days = 30
+				close(release)
+				if scenario.name == "single_job" {
+					if _, e := s.SubmitPublication(ctx, owner, p, in); !errors.Is(e, ErrPublicationConflict) || posts.Load() != 0 {
+						t.Fatalf("direct create raced queued job: %v", e)
+					}
+				}
+				if ok, err := s.runPublicationJob(ctx); !ok || err != nil {
+					t.Fatalf("run %v %v", ok, err)
+				}
+				jobs, err := s.PublicationJobs(ctx, owner, 0)
+				if want := map[string]string{"single_job_long": "63 字符", "single_job_title": "上限 11", "single_job_description": "站点描述", "single_job_category": "无法核实当前类目", "single_job_limits": "无法核实当前类目"}[scenario.name]; want != "" {
+					if targets, e := s.PublicationTargets(ctx, owner, p); e != nil || len(targets) != 1 || targets[0].State != "" {
+						t.Fatalf("failed preflight blocked correction: %+v %v", targets, e)
+					}
+					if err != nil || len(jobs) != 1 || posts.Load() != 0 || jobs[0].State != "not_submitted" || !strings.Contains(jobs[0].Reason, want) {
+						t.Fatalf("overlong job %+v %v", jobs, err)
+					}
+					return
+				}
+				if err != nil || len(jobs) != 1 || posts.Load() != 1 || jobs[0].State != "success" {
+					t.Fatalf("single job %+v %v", jobs, err)
+				}
+				return
 			}
 			if scenario.name == "single_auto" {
 				for _, gate := range []struct {
@@ -1047,6 +1119,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						if e := s.QueuePublication(ctx, owner, b); e != nil {
 							t.Fatal(e)
 						}
+						retry.Retry[0].Sites = map[string]int{"MLM": -1}
+						if err := s.QueuePublication(ctx, owner, retry); !errors.Is(err, ErrPublicationConflict) {
+							t.Fatalf("concurrent older retry: %v", err)
+						}
 						rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0)
 						if e != nil || len(rows) != 1 || rows[0].Site != "MLM" || rows[0].ProductID != product {
 							t.Fatalf("mixed targets %+v %v", rows, e)
@@ -1095,6 +1171,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					run()
 					if scenario.name == "multi_job_unknown" {
 						check("success", "failed_locked")
+						b.ID = stale
+						b.Items = b.Items[1:]
+						if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationConflict) {
+							t.Fatalf("new batch on unresolved attempt: %v", err)
+						}
 						jobs, e := s.PublicationJobs(ctx, owner, 0)
 						if e != nil || jobs[3].Retry == nil || *jobs[3].Retry != -2 {
 							t.Fatalf("manual recheck disabled %+v %v", jobs, e)

@@ -27,6 +27,13 @@ window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
  if(String(url).includes("/products/publication-batches")){
    if(opt.method==="POST"){
+     if(JSON.parse(opt.body).items){
+       posts++;
+       const body=JSON.parse(opt.body).settings;
+       assert(body.site_ids.join()==="MLM"&&body.store_id==="one","unexpected create");
+       assert(body.title_mode===(manualExercise?"localized":"platform_auto"),"publication mode");
+       return manualExercise?Response.json({error:"fixture validation"},{status:422}):Response.json({error:"result unknown"},{status:503});
+     }
      batchRetry=JSON.parse(opt.body);
      return Response.json({batch_id:"bg-123"});
    }
@@ -42,9 +49,7 @@ window.fetch=async(url,opt={})=>{
   return Response.json({records:params.get("q")?[]:records.map(r=>({...r,product_id:"p",product_title:second?"Next":"Sample",product_revision:2,...(second?{platform_http_status:429,state:"pending_verify"}:{})})),more:!second});
  }
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
- if(opt.method==="POST"){posts++;const body=JSON.parse(opt.body);assert(body.site_id==="MLM"&&!body.verify,"unexpected create");
-  assert(body.title_mode===(manualExercise?"localized":"platform_auto"),"publication did not use explicit or confirmed mode");
-  return manualExercise?Response.json({error:"fixture validation"},{status:422}):Response.json({error:"result unknown"},{status:503})}
+ if(opt.method==="POST")throw Error("unexpected synchronous create");
  reads++;
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
  return Response.json({targets:[target],records:pending?[...records,{request_id:"unknown-mx",store_id:"one",store_name:"Shop",site_id:"MLM",logistic_type:"remote",state:"pending_verify",scope_current:true,submitted_at:"2026-11-22T00:00:00Z"}]:records});
@@ -182,7 +187,12 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  window.confirm=()=>accept;
  window.fetch=async(url,opt={})=>{
  if(String(url).includes("/products/publication-batches")){
-   if(opt.method==="POST"){queued=JSON.parse(opt.body);return Response.json({batch_id:queued.batch_id});}
+   if(opt.method==="POST"){queued=JSON.parse(opt.body);
+     if(queued.items){
+       retryWrites++;
+       assert(queued.items.length===1&&queued.items[0].expected_revision===3&&queued.settings.store_id==="one"&&queued.settings.site_ids.join()==="MLB","incorrect retry target");
+     }
+     return Response.json({batch_id:queued.batch_id});}
    return Response.json({jobs:[]});
  }
  if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
@@ -205,9 +215,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
          rejectedSite.state="pending_verify";rejectedSite.site_errors={};rejectedSite.pending_ups=["U1"];
          return Response.json({site_id:"MLM",request_id:"mex",state:"pending_verify"});
        }
-       retryWrites++;
-       assert(body.expected_revision===3&&body.store_id==="one"&&body.site_id==="MLB"&&!body.verify,"incorrect retry target");
-       return Response.json({site_id:"MLB",state:"success",variants:[],pending:[]});
+       throw Error("unexpected synchronous retry");
      }
      return Response.json({targets:[{store_id:"other",store_name:"Other",site_id:"MLM"},{store_id:"one",store_name:"Shop",site_id:"MLB"}],
        records:[{...failure,request_id:stale?"newer":failure.request_id}]});

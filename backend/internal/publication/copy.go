@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type TitleMode string
@@ -58,7 +59,26 @@ func ValidateEnglishCopy(title, description string) error {
 	return nil
 }
 
+func (c Copy) CheckLengths(titleLimit, descriptionLimit int) error {
+	// Apply publication limits after store rules, without restricting saved drafts.
+	for _, field := range []struct {
+		label, value string
+		max          int
+	}{
+		{"英文标题", c.FamilyName, titleLimit}, {"英文描述", c.Description, descriptionLimit},
+		{"站点标题", c.SiteFamilyName, titleLimit}, {"站点描述", c.SiteDescription, descriptionLimit},
+	} {
+		if n := utf8.RuneCountInString(field.value); n > field.max {
+			return fmt.Errorf("%s应用规则后为 %d 字符，上限 %d", field.label, n, field.max)
+		}
+	}
+	return nil
+}
+
 func (c Copy) validate() error {
+	if err := c.CheckLengths(60, 20000); err != nil {
+		return err
+	}
 	if err := ValidateEnglishCopy(c.FamilyName, c.Description); err != nil {
 		return err
 	}

@@ -242,6 +242,8 @@
 
 **PUB-05B · 第十一批（开发分支，未上线）** 单站或多站均明确拒绝、但已返回全球变体 ID 时，可在「刊登失败」按原获批版本仅补刊本站。没有已核实的其他站点时，须核实原响应全部全球变体的店铺归属、家族成员、SKU 一一对应和适用的尺码行。目标映射已存在、缺失或不明确、版本或授权已变化、有待核实发送时禁止重发。单商品上传可勾选同店已获批的新站点，复用原变体和现有后台补刊路径。按[官方 UP 追加站点规则](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt)仅发送目标销售条件。确认未创建、禁刊类目和结果未知仍分别沿用既有处理流程。隔离 PostgreSQL、模拟平台及浏览器验证，真实店铺待 CBT-02。
 
+**PUB-05B · 第十二批（开发分支，未上线）** 单商品确认上传、产品箱刊登和确认未创建后重新刊登复用持久任务。服务端接收后可关闭客户端，在刊登记录按站点核实结果。后台未启用时禁止提交。保修属于本轮设置，默认不发送，可明确无保修或选择卖家、厂家保修（ERP 限 1 至 36500 整天）。按[官方 UP 创建示例](https://global-selling.mercadolibre.com/devsite/zh_cn/mei-kuan-chan-pin-de-jie-ge)组装每个新建 UP 根级 `sale_terms`（[保修类型和期限](https://global-selling.mercadolibre.com/devsite/manage-sales-global-selling/atributtes-global-selling)），追加站点不修改原保修。按[官方 UP 翻译说明](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt)提示截断风险。ERP 对规则处理后实际发送的标题和描述分别限制 60 和 20000 个 Unicode 码点，不截断原文。服务端再核对[类目设置](https://global-selling.mercadolibre.com/devsite/category-predictor)中的标题与描述上限，读取失败或超限时不创建。后台任务执行中不开放同商品同店铺的新建授权，预检未发送后可刷新目标重新提交，未决请求仅核实。模拟平台验证，保修和类目实际接收及回读仍待 CBT-02。
+
 ### 4.5 订单、物流与财务（11）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |
