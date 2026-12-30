@@ -26,11 +26,27 @@ type ChartRequest struct {
 	Create   *ChartDraft `json:"create"`
 }
 type ChartDraft struct {
-	Name    string              `json:"name"`
-	Main    string              `json:"main"`
-	Measure string              `json:"measure"`
-	Rows    []map[string]string `json:"rows"`
+	Name    string                      `json:"name"`
+	Main    string                      `json:"main"`
+	Measure string                      `json:"measure"`
+	Rows    []map[string]chartDraftCell `json:"rows"`
 }
+
+// A list cell may carry several option IDs. Older clients send scalar cells.
+type chartDraftCell []string
+
+func (c *chartDraftCell) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var value string
+		if err := json.Unmarshal(data, &value); err != nil {
+			return err
+		}
+		*c = chartDraftCell{value}
+		return nil
+	}
+	return json.Unmarshal(data, (*[]string)(c))
+}
+
 type ChartSelection struct {
 	ID   string            `json:"id"`
 	Rows map[string]string `json:"rows"`
@@ -158,13 +174,23 @@ func chartProductAttr(f collections.ListingFields, id string) chartValue {
 	return chartValue{}
 }
 func chartCell(attrs []chartAttr, id string) chartValue {
-	var found chartValue
+	values := chartCellValues(attrs, id)
+	if len(values) != 1 {
+		return chartValue{}
+	}
+	return values[0]
+}
+
+func chartCellValues(attrs []chartAttr, id string) []chartValue {
+	var found []chartValue
+	seen := false
 	for _, a := range attrs {
 		if a.ID == id {
-			if len(a.Values) != 1 || found != (chartValue{}) {
-				return chartValue{}
+			if seen {
+				return nil
 			}
-			found = a.Values[0]
+			seen = true
+			found = a.Values
 		}
 	}
 	return found
@@ -386,10 +412,11 @@ func (c ChartCatalog) payload(d ChartDraft, sites []string) (map[string]any, err
 	}
 	var rows []chartRow
 	seen := map[string]bool{}
+	unique := map[string]map[string]bool{}
 	for i, raw := range d.Rows {
 		row := chartRow{Sites: targets}
 		for key, v := range raw {
-			if _, ok := columns[key]; !ok && v != "" {
+			if _, ok := columns[key]; !ok && len(v) > 0 && (len(v) != 1 || v[0] != "") {
 				return nil, chartError("不支持的列 %s", key)
 			}
 		}
@@ -397,8 +424,8 @@ func (c ChartCatalog) payload(d ChartDraft, sites []string) (map[string]any, err
 			if _, ok := columns[a.ID]; !ok {
 				continue
 			}
-			val := strings.TrimSpace(raw[a.ID])
-			if val == "" {
+			cell := raw[a.ID]
+			if len(cell) == 0 || len(cell) == 1 && strings.TrimSpace(cell[0]) == "" {
 				if a.ID == "SIZE" && d.Main != "SIZE" {
 					continue
 				}
@@ -407,17 +434,38 @@ func (c ChartCatalog) payload(d ChartDraft, sites []string) (map[string]any, err
 				}
 				continue
 			}
+			if len(cell) > 1 && (a.Type != "list" || !slices.Contains(a.Tags, "multivalued") || a.ID == d.Main || a.ID == "SIZE") {
+				return nil, chartError("第 %d 行 %s 只允许一个值", i+1, a.ID)
+			}
+			if a.Type == "list" {
+				values := make([]chartValue, 0, len(cell))
+				chosen := map[string]bool{}
+				if unique[a.ID] == nil && slices.Contains(a.Tags, "unique") {
+					unique[a.ID] = map[string]bool{}
+				}
+				for _, id := range cell {
+					index := slices.IndexFunc(a.Values, func(v chartValue) bool { return id != "" && v.ID == id })
+					if index < 0 {
+						return nil, chartError("第 %d 行请使用 %s 官方选项", i+1, a.ID)
+					}
+					if chosen[id] || unique[a.ID][id] {
+						return nil, chartError("第 %d 行 %s 的选项重复", i+1, a.ID)
+					}
+					chosen[id] = true
+					if unique[a.ID] != nil {
+						unique[a.ID][id] = true
+					}
+					values = append(values, a.Values[index])
+				}
+				row.Attributes = append(row.Attributes, chartAttr{a.ID, values})
+				continue
+			}
+			val := strings.TrimSpace(cell[0])
 			if strings.IndexFunc(val, unicode.IsControl) >= 0 || a.Max > 0 && utf8.RuneCountInString(val) > a.Max {
 				return nil, chartError("第 %d 行 %s 格式不符合要求", i+1, a.ID)
 			}
 			v := chartValue{Name: val}
 			switch a.Type {
-			case "list":
-				idx := slices.IndexFunc(a.Values, func(x chartValue) bool { return x.ID == val })
-				if idx < 0 {
-					return nil, chartError("第 %d 行请使用 %s 官方选项", i+1, a.ID)
-				}
-				v = a.Values[idx]
 			case "number_unit", "number":
 				n, err := strconv.ParseFloat(val, 64)
 				if err != nil || !chartDecimal.MatchString(val) || a.Type == "number_unit" && a.Unit == "" {
@@ -579,8 +627,23 @@ func (c ChartCatalog) bind(f collections.ListingFields, site string, selection C
 					if a.ID == "SIZE" && a.Value != size {
 						return chartError("%s 的商品尺码与所选行不符", sku)
 					}
-					if v := chartCell(row.Attributes, a.ID); v.Name != "" && a.ID != "SIZE" && v.Name != a.Value && (v.ID == "" || v.ID != a.ValueID) {
-						return chartError("%s 的 %s 与所选行不符", sku, a.ID)
+					if a.ID == "SIZE" {
+						continue
+					}
+					for _, cell := range row.Attributes {
+						if cell.ID != a.ID {
+							continue
+						}
+						values := chartCellValues(row.Attributes, a.ID)
+						if !slices.ContainsFunc(values, func(v chartValue) bool {
+							if v.ID != "" && a.ValueID != "" {
+								return v.ID == a.ValueID
+							}
+							return v.Name != "" && v.Name == a.Value
+						}) {
+							return chartError("%s 的 %s 与所选行不符", sku, a.ID)
+						}
+						break
 					}
 				}
 			}

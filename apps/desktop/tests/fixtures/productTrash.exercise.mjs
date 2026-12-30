@@ -43,9 +43,9 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
       if(data.create?.name==="Unknown")return Response.json({error:"unknown"},{status:503});
       assert(data.store_id==="fixture"&&data.brand_override==="TestBrand"&&data.sites.join()==="MLB","chart scope");
       return Response.json({domain:"PANTS",headers:[],limit:5,created:data.create?"89":undefined,
-        fields:[{id:"SIZE",tags:["main_attribute_candidate"],value_type:"string"}],
+        fields:[{id:"SIZE",tags:["main_attribute_candidate"],value_type:"string"},{id:"FILTRABLE_SIZE",tags:["multivalued"],value_type:"list",values:[{id:"10",name:"S"},{id:"11",name:"M"},{id:"12",name:"L"}]}],
         charts:[{id:"67",names:{CBT:"Pants"},type:"SPECIFIC",main_attribute_id:"SIZE",measure_type:"BODY_MEASURE",
-          attributes:[],rows:[{id:"67:1",sites:["MLB","MLM"],attributes:[{id:"SIZE",values:[{name:"M"}]}]}]}]});
+          attributes:[],rows:[{id:"67:1",sites:["MLB","MLM"],attributes:[{id:"SIZE",values:[{name:"M"}]},{id:"FILTRABLE_SIZE",values:[{id:"10",name:"S"},{name:"M"}]}]}]}]});
     }
     if(u.pathname==="/api/v1/account/publication-rules"){
       const shop=u.searchParams.get("store_id");
@@ -148,8 +148,15 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(!chartField("查看尺码表").value,"auto chart");
   pick("查看尺码表","67");
   assert(!chartField("尺码行 SKU")&&document.querySelector(".up-chart-scroll").textContent.includes("67:1"),"preview selected");
+  assert(document.querySelector(".up-chart-scroll").textContent.includes("FILTRABLE_SIZE S / M"),"missing equivalent sizes");
   flushSync(()=>button("复制新建").click());
   type("尺码表名称","New");
+  const equivalents=chartField("FILTRABLE_SIZE 1");
+  assert(equivalents.multiple&&Array.from(equivalents.selectedOptions,o=>o.value).join()==="10,11","copy lost equivalences");
+  flushSync(()=>{
+    equivalents.options[2].selected=true;
+    equivalents.dispatchEvent(new Event("change",{bubbles:true}));
+  });
   flushSync(()=>button("上传到店铺").click());
   assert(chartRequests.length===1,"cancel wrote chart");
   confirm=true;
@@ -157,7 +164,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   await wait(()=>document.body.textContent.includes("编号 89"),"upload missing");
   confirm=false;
   const copy=chartRequests[1].create;
-  assert(copy.name==="New"&&copy.rows[0].SIZE==="M"&&!JSON.stringify(copy).includes("67"),"copy leaked IDs");
+  assert(copy.name==="New"&&copy.rows[0].SIZE==="M"&&copy.rows[0].FILTRABLE_SIZE.join()==="10,11,12"&&!JSON.stringify(copy).includes("67"),"copy leaked IDs");
   flushSync(()=>button("新建尺码表").click());
   assert(!chartField("主尺码").value,"new inherited chart");
   type("尺码表名称","Unknown");

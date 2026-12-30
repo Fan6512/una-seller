@@ -186,7 +186,7 @@ export type SizeChart={id:string;names:Record<string,string>;type:string;measure
   attributes:ChartAttribute[];rows:{id:string;sites?:string[];attributes:ChartAttribute[]}[]};
 export type ChartCatalog={domain:string;creation_issue?:string;limit:number;created?:string;headers:ChartAttribute[];charts:SizeChart[];
   fields:{id:string;name:string;value_type:string;tags:string[];default_unit_id:string;values:ChartValue[]|null}[]};
-export type ChartDraft={name:string;main:string;measure:string;rows:Record<string,string>[]};
+export type ChartDraft={name:string;main:string;measure:string;rows:Record<string,string|string[]>[]};
 export type ChartSelection={id:string;rows:Record<string,string>};
 export function productCharts(id:string,signal:AbortSignal,input:{
   store_id:string;sites:string[];expected_revision:number;brand_override?:string;create?:ChartDraft;
