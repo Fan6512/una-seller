@@ -561,7 +561,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   // Feedback belongs to the site; the durable creation reservation belongs
   // to the product/store. An unresolved create must still block sibling sites.
   const uncertain=Boolean(target&&publicationStoreUncertain(uncertainTargets,target.store_id));
-  const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"));
+  const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"&&t.state!=="success"));
   useEffect(()=>{
     if(!open||batch)return;
     const controller=new AbortController();
@@ -577,9 +577,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           }
         }
         next=next.filter(t=>{
+          if(t.state==="success"&&next.some(other=>other.store_id===t.store_id&&!other.state))return false;
           if(t.state)return !retry&&t.state!=="rejected";
           if(retry&&(t.store_id!==retry.store_id||t.site_id!==retry.site_id))return false;
-          return !next.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected");
+          return !next.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected"&&other.state!=="success");
         });
         setLoadMessage(next.length?"":"暂无获批目标，请核对商品资料、店铺权限及当前版本的刊登授权。");
       }
@@ -725,6 +726,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         : !loading&&(batch?.targets??targets).length>0&&!visible.length&&<span>获批站点均已隐藏，请查看店铺设置。</span>}
       {removedSites.length>0&&<span role="status">已取消新店铺不可用的站点：{removedSites.map(id=>marketplaceSiteLabel(id)).join("、")}</span>}
       {sites.length>0&&<strong>选择站点 · 自发货</strong>}
+      {!batch&&sites.some(t=>!t.state)&&records.some(r=>r.store_id===scope.destination.store&&r.state==="success")&&
+        <span>已刊登站点已跳过，仅提交新站点。</span>}
       {sites.length>1&&<Checkbox label="全选" disabled={busy||loading}
         indeterminate={sites.some(t=>scope.destination.sites.includes(t.site_id))&&sites.some(t=>!scope.destination.sites.includes(t.site_id))}
         checked={sites.every(t=>scope.destination.sites.includes(t.site_id))}

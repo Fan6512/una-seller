@@ -96,7 +96,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
         {r.pending_ups?.map(id=><small key={id}>{id} · 补刊待核实，请勿重发</small>)}
-        {retry&&<small>{!canRetrySite?"请先核实补刊结果、其他站点的变体身份及原商品版本和授权。":"仅可按原商品版本补刊。修改商品不会解除防重保护。"}</small>}
+        {retry&&<small>{!canRetrySite?"请先核实补刊结果、变体身份及原商品版本和授权。":"仅按原获批版本补刊。将先核实全球变体和目标站点，已存在时不重复刊登。"}</small>}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>

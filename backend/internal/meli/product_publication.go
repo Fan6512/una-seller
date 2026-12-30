@@ -119,6 +119,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
 }
 
 type publicationAttempt struct {
+	revision           int64
 	retryVersion       int
 	siblings           []publicationAttempt
 	failures           map[string]string
@@ -136,10 +137,10 @@ func (s *Service) publicationAttempt(ctx context.Context, owner, product, store,
 	err := s.db.QueryRow(ctx, `SELECT request_id::text,
  CASE WHEN state='submitting' AND active_request_deadline<=now() THEN 'pending_verify' ELSE state END,
  parent_seller_id,site_seller_id,site_id,logistic_type,title_mode,site_family_name,candidates,
- COALESCE(platform_http_status,0),COALESCE(platform_error_code,''),payload,site_errors,retry_version
+ COALESCE(platform_http_status,0),COALESCE(platform_error_code,''),payload,site_errors,retry_version,product_revision
  FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND store_id=$3::uuid AND released_at IS NULL ORDER BY (site_id=$4) DESC LIMIT 1`,
 		owner, product, store, site).Scan(&a.id, &a.state, &a.scope.ParentSellerID, &a.scope.SiteSellerID, &a.scope.Site,
-		&a.scope.Logistic, &a.prepared.Copy.Mode, &a.prepared.Copy.SiteFamilyName, &hints, &a.platformHTTPStatus, &a.platformErrorCode, &a.prepared.Body, &failures, &a.retryVersion)
+		&a.scope.Logistic, &a.prepared.Copy.Mode, &a.prepared.Copy.SiteFamilyName, &hints, &a.platformHTTPStatus, &a.platformErrorCode, &a.prepared.Body, &failures, &a.retryVersion, &a.revision)
 	if err != nil {
 		return a, err
 	}
@@ -325,6 +326,17 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 			return PublicationResult{}, PublicationInputError{errors.New("目标站点无效或重复")}
 		}
 	}
+	// Reject a stale mixed selection before recording skips or appending any destination.
+	if a.state == "success" && len(sites) > 1 {
+		var overlap bool
+		if err = s.db.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_publication_attempts
+ WHERE owner_user_id=$1 AND own_product_id=$2 AND store_id=$3 AND released_at IS NULL AND site_id=ANY($4::text[]))`, owner, p.ID, in.StoreID, sites).Scan(&overlap); err != nil {
+			return PublicationResult{}, err
+		}
+		if overlap {
+			return PublicationResult{}, ErrPublicationConflict
+		}
+	}
 	preflight, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	var plans []sitePlan
@@ -395,6 +407,21 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 		}
 		plans = append(plans, plan)
 		preparedSites = append(preparedSites, plan.prepared)
+	}
+	// Existing products can only gain destinations through their original UPs.
+	if in.source == "" && a.state == "success" && a.scope.Site != in.Site && a.revision == p.Revision {
+		for _, plan := range plans {
+			next := in
+			next.Site = plan.scope.Site
+			next.Sites = []string{next.Site}
+			next.source = a.id
+			result, e := s.submitPlannedSites(ctx, owner, p, next, []sitePlan{plan}, nil)
+			if e != nil {
+				return PublicationResult{}, e
+			}
+			skipped = append(skipped, result)
+		}
+		plans = nil
 	}
 	if len(skipped) == 0 {
 		return s.submitPlannedSites(ctx, owner, p, in, plans, preparedSites)
@@ -558,9 +585,12 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	if in.source != "" {
 		var body []byte
 		err = tx.QueryRow(ctx, `SELECT COALESCE(primary_request,request_id)::text,payload FROM app.cbt_publication_attempts
- WHERE request_id=$1 AND EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.batch_id=$2 AND j.owner_user_id=$3 AND j.own_product_id=$4 AND j.store_id=$5 AND j.targets ? $8 AND NOT j.done)
+ WHERE request_id=$1 AND ($2::text='' OR EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.batch_id=NULLIF($2,'')::uuid AND j.owner_user_id=$3 AND j.own_product_id=$4 AND j.store_id=$5 AND j.targets ? $8 AND NOT j.done))
  AND logistic_type='remote' AND owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND product_revision=$6 AND state='success' AND released_at IS NULL AND parent_seller_id=$7 AND site_id<>$8
- AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND site_id=$8) FOR UPDATE`, in.source, in.batchID, owner, product, in.StoreID, revision, scope.ParentSellerID, scope.Site).Scan(&root, &body)
+ AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND site_id=$8)
+ AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts x WHERE x.owner_user_id=$3 AND x.own_product_id=$4 AND x.store_id=$5 AND x.released_at IS NULL
+ AND (x.parent_seller_id<>$7 OR x.product_revision<>$6 OR COALESCE(x.primary_request,x.request_id)<>COALESCE(cbt_publication_attempts.primary_request,cbt_publication_attempts.request_id)))
+ FOR UPDATE`, in.source, in.batchID, owner, product, in.StoreID, revision, scope.ParentSellerID, scope.Site).Scan(&root, &body)
 		if err != nil {
 			return publicationAttempt{}, ErrPublicationConflict
 		}
@@ -632,11 +662,11 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 			if err != nil {
 				return publicationAttempt{}, err
 			}
-			if in.source != "" {
-				_, err = tx.Exec(ctx, `UPDATE app.cbt_publication_attempts SET state='pending_verify',completed_at=now(),candidates=$2,site_errors=$3 WHERE request_id=$1`, current.id, hints, missing)
-				if err != nil {
-					return publicationAttempt{}, err
-				}
+		}
+		if in.source != "" {
+			_, err = tx.Exec(ctx, `UPDATE app.cbt_publication_attempts SET state='pending_verify',completed_at=now(),candidates=$2,site_errors=$3 WHERE request_id=$1`, current.id, hints, missing)
+			if err != nil {
+				return publicationAttempt{}, err
 			}
 		}
 		batch := &pgx.Batch{}
@@ -1343,12 +1373,41 @@ func (s *Service) readProductPublication(ctx context.Context, owner, store strin
 	return result, err
 }
 
+type publicationFamily struct {
+	ID      json.Number `json:"family_id"`
+	Seller  json.Number `json:"user_id"`
+	Members []string    `json:"user_products_ids"`
+}
+
 type publicationUP struct {
 	ID         string                  `json:"id"`
 	Seller     json.Number             `json:"user_id"`
 	Family     json.Number             `json:"family_id"`
 	FamilyName string                  `json:"family_name"`
 	Attributes []publication.Attribute `json:"attributes"`
+}
+
+func (up publicationUP) sellerSKU() string {
+	sku := ""
+	for _, attr := range up.Attributes {
+		if attr.ID != "SELLER_SKU" {
+			continue
+		}
+		if sku != "" || len(attr.Values) > 1 {
+			return ""
+		}
+		sku = attr.ValueName
+		if len(attr.Values) == 1 {
+			if sku != "" && sku != attr.Values[0].Name {
+				return ""
+			}
+			sku = attr.Values[0].Name
+		}
+		if sku == "" {
+			return ""
+		}
+	}
+	return sku
 }
 
 func (s *Service) verifyProductCandidate(ctx context.Context, token string, scope publication.ReadbackScope, h publication.CreateCandidate, bindings map[string]chartBinding, details map[string]listingDetail) (publication.VerifiedListing, string) {
@@ -1376,25 +1435,7 @@ func (s *Service) verifyProductCandidate(ctx context.Context, token string, scop
 		(h.SitelessFamilyID != "" && up.Family.String() != h.SitelessFamilyID) {
 		return zero, issue
 	}
-	sku := ""
-	for _, attr := range up.Attributes {
-		if attr.ID != "SELLER_SKU" {
-			continue
-		}
-		if sku != "" || len(attr.Values) > 1 {
-			return zero, issue
-		}
-		sku = attr.ValueName
-		if len(attr.Values) == 1 {
-			if sku != "" && sku != attr.Values[0].Name {
-				return zero, issue
-			}
-			sku = attr.Values[0].Name
-		}
-		if sku == "" {
-			return zero, issue
-		}
-	}
+	sku := up.sellerSKU()
 	if sku == "" {
 		return zero, issue
 	}
@@ -1464,11 +1505,7 @@ func (s *Service) verifyProductCandidate(ctx context.Context, token string, scop
 		{"CBT", up.Family.String(), scope.ParentSellerID, up.ID},
 		{scope.Site, siteUP.Family.String(), scope.SiteSellerID, siteUP.ID},
 	} {
-		var family struct {
-			ID      json.Number `json:"family_id"`
-			Seller  json.Number `json:"user_id"`
-			Members []string    `json:"user_products_ids"`
-		}
+		var family publicationFamily
 		if !get("/sites/"+member.site+"/user-products-families/"+member.id, &family) || family.ID.String() != member.id ||
 			family.Seller.String() != member.seller || !slices.Contains(family.Members, member.up) {
 			return zero, issue
@@ -1591,8 +1628,56 @@ func (s *Service) savePublicationReadback(ctx context.Context, owner, store stri
 	return tx.Commit(ctx)
 }
 
-// RetryPublicationSite never creates a UP. A confirmed sibling and current mapping
-// must identify the same UP and prove that the rejected destination is still absent.
+// With no verified sibling, require a bijection between the original
+// global UPs and the frozen SKUs. Never infer identity from response order.
+func (s *Service) rejectedSiteSKUs(ctx context.Context, token string, a publicationAttempt, listingType string, bindings map[string]chartBinding) (map[string]string, error) {
+	var count int
+	if err := s.db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_identities WHERE request_id=$1`, a.id).Scan(&count); err != nil {
+		return nil, err
+	}
+	if count == 0 || len(a.hints.Candidates) != count {
+		return nil, ErrPublicationConflict
+	}
+	byID := map[string]string{}
+	seen := map[string]bool{}
+	family := a.hints.Candidates[0].SitelessFamilyID
+	if !publicationNumericID.MatchString(family) {
+		return nil, ErrPublicationConflict
+	}
+	var group publicationFamily
+	status, err := s.listingGET(ctx, token, "/sites/CBT/user-products-families/"+family, &group, nil)
+	if err != nil || status != 200 || group.ID.String() != family || group.Seller.String() != a.scope.ParentSellerID {
+		return nil, ErrPublicationReadback
+	}
+	for _, h := range a.hints.Candidates {
+		if !strings.HasPrefix(h.SitelessUPID, "U") || !publicationNumericID.MatchString(h.SitelessUPID[1:]) || !slices.Contains(group.Members, h.SitelessUPID) || h.SitelessFamilyID != family || byID[h.SitelessUPID] != "" {
+			return nil, ErrPublicationConflict
+		}
+		var up publicationUP
+		status, err := s.listingGET(ctx, token, "/user-products/"+h.SitelessUPID, &up, nil)
+		if err != nil || status != 200 || up.ID != h.SitelessUPID || up.Seller.String() != a.scope.ParentSellerID || up.Family.String() != family {
+			return nil, ErrPublicationReadback
+		}
+		sku := up.sellerSKU()
+		if bindings != nil {
+			chart, valid := readChartBinding(up.Attributes)
+			if !valid || chart != bindings[sku] {
+				return nil, ErrPublicationConflict
+			}
+		}
+		if sku == "" || seen[sku] {
+			return nil, ErrPublicationConflict
+		}
+		if _, err = publication.AdditionalSite(a.prepared.Body, sku, a.scope.Site, listingType); err != nil {
+			return nil, ErrPublicationConflict
+		}
+		byID[up.ID] = sku
+		seen[sku] = true
+	}
+	return byID, nil
+}
+
+// RetryPublicationSite never creates a UP.
 func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p collections.OwnProduct, store, site, request string, version int) (PublicationResult, error) {
 	var empty PublicationResult
 	if !validUUID(store) || !validUUID(request) || version < 0 {
@@ -1603,7 +1688,7 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 	}
 	ctx = withStoreActionScope(ctx, owner, store, storePublish, false)
 	a, err := s.publicationAttempt(ctx, owner, p.ID, store, site)
-	if err != nil || a.id != request || a.scope.Site != site || a.state != "pending_verify" || len(a.failures) == 0 {
+	if err != nil || a.id != request || a.scope.Site != site || a.state != "pending_verify" || a.retryVersion != version || a.revision != p.Revision || len(a.failures) == 0 {
 		return empty, ErrPublicationConflict
 	}
 	auth, child, err := s.RequireSiteConnection(ctx, owner, store, site, "remote")
@@ -1629,6 +1714,7 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 	if err != nil {
 		return empty, ErrPublicationConflict
 	}
+	var rejected map[string]string
 	for id := range a.failures {
 		current, err := s.publicationAttempt(ctx, owner, p.ID, store, site)
 		if err != nil {
@@ -1656,13 +1742,32 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
  AND t.site_id=a.site_id AND t.own_product_id=a.own_product_id AND t.approved_until>now()
  WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.retry_version=$3 AND i.verified_listing->>'SitelessUPID'=$4
  AND a.product_revision=$5 LIMIT 1`, request, owner, version, id, p.Revision).Scan(&sku, &source, &listingType)
-		if err != nil {
-			return empty, PublicationInputError{errors.New("请先核实成功站点的商品身份，并检查原商品版本、授权及最新刊登记录")}
-		}
-		hint := publication.CreateCandidate{SitelessUPID: id, SitelessFamilyID: source.SitelessFamilyID, ItemID: source.ItemID, SiteUPID: source.SiteUPID}
-		live, issue := s.verifyProductCandidate(ctx, auth.AccessToken, source.Scope, hint, bindings, nil)
-		if issue != "" || live.SKU != sku || live.SiteFamilyID != source.SiteFamilyID {
-			return empty, ErrPublicationReadback
+		if errors.Is(err, pgx.ErrNoRows) && a.failures[id] != "local.not_submitted" {
+			err = s.db.QueryRow(ctx, `SELECT t.listing_type_id FROM app.cbt_publication_attempts a
+ JOIN app.cbt_publication_inputs t USING(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id)
+ WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.retry_version=$3 AND a.product_revision=$4 AND t.approved_until>now()`, request, owner, version, p.Revision).Scan(&listingType)
+			if err != nil {
+				return empty, ErrPublicationConflict
+			}
+			if rejected == nil {
+				rejected, err = s.rejectedSiteSKUs(ctx, auth.AccessToken, a, listingType, bindings)
+				if err != nil {
+					return empty, err
+				}
+			}
+			sku = rejected[id]
+			if sku == "" {
+				return empty, ErrPublicationConflict
+			}
+		} else {
+			if err != nil {
+				return empty, PublicationInputError{errors.New("请先核实成功站点的商品身份，并检查原商品版本、授权及最新刊登记录")}
+			}
+			hint := publication.CreateCandidate{SitelessUPID: id, SitelessFamilyID: source.SitelessFamilyID, ItemID: source.ItemID, SiteUPID: source.SiteUPID}
+			live, issue := s.verifyProductCandidate(ctx, auth.AccessToken, source.Scope, hint, bindings, nil)
+			if issue != "" || live.SKU != sku || live.SiteFamilyID != source.SiteFamilyID {
+				return empty, ErrPublicationReadback
+			}
 		}
 		var mapping []struct {
 			Owner json.Number `json:"owner_id"`
@@ -1678,9 +1783,12 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 		if err != nil || status != 200 || len(mapping) != 1 || mapping[0].Owner.String() != auth.SellerID || mapping[0].Site != "CBT" || mapping[0].ID != id {
 			return empty, ErrPublicationReadback
 		}
-		found := false
+		if mapping[0].Items == nil {
+			return empty, ErrPublicationReadback
+		}
+		found := source.ItemID == ""
 		for _, item := range mapping[0].Items {
-			if item.Site == site || item.Site == "" || item.Item == "" {
+			if item.Site == site || item.Site == "" || !strings.HasPrefix(item.Item, item.Site) || !publicationNumericID.MatchString(strings.TrimPrefix(item.Item, item.Site)) || item.Logistic == "" {
 				return empty, PublicationInputError{errors.New("目标站点已存在或映射不完整，请先核实结果")}
 			}
 			if item.Site == source.Scope.Site && item.Item == source.ItemID && item.Logistic == "remote" {
@@ -1716,7 +1824,9 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
  AND c.marketplaces=$5::jsonb AND c.access_token_ciphertext=$6 AND c.access_token_expires_at>clock_timestamp()
  AND t.listing_type_id=$7 AND t.approved_until>clock_timestamp() AND (`+retrySiteEligible+`)
  AND NOT EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$2 AND product_id=p.id AND publication_blocked)
- AND NOT EXISTS(SELECT FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.seller_sku=$10 AND i.verified_listing IS NOT NULL)
+ AND EXISTS(SELECT FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.seller_sku=$10 AND i.verified_listing IS NULL)
+ AND NOT EXISTS (SELECT FROM app.cbt_publication_identities i JOIN app.cbt_publication_attempts b USING(request_id,store_id)
+ WHERE i.store_id=a.store_id AND i.verified_listing->>'SitelessUPID'=$8 AND (i.seller_sku<>$10 OR COALESCE(b.primary_request,b.request_id)<>COALESCE(a.primary_request,a.request_id)))
  FOR UPDATE OF a,t,p)
  UPDATE app.cbt_publication_attempts a SET retry_version=retry_version+1,verification='',verify_count=0,verify_after=now()+interval '1 minute',checked_at=NULL,site_errors=site_errors-$8::text,
  recovery_audit=recovery_audit||jsonb_build_array(jsonb_build_object('action','add_site','at',clock_timestamp(),'up',$8::text,'send_id',e.send_id,'reason',site_errors->>$8::text))

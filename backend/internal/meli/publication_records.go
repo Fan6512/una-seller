@@ -119,7 +119,10 @@ const retrySiteEligible = `a.state='pending_verify' AND a.released_at IS NULL AN
  WHERE COALESCE(b.primary_request,b.request_id)=COALESCE(a.primary_request,a.request_id)
  AND b.owner_user_id=a.owner_user_id AND b.store_id=a.store_id AND b.own_product_id=a.own_product_id
  AND b.parent_seller_id=a.parent_seller_id AND b.site_id<>a.site_id AND b.released_at IS NULL
- AND i.verified_listing->>'SitelessUPID'=f.up))`
+ AND i.verified_listing->>'SitelessUPID'=f.up)
+ AND NOT (a.site_errors->>f.up<>'local.not_submitted' AND EXISTS (
+ SELECT FROM jsonb_array_elements(a.candidates->'Candidates') h WHERE h->>'SitelessUPID'=f.up
+ AND h->>'SitelessFamilyID' ~ '^[1-9][0-9]*$' AND h->>'ItemID'='' AND h->>'SiteUPID'='')))`
 
 const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,a.product_revision,
  ` + publicationState + `,

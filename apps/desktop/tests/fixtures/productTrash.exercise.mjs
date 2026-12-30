@@ -11,7 +11,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
   let deferNavigation=false,pendingNavigation;
-  const pageWrites=[],chartRequests=[];
+  const pageWrites=[],chartRequests=[],additions=[];
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -60,11 +60,18 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
       if(options.method==="GET")return Response.json({targets:[
         {store_id:"fixture",store_name:"Test",site_id:"MLB",listing_type_id:"gold_pro"},
         {store_id:"fixture",store_name:"Test",site_id:"MLM",listing_type_id:"gold_pro"},
+        {store_id:"extra",store_name:"Extra",site_id:"MLB",state:"success"},
+        {store_id:"extra",store_name:"Extra",site_id:"MLM",listing_type_id:"gold_pro"},
         {store_id:"second",store_name:"Other",site_id:"MLB",listing_type_id:"gold_pro",state:"pending_verify"},
         {store_id:"second",store_name:"Other",site_id:"MLC",listing_type_id:"gold_pro",state:"pending_verify"}
       ],records:[]});
       if (document.querySelector(".up-page")) {
         const body=JSON.parse(options.body);
+        if(body.store_id==="extra"){
+          assert(!body.verify&&body.site_id==="MLM"&&!body.site_ids,"sent already published site");
+          additions.push(body.site_id);
+          return Response.json({site_id:"MLM",state:"success",variants:[],pending:[]});
+        }
         if(body.verify){
           assert(body.store_id==="second"&&body.site_id==="MLC"&&!body.site_ids,"readback sent a create or wrong destination");
           return Response.json({site_id:"MLC",state:"success",variants:[],pending:[]});
@@ -93,7 +100,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(document.querySelector('[aria-label="选择 Cleaner 200ml"]').checked&&!pageWrites.length,"cancel lost selection or wrote");
   flushSync(()=>button("上传（1）").click());
   const storeSelect=()=>document.querySelector('.up-page select[aria-label="选择店铺"]');
-  await wait(()=>storeSelect()?.options.length===3,"UP product stores missing");
+  await wait(()=>storeSelect()?.options.length===4,"UP product stores missing");
   assert(!document.querySelector("dialog[open]")&&document.querySelector(".up-page").textContent.includes("9007199254740993"),"expected page with exact product number");
   const choose=id=>flushSync(()=>{storeSelect().value=id;storeSelect().dispatchEvent(new Event("change",{bubbles:true}));});
   const sites=()=>[...document.querySelectorAll(".up-targets input[type=checkbox]")];
@@ -185,6 +192,12 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   await wait(()=>document.querySelector(".up-page")?.textContent.includes("智利 · 刊登成功"),"single-site verification was rejected for a multi-site selection");
   choose("fixture");
   assert(!button("确认上传")&&pageWrites.length===1,"same-store retry enabled");
+  choose("extra");
+  assert(sites().length===1&&!sites()[0].checked,"already listed site selected");
+  flushSync(()=>sites()[0].click());
+  await wait(()=>button("确认上传")&&!button("确认上传").disabled,"new destination blocked");
+  flushSync(()=>button("确认上传").click());
+  await wait(()=>additions.length===1&&!button("确认上传"),"new destination not recorded");
   confirm=false;
   const readsBeforeClose=listReads;
   flushSync(()=>button("返回产品库").click());
