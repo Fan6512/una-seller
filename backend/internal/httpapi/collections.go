@@ -65,7 +65,10 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/products", api.ownProducts)
 	mux.HandleFunc("/api/v1/products/", api.ownProductDetail)
 	mux.HandleFunc("/api/v1/products/lifecycle", api.productLifecycle)
+	mux.HandleFunc("/api/v1/products/publication-batches", api.publicationBatches(storeService))
+	mux.HandleFunc("/api/v1/products/publication-batches/receipt", api.publicationBatchReceipt(storeService))
 	mux.HandleFunc("/api/v1/products/publication-records", api.publicationHistory(storeService))
+	mux.HandleFunc("/api/v1/products/{id}/size-charts", api.productCharts(storeService))
 	mux.HandleFunc("/api/v1/products/{id}/publication", api.productPublication(storeService))
 	mux.HandleFunc("/api/v1/products/{id}/copy-images", api.copyImageRoute(storeService, assets, false))
 	mux.HandleFunc("/api/v1/products/{id}/copy-images/upload", api.copyImageRoute(storeService, assets, true))
@@ -82,6 +85,7 @@ func HandlerWithMediaAssets(store *collections.Store, verifier IdentityVerifier,
 	mux.HandleFunc("/api/v1/product-groups", api.productGroups)
 	mux.HandleFunc("/api/v1/product-groups/", api.productGroups)
 	s := storeAPI{auth: api, service: storeService, translator: translator, categoryDictionary: dictionary, accounts: accounts}
+	mux.HandleFunc("/api/v1/account/publication-rules", s.publicationRules)
 	mux.HandleFunc("/api/v1/account/store-site-visibility", s.storeSiteVisibility)
 	mux.HandleFunc("/api/v1/account/store-operation-settings", s.storeOperationSettings)
 	if translator != nil {

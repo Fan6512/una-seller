@@ -1,4 +1,5 @@
 import { CatalogCacheDetails } from "./CatalogCacheDetails";
+import ListingActions from "./ListingActions";
 import Icon from "./Icon";
 import { listingLifecycle } from "./listingLifecycle";
 import { SegmentedControl } from "./uiInteractions";
@@ -39,7 +40,7 @@ export type Listing = {
 };
 type Group = { key: string; familyId?: string; members: Listing[] };
 export type PublishedViewMode = "family" | "listing";
-type Props = { mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
+type Props = { onUpdated?:()=>void; listingGrid: boolean; onGridChange: (grid: boolean) => void; mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
 type SkuRow = { key: string; sku?: string; name: string; pictures: Picture[]; stock?: number | null; fromItem: Listing };
 
 function getFamily(item: Listing): { key: string; id?: string } {
@@ -130,11 +131,11 @@ function SkuGallery({ members }: { members: Listing[] }) {
         </div>
       </div>)}
     </div>
-    <p className="published-hint">仅展示平台已返回的图片；没有独立 SKU 图片时显示刊登图片，不执行图片编辑。</p>
+    <p className="published-hint">SKU 无独立图片时显示刊登图片。</p>
   </section>;
 }
 
-function Detail({ group, selected, site, logistic, store, familyMode, onDirtyChange }: { group: Group; selected: Listing; site: string; logistic: string; store: string; familyMode: boolean; onDirtyChange: (dirty: boolean) => void }) {
+function Detail({ onUpdated, group, selected, site, logistic, store, familyMode, onDirtyChange }: { onUpdated?:()=>void; group: Group; selected: Listing; site: string; logistic: string; store: string; familyMode: boolean; onDirtyChange: (dirty: boolean) => void }) {
   const lifecycle = listingLifecycle(selected.status, selected.sub_status, site);
   return <article className="published-detail-card">
     <header className="published-detail-header">
@@ -144,14 +145,13 @@ function Detail({ group, selected, site, logistic, store, familyMode, onDirtyCha
         <p>刊登 ID：{selected.id}</p>
       </div>
       <div>
-        <span className={"published-state " + (lifecycle.active ? "is-active" : "")} title={lifecycle.raw ?? undefined}>平台状态（缓存）：{lifecycle.label}</span>
-        <p>子状态：{lifecycle.sub}</p>
+        <span className={"published-state " + (lifecycle.active ? "is-active" : "")}>平台状态（缓存）：{lifecycle.label}</span>
       </div>
     </header>
     {selected.detail_unavailable_at && <p className="published-warning">平台当前无法取得详情，下方展示上次保存的信息。</p>}
     <CatalogCacheDetails key={[store,site,logistic,selected.id].join(":")} site={site} logistic={logistic} row={selected}/>
     <SkuGallery members={[selected]}/>
-    <PublishedListingEditor key={selected.id + ":" + site} listing={selected} site={site} logistic={logistic} store={store} members={group.members} onDirtyChange={onDirtyChange}/>
+    <PublishedListingEditor onUpdated={onUpdated} key={selected.id + ":" + site} listing={selected} site={site} logistic={logistic} store={store} members={group.members} onDirtyChange={onDirtyChange}/>
   </article>;
 }
 
@@ -161,7 +161,18 @@ function CardImage({ url, fallbackUrl, sourcePresent, className = "" }: { url?: 
   </span>;
 }
 
-export default function PublishedListingView({ items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
+const priceFormat = new Intl.NumberFormat("zh-CN", { minimumFractionDigits: 2, maximumFractionDigits: 8 });
+
+function ListingFacts({ item, site }: { item: Listing; site: string }) {
+  const state = listingLifecycle(item.status, item.sub_status, site);
+  return <span className="published-facts">
+    <b>{item.price == null ? "—" : [item.currency_id, priceFormat.format(item.price)].filter(Boolean).join(" ")}</b>
+    <span className={item.available_quantity === 0 ? "is-empty" : ""}>库存 {item.available_quantity ?? "—"}</span>
+    <span className={state.active ? "is-active" : ""}>{state.label}</span>
+  </span>;
+}
+
+export default function PublishedListingView({ onUpdated, listingGrid, onGridChange, items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
   const [expandedKey, setExpandedKey] = useState("");
   const [variantKey, setVariantKey] = useState("");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -242,6 +253,10 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
     onSelect("");
   }
 
+  const [checked,setChecked]=useState<string[]>([]);
+  const targets=items.filter(t=>checked.includes(t.id));
+  const manage=onUpdated&&mode==="listing"&&site!=="CBT"&&!!logistic;
+  const compact = mode === "listing" && !listingGrid;
   return <div className="published-browser">
     <div className="published-browser-toolbar">
       <div className="published-view-switch">
@@ -251,27 +266,42 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
           { id: "family", label: "家族视图" }, { id: "listing", label: "刊登视图" },
         ]} />
       </div>
-      <span className="published-browser-count">当前页 {items.length} 条刊登{mode === "family" ? " · " + groups.length + " 组" : ""}</span>
+      <span className="published-browser-count">本页 {items.length} 条刊登{mode === "family" && ` · ${groups.length} 组 · 家族可能跨页`} · 已保存数据</span>
+      {mode === "listing" && <SegmentedControl label="刊登布局" value={listingGrid ? "grid" : "rows"}
+        onChange={next => onGridChange(next === "grid")} items={[{ id: "rows", label: "列表" }, { id: "grid", label: "图片墙" }]} />}
+      {manage&&<ListingActions store={store} site={site} logistic={logistic} rows={targets} disabled={copyDisabled}
+        refresh={ids=>{setChecked(old=>old.filter(id=>!ids.includes(id)));onUpdated();}}/>}
     </div>
     <div className={"published-browser-main" + (selected ? " has-detail" : "")}>
-      <section className="published-wall" aria-label="商品图片墙">
-        {mode === "family" && <p className="published-side-note">仅按当前页实际 Family ID 归组；未取得关联的独立显示。跨页家族可能不完整。</p>}
-        <div className="published-gallery-grid" ref={gridRef} style={{ gridTemplateColumns: "repeat(" + columns + ", minmax(0, 1fr))" }}>
+      <section className="published-wall" data-layout={compact ? "rows" : "grid"} aria-label={compact ? "刊登列表" : "商品图片墙"}>
+        <div className="published-gallery-grid" ref={gridRef} style={{ gridTemplateColumns: "repeat(" + (compact ? 1 : columns) + ", minmax(0, 1fr))" }}>
           {visibleGroups.map((group, index) => {
             const item = group.members[0];
             const title = (mode === "family" ? item.family_name : item.title) || item.title || item.id;
             const rows = rowsByGroup.get(group.key) ?? [];
+            const single = group.members.length === 1;
+            const sku = single && (item.variations?.length ?? 0) <= 1 ? getSKU(item, item.variations?.[0]) : undefined;
             const isExpanded = expandedKey === group.key && mode === "family";
             return <Fragment key={group.key}>
               <article className={"published-gallery-card" + (group === active ? " selected" : "") + (isExpanded ? " expanded" : "")}>
+                {manage&&<label><input type="checkbox" aria-label={"管理刊登 "+item.id} checked={checked.includes(item.id)} disabled={copyDisabled}
+                  onChange={e=>{const add=e.target.checked;setChecked(old=>add?[...old,item.id]:old.filter(id=>id!==item.id));}}/> 管理</label>}
                 {copyBatchEnabled&&mode==="listing"&&copyTaskStore&&<BatchCheckbox store={copyTaskStore}
                   source={{store_id:store,site_id:site,logistic_type:logistic,item_id:item.id}} disabled={copyDisabled}/>}
                 <button type="button" className="published-cover-button" disabled={selectionDisabled} aria-pressed={group === active} onClick={() => select(item)}>
                   <CardImage key={thumb(item)} url={thumb(item)} sourcePresent={hasPublishedImageRecord(item)} fallbackUrl={publishedCardImageFallbackUrl(item, thumb(item))}/>
-                  <strong className="published-card-title" title={title}>{title}</strong>
+                  <span className="published-identity">
+                    <strong className="published-card-title" title={title}>{title}</strong>
+                    <span>{single ? item.id : (group.key.startsWith("siteless-family:") ? "Siteless Family " : "Family ") + group.familyId}
+                      {single && (item.detail_unavailable_at ? " · 上次保存" : item.partial ? " · 信息不全" : "")}</span>
+                  </span>
+                  {mode === "listing" && <span className="published-sku-code" title={sku}>
+                    {(item.variations?.length ?? 0) > 1 ? item.variations?.length + " 个规格" : "SKU " + (sku || "—")}
+                  </span>}
+                  {single && <ListingFacts item={item} site={site}/>}
                 </button>
                 {mode === "family" && <>
-                  <div className="published-variant-preview">
+                  {rows.length === 1 ? <span className="published-single-sku" title={sku}>SKU {sku || "—"}</span> : <div className="published-variant-preview">
                     {rows.slice(0, 4).map((row) => <button type="button" key={row.key}
                       title={row.name} disabled={selectionDisabled} aria-label={"查看 " + row.name} onClick={() => select(row.fromItem, row.key)}>
                       <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])}
@@ -280,7 +310,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
                         fallbackUrl={publishedCardImageFallbackUrl(row.fromItem, row.pictures[0] && pictureURL(row.pictures[0]))}/>
                     </button>)}
                     {rows.length > 4 && <span>+{rows.length - 4}</span>}
-                  </div>
+                  </div>}
                   <button type="button" className="published-expand-family" aria-expanded={isExpanded} aria-controls={isExpanded ? expansionId : undefined}
                     onClick={event => { expansionTrigger.current = event.currentTarget; if (isExpanded) collapseFamily(); else setExpandedKey(group.key); }}>
                     {rows.length} 个规格 · {group.members.length} 条刊登 <span aria-hidden="true">{isExpanded ? "▴" : "▾"}</span>
@@ -296,7 +326,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
                     className={"published-variant-card" + (selectedId === row.fromItem.id && (variantKey === row.key || variantKey === row.fromItem.id && !row.fromItem.variations?.length) ? " selected" : "")}
                     disabled={selectionDisabled} onClick={() => select(row.fromItem, row.key)} title={row.name}>
                     <CardImage key={row.pictures[0] && pictureURL(row.pictures[0])} url={row.pictures[0] && pictureURL(row.pictures[0])} sourcePresent={hasPublishedImageRecord(row.fromItem)}/>
-                    <strong>{row.name}</strong><small>{row.sku || row.fromItem.id}</small>
+                    <strong>{row.name}</strong><small>{row.sku || row.fromItem.id} · 库存 {row.stock ?? "—"}</small>
                   </button>)}
                 </div>
                 {expanded.members.some((member) => member.variations?.length) && <p className="published-hint">同一传统刊登内的多个规格共用刊登级详情和本地草稿。</p>}
@@ -316,7 +346,7 @@ export default function PublishedListingView({ items, selectedId, onSelect, mode
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
             disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
           <button type="button" aria-label="关闭商品详情" title="关闭商品详情 (Esc)" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
-        <Detail key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
+        <Detail onUpdated={onUpdated} key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>
       </aside>}
     </div>

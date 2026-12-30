@@ -74,7 +74,11 @@ func main() {
 		if dsn == "" {
 			log.Fatal("DATABASE_URL required for migrations")
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		timeout, err := offlineMigrationTimeout(os.Args[2:])
+		if err != nil {
+			log.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), timeout)
 		defer cancel()
 		store, err := collections.Open(ctx, dsn)
 		if err != nil {
@@ -150,7 +154,10 @@ func main() {
 			ClientSecret:                      secret,
 			RedirectURI:                       redirect,
 			TokenEncryptionKey:                key,
+			PublicationWorkerEnabled:          os.Getenv("MELI_PUBLICATION_WORKER_ENABLED") == "1",
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			ListingActionsEnabled:             os.Getenv("MELI_LISTING_ACTIONS_ENABLED") == "1",
+			ListingContinuityEnabled:          os.Getenv("MELI_LISTING_CONTINUITY_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
 			BatchCopyTasksEnabled:             batchRequested || formalBatch,
 			AfterSalesPackRepliesEnabled:      os.Getenv("MELI_AFTER_SALES_PACK_REPLIES_ENABLED") == "1",
@@ -296,6 +303,15 @@ func main() {
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
 	var workers []func(context.Context)
+	if meliService != nil && meliService.PublicationWorkerEnabled() {
+		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
+		err := meliService.CheckPublicationWorkerSchema(ctx)
+		cancel()
+		if err != nil {
+			log.Fatal("publication worker enabled but required publication and listing schema is unavailable")
+		}
+		workers = append(workers, meliService.RunPublicationJobs)
+	}
 	if meliService != nil && meliService.ListingTasksEnabled() {
 		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
 		err := meliService.CheckListingTaskSchema(ctx)
@@ -512,4 +528,18 @@ func main() {
 		log.Printf("API shutdown failed: %v", err)
 		os.Exit(1)
 	}
+}
+
+// Longer migrations are an explicit offline operator choice, never a server startup change.
+func offlineMigrationTimeout(args []string) (time.Duration, error) {
+	const defaultTimeout = 15 * time.Second
+	if len(args) == 0 {
+		return defaultTimeout, nil
+	}
+	if len(args) == 2 && args[0] == "--timeout" {
+		if d, err := time.ParseDuration(args[1]); err == nil && d >= time.Second && d <= time.Hour {
+			return d, nil
+		}
+	}
+	return 0, errors.New("usage: api migrate [--timeout DURATION (1s to 1h)]")
 }

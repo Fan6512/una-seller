@@ -54,6 +54,7 @@ const originalDigest = "a".repeat(64);
 const revisedDigest = "b".repeat(64);
 let staleAutomationResolve, staleAutomationSignal;
 let staleAutomationCalls = 0;
+const listingWrites=[];
 window.fetch = (path, options) => {
   const url = new URL(path, location.href);
   if (url.pathname === "/api/v1/products/ai-copy") {
@@ -95,6 +96,16 @@ window.fetch = (path, options) => {
   if (url.pathname === "/api/v1/categories/predict") {
     return Promise.resolve(Response.json({ items: [{ category_id: "CBT2", category_name: "Other", domain_name: "Mixed",
       path: [{ id: "CBT1", name: "Home" }, { id: "CBT2", name: "Other" }], path_zh: ["家居", "Other"] }] }));
+  }
+  if(url.pathname.endsWith("/action")){
+    const action=JSON.parse(options.body);
+    listingWrites.push([url.pathname,action]);
+    if(action.kind==="stock_nodes")return Promise.resolve(Response.json({state:"verified",locations:[
+      {store_id:"W1",network_node_id:"N1",quantity:3},{store_id:"W2",network_node_id:"N2",quantity:14}
+    ]}));
+    if(url.pathname.includes("MLBguardA")&&JSON.parse(options.body).kind==="resume")
+      return Promise.resolve(Response.json({state:"pending",message:"等待回读"}));
+    return Promise.resolve(Response.json(url.pathname.includes("MLBguardB")?{state:"rejected",message:"平台拒绝修改"}:{state:"verified"}));
   }
   if (url.pathname.endsWith("/price-automation")) {
     const listingId = url.pathname.split("/").at(-2);
@@ -947,7 +958,7 @@ try {
     const guard = usePublishedDraftGuard();
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
-      store: "guard-fixture", allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      store: "guard-fixture", onUpdated:()=>{}, allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
       copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
     });
   }
@@ -960,6 +971,49 @@ try {
   flushSync(() => listingMode.click());
   assert(listingMode.checked && !document.querySelector(".published-expand-family"),
     "listing mode must disable Family expansion without changing the selected item");
+  const manage=id=>document.querySelector('[aria-label="管理刊登 MLBguard'+id+'"]');
+  flushSync(()=>manage("A").click());
+  flushSync(()=>manage("B").click());
+  assert((await loaded("button","修改库存")).disabled,"multi-item inventory edit enabled");
+  await click("button","暂停销售");
+  assert(!listingWrites.length,"sent before confirmation");
+  await click("dialog[open] button","确认暂停销售");
+  await loaded("dialog[open]","平台拒绝修改");
+  assert(listingWrites.length===2&&listingWrites.every(([,v])=>v.kind==="pause"&&v.site==="MLB"&&v.confirm==="item")&&!manage("A").checked&&manage("B").checked,"partial selection mismatch");
+  await click("dialog[open] button","关闭");
+  await click("button","删除刊登");
+  await loaded("dialog[open]","保留产品库及历史订单");
+  assert(listingWrites.length===2,"delete without confirmation");
+  await click("dialog[open] button","关闭");
+  await click("button","修改净回款");
+  input(document.querySelector('dialog[open] input[name="value"]'),"15.25");
+  await click("dialog[open] button","保存并更新平台");
+  await loaded("dialog[open]","平台拒绝修改");
+  assert(listingWrites[2][1].value==="15.25"&&document.querySelector('dialog[open] input[name="value"]').value==="15.25","failed edit lost");
+  await click("dialog[open] button","关闭");
+  flushSync(()=>manage("A").click());
+  await click("button","恢复销售");
+  await click("dialog[open] button","确认恢复销售");
+  await loaded("dialog[open]","等待回读");
+  await click("dialog[open] button","核实结果");
+  await loaded("dialog[open]","平台拒绝修改");
+  assert(listingWrites.length===6&&listingWrites[5][0].includes("MLBguardA")&&listingWrites[5][1].kind==="verify"&&manage("B").checked,"mixed verification replayed rejection");
+  await click("dialog[open] button:not([disabled])","关闭");
+  await click("button:not([disabled])","修改库存");
+  await loaded("dialog[open] option","W2 / N2");
+  const stockNode=document.querySelector("dialog[open] select");
+  assert(document.querySelector('dialog[open] input[name="value"]').disabled,"inventory enabled before selecting a node");
+  input(stockNode,"1");
+  const nodeQty=document.querySelector('dialog[open] input[name="value"]');
+  assert(nodeQty.value==="14","selected inventory did not show node quantity");
+  input(nodeQty,"18");
+  await click("dialog[open] button","保存并更新平台");
+  await loaded("dialog[open]","平台拒绝修改");
+  const [[nodePath,lookup],[updatePath,change]]=listingWrites.slice(6);
+  assert(nodePath===updatePath&&nodePath.includes("MLBguardB")&&lookup.kind==="stock_nodes"&&
+    change.kind==="stock"&&change.site==="MLB"&&change.logistic_type==="remote"&&change.warehouse==="W2"&&
+    change.node==="N2"&&change.value==="18"&&nodeQty.value==="18","warehouse selection or rejected edit lost");
+  await click("dialog[open] button","关闭");
   flushSync(() => familyMode.click());
   assert(familyMode.checked && document.querySelector(".published-expand-family"),
     "Family mode must restore its expansion control");

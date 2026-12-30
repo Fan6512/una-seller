@@ -160,3 +160,73 @@ func TestListingNotificationPatchPostgres(t *testing.T) {
 		t.Fatal("revoked store readable")
 	}
 }
+
+func TestListingNotificationRefreshPostgres(t *testing.T) {
+	var updated atomic.Value
+	updated.Store("2026-11-22T00:00:00Z")
+	c := newNotificationCase(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/marketplace/items/MLB123" {
+			t.Error("unexpected request")
+			http.NotFound(w, r)
+			return
+		}
+		fmt.Fprintf(w, `{"id":"MLB123","site_id":"MLB","seller_id":987654,"user_logistic_type":"remote","status":"active","price":99,"available_quantity":4,"title":"Fresh","last_updated":%q}`, updated.Load())
+	})
+	c.service.cfg.ListingTasksEnabled = true
+	c.service.cfg.ListingContinuityEnabled = true
+	ctx := t.Context()
+	notify := func() {
+		event, e := c.prepare(t, c.job("marketplace_items", "MLB123", "987654"))
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = c.apply(t, event); e != nil {
+			t.Fatal(e)
+		}
+	}
+	notify()
+	old, err := c.service.claimOrderListingBackfill(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	updated.Store("2026-11-23T00:00:00Z")
+	notify()
+	if e := c.service.finishOrderListingBackfill(ctx, old, "completed", "", 0, false); !errors.Is(e, errListingTaskLease) {
+		t.Fatal("stale lease", e)
+	}
+	work := func() {
+		if ok, e := c.service.runOrderListingBackfillStep(ctx); !ok || e != nil {
+			t.Fatal("refresh", ok, e)
+		}
+		if c.count(t, `SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB123' AND details->>'price'='99' AND details->>'available_quantity'='4' AND details->>'title'='Fresh'`, c.store) != 1 {
+			t.Fatal("missing verified detail")
+		}
+	}
+	work()
+	notify()
+	if ok, e := c.service.runOrderListingBackfillStep(ctx); ok || e != nil {
+		t.Fatal("duplicate notification fetched again", e)
+	}
+	if _, e := c.db.Exec(ctx, `UPDATE app.meli_published_listings SET details=jsonb_set(details,'{price}','1') WHERE store_id=$1`, c.store); e != nil {
+		t.Fatal(e)
+	}
+	updated.Store("2026-11-24T00:00:00Z")
+	notify()
+	work()
+	tx, err := c.db.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback(ctx)
+	older := "2026-11-20T00:00:00Z"
+	stale := listingDetail{ID: "MLB123", Seller: "987654", Site: "MLB", Logistic: "remote", LastUpdated: &older}
+	if err = saveListingDetail(ctx, tx, c.store, ListingScope{Site: "MLB", Logistic: "remote"}, &stale); !errors.Is(err, errListingSnapshotNotApplied) {
+		t.Fatal(err)
+	}
+	if err = tx.Commit(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if c.count(t, `SELECT count(*) FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB123' AND details->>'price'='99'`, c.store) != 1 {
+		t.Fatal("late snapshot overwrote newer price")
+	}
+}

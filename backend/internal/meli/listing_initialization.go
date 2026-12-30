@@ -62,6 +62,7 @@ type ListingInitializationStatus struct {
 	Saved             int                 `json:"saved"`
 	Partial           int                 `json:"partial"`
 	Skipped           int                 `json:"skipped"`
+	SnapshotRejected  int                 `json:"snapshot_rejected"`
 	CreatedAt         time.Time           `json:"created_at"`
 	Items             []ListingTaskStatus `json:"items"`
 }
@@ -70,6 +71,16 @@ type ListingInitializationStatus struct {
 // for every verified site/logistic mapping. It never scans or guesses sites.
 // A repeated click returns the existing run while any child is non-terminal.
 func (s *Service) StartListingInitialization(ctx context.Context, owner, store string) (string, error) {
+	return s.startListingInitialization(ctx, owner, store, false)
+}
+
+// ResumeListingInitialization preserves completed scopes even if the scheduler
+// already reconciled the new marketplace mapping before this request arrived.
+func (s *Service) ResumeListingInitialization(ctx context.Context, owner, store string) (string, error) {
+	return s.startListingInitialization(ctx, owner, store, true)
+}
+
+func (s *Service) startListingInitialization(ctx context.Context, owner, store string, automatic bool) (string, error) {
 	if !s.ListingTasksEnabled() {
 		return "", errors.New("background listing sync is disabled")
 	}
@@ -129,29 +140,44 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return "", err
 	}
-	if err == nil {
-		var active bool
-		if err := tx.QueryRow(ctx, `SELECT EXISTS (
-			SELECT 1 FROM app.meli_listing_sync_run_tasks rt
-			JOIN app.meli_listing_tasks t ON t.id=rt.task_id
-			WHERE rt.run_id=$1::uuid AND t.state NOT IN ('completed','failed')
-		)`, latest).Scan(&active); err != nil {
+	reuse := automatic
+	if latest != "" {
+		matches, err := listingInitializationScopesMatch(ctx, tx, latest, markets)
+		if err != nil {
 			return "", err
 		}
-		if active {
-			matches, err := listingInitializationScopesMatch(ctx, tx, latest, markets)
-			if err != nil {
+		if matches && automatic {
+			return latest, tx.Commit(ctx)
+		}
+		reuse = reuse || !matches
+		if !reuse {
+			var active bool
+			if err := tx.QueryRow(ctx, `SELECT EXISTS (
+				SELECT FROM app.meli_listing_sync_run_tasks rt JOIN app.meli_listing_tasks t ON t.id=rt.task_id
+				WHERE rt.run_id=$1::uuid AND t.state NOT IN ('completed','failed'))`, latest).Scan(&active); err != nil {
 				return "", err
 			}
-			if !matches {
-				return "", ErrListingAuthorizationChanged
+			if active {
+				return latest, tx.Commit(ctx)
 			}
-			return latest, tx.Commit(ctx)
 		}
 	}
 
 	var runID string
-	if err := tx.QueryRow(ctx, `INSERT INTO app.meli_listing_sync_runs
+	if reuse && latest != "" {
+		runID = latest
+		if _, err = tx.Exec(ctx, `UPDATE app.meli_listing_sync_runs SET total_scopes=$2 WHERE id=$1::uuid`, latest, len(markets)); err != nil {
+			return "", err
+		}
+		// Detach superseded links, keeping the original task and staged IDs.
+		if _, err := tx.Exec(ctx, `DELETE FROM app.meli_listing_sync_run_tasks rt USING app.meli_listing_tasks t
+			WHERE rt.run_id=$1::uuid AND rt.task_id=t.id
+			AND NOT EXISTS(SELECT FROM jsonb_array_elements($2::jsonb) m
+				WHERE m->>'site_id'=t.site_id AND m->>'logistic_type'=t.logistic_type AND m->>'user_id'=t.seller_id)`,
+			latest, row.marketsJSON); err != nil {
+			return "", err
+		}
+	} else if err := tx.QueryRow(ctx, `INSERT INTO app.meli_listing_sync_runs
 		(store_id,owner_user_id,parent_seller_id,total_scopes)
 		VALUES ($1::uuid,$2::uuid,$3,$4) RETURNING id::text`,
 		store, owner, row.sellerID, len(markets)).Scan(&runID); err != nil {
@@ -164,24 +190,20 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 		var taskID, state, taskOwner, parentSeller, seller string
 		err := tx.QueryRow(ctx, `SELECT id::text,state,owner_user_id::text,parent_seller_id,seller_id
 			FROM app.meli_listing_tasks
-			WHERE (store_id,site_id,logistic_type)=($1::uuid,$2,$3) FOR UPDATE`,
-			store, scope.Site, scope.Logistic).Scan(&taskID, &state, &taskOwner, &parentSeller, &seller)
+			WHERE (store_id,site_id,logistic_type,seller_id)=($1::uuid,$2,$3,$4) FOR UPDATE`,
+			store, scope.Site, scope.Logistic, childSeller).Scan(&taskID, &state, &taskOwner, &parentSeller, &seller)
 		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return "", err
 		}
 		if err == nil {
-			if taskOwner != owner {
+			if taskOwner != owner || parentSeller != row.sellerID || seller != childSeller {
 				return "", ErrListingAuthorizationChanged
 			}
-			if state == "completed" || state == "failed" {
-				// Terminal tasks can be replaced after a reverified seller/site
-				// mapping change; their saved listing snapshots remain untouched.
+			if !reuse && (state == "completed" || state == "failed") {
 				if _, err := tx.Exec(ctx, `DELETE FROM app.meli_listing_tasks WHERE id=$1::uuid`, taskID); err != nil {
 					return "", err
 				}
 				taskID = ""
-			} else if parentSeller != row.sellerID || seller != childSeller {
-				return "", ErrListingAuthorizationChanged
 			}
 		}
 		if taskID == "" {
@@ -193,9 +215,19 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 			}
 		}
 		if _, err := tx.Exec(ctx, `INSERT INTO app.meli_listing_sync_run_tasks
-			(run_id,task_id,site_id,logistic_type) VALUES ($1::uuid,$2::uuid,$3,$4)`,
+			(run_id,task_id,site_id,logistic_type) VALUES ($1::uuid,$2::uuid,$3,$4)
+			ON CONFLICT (task_id) DO NOTHING`,
 			runID, taskID, scope.Site, scope.Logistic); err != nil {
 			return "", err
+		}
+	}
+	if reuse {
+		matches, e := listingInitializationScopesMatch(ctx, tx, runID, markets)
+		if e != nil {
+			return "", e
+		}
+		if !matches {
+			return "", ErrListingAuthorizationChanged
 		}
 	}
 	return runID, tx.Commit(ctx)
@@ -248,7 +280,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	}
 	rows, err := s.db.Query(ctx, `SELECT rt.run_id::text,t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
-		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
+		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,counts.snapshot_rejected,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
 		t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),t.site_id,t.logistic_type
 		FROM app.meli_listing_sync_run_tasks rt
@@ -257,7 +289,8 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
 				count(*) FILTER (WHERE state='saved') AS saved,
-				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
+				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped,
+    count(*) FILTER (WHERE state='skipped' AND error_code='snapshot_rejected') AS snapshot_rejected
 			FROM app.meli_listing_task_items WHERE task_id=t.id
 		) counts
 		WHERE rt.run_id=$1::uuid AND t.owner_user_id=$2::uuid AND c.status='connected'
@@ -272,7 +305,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	for rows.Next() {
 		var item ListingTaskStatus
 		if err := rows.Scan(&item.RunID, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
-			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ScanRestarts, &item.CursorExpiryRestarts, &item.ErrorCode,
+			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.SnapshotRejected, &item.NeedsReview, &item.ScanRestarts, &item.CursorExpiryRestarts, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
 			return ListingInitializationStatus{}, err
@@ -297,6 +330,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 		result.Saved += item.Saved
 		result.Partial += item.Partial
 		result.Skipped += item.Skipped
+		result.SnapshotRejected += item.SnapshotRejected
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {

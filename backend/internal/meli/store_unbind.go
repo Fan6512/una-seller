@@ -79,7 +79,8 @@ func (s *Service) Unbind(ctx context.Context, owner, id string, version time.Tim
  refresh_token_ciphertext=NULL,access_token_expires_at=NULL,refresh_lease_until=NULL,marketplaces='[]',marketplaces_status='unverified',
  marketplaces_checked_at=NULL,operations_enabled=false,messages_enabled=false,read_only_protection=true,publication_enabled=false
  WHERE id=$1 AND owner_user_id=$2 AND NOT EXISTS(SELECT 1 FROM app.cbt_publication_attempts WHERE store_id=$1
- AND released_at IS NULL AND state IN ('submitting','pending_verify'))`, id, owner)
+ AND released_at IS NULL AND state IN ('submitting','pending_verify'))
+ AND NOT EXISTS(SELECT FROM app.meli_listing_actions WHERE store_id=$1 AND state='pending' AND input->>'kind'<>'upload')`, id, owner)
 	if err != nil {
 		return err
 	}
@@ -98,6 +99,10 @@ func (s *Service) purgeStoreArchive(ctx context.Context, owner, id string, at ti
 	tag, err := s.db.Exec(ctx, `DELETE FROM app.meli_store_connections WHERE id=$1 AND owner_user_id=$2 AND unbound_at=$3
  AND unbound_at<=clock_timestamp()-interval '720 hours'
  AND NOT EXISTS(SELECT 1 FROM app.cbt_publication_attempts WHERE store_id=$1)
- AND NOT EXISTS(SELECT 1 FROM app.cbt_publication_inputs WHERE store_id=$1)`, id, owner, at)
+ AND NOT EXISTS(SELECT 1 FROM app.cbt_publication_inputs WHERE store_id=$1)
+ AND NOT EXISTS(SELECT FROM app.meli_published_listings WHERE store_id=$1)
+ AND NOT EXISTS(SELECT FROM app.meli_listing_tasks WHERE store_id=$1)
+ AND NOT EXISTS(SELECT FROM app.meli_listing_syncs WHERE store_id=$1)
+ AND NOT EXISTS(SELECT FROM app.meli_listing_variant_archive WHERE store_id=$1)`, id, owner, at)
 	return tag.RowsAffected() == 1, err
 }

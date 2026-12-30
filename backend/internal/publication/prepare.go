@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -36,6 +37,7 @@ type Rule struct {
 }
 
 type Attribute struct {
+	ValueID   string  `json:"value_id,omitempty"`
 	ID        string  `json:"id"`
 	Values    []Value `json:"values,omitempty"`
 	ValueName string  `json:"value_name,omitempty"`
@@ -54,7 +56,28 @@ type Variant struct {
 	Attributes  []Attribute
 }
 
+// Warranty is an explicit choice for new UPs. A nil selection preserves platform defaults.
+type Warranty struct {
+	Type string `json:"type"`
+	Days int    `json:"days,omitempty"`
+}
+
+func (w *Warranty) Valid() bool {
+	if w == nil {
+		return true
+	}
+	switch w.Type {
+	case "none":
+		return w.Days == 0
+	case "seller", "factory":
+		return w.Days > 0 && w.Days <= 36500
+	default:
+		return false
+	}
+}
+
 type Input struct {
+	Warranty   *Warranty
 	Copy       Copy
 	CategoryID string
 	Target     Target
@@ -70,6 +93,61 @@ type Prepared struct {
 	Variants []ExpectedVariant
 	Target   Target
 	Copy     Copy
+}
+
+// JoinSites preserves one UP per SKU. Only site-local fields may differ.
+func JoinSites(plans []Prepared) ([]byte, error) {
+	var items []up
+	for i, p := range plans {
+		var rows []up
+		data := p.Body
+		if p.Path == SinglePath {
+			data = append(append([]byte{'['}, data...), ']')
+		}
+		if json.Unmarshal(data, &rows) != nil || len(rows) == 0 || (i > 0 && len(rows) != len(items)) {
+			return nil, fmt.Errorf("invalid publication items")
+		}
+		if i == 0 {
+			items = rows
+			continue
+		}
+		for j, row := range rows {
+			dest := row.Sites
+			row.Sites = items[j].Sites
+			if !reflect.DeepEqual(row, items[j]) {
+				return nil, fmt.Errorf("各站点的商品资料或获批图片不一致")
+			}
+			items[j].Sites = append(items[j].Sites, dest...)
+		}
+	}
+	if len(items) == 1 {
+		return json.Marshal(items[0])
+	}
+	return json.Marshal(items)
+}
+
+// AdditionalSite builds only the destination sales conditions from the frozen SKU.
+func AdditionalSite(body []byte, sku, target, listingType string) ([]byte, error) {
+	if len(body) > 0 && body[0] != '[' {
+		body = append(append([]byte{'['}, body...), ']')
+	}
+	var rows []up
+	if err := json.Unmarshal(body, &rows); err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		for _, attr := range row.Attributes {
+			if attr.ID != "SELLER_SKU" || attr.ValueName != sku {
+				continue
+			}
+			for _, d := range row.Sites {
+				if d.ID == target && d.ListingType == listingType && d.Logistic == "remote" && moneyPattern.MatchString(row.NetProceeds.String()) {
+					return json.Marshal(map[string]any{"sites_to_sell": []map[string]any{{"site_id": target, "logistic_type": d.Logistic, "listing_type_id": d.ListingType, "net_proceeds": row.NetProceeds}}})
+				}
+			}
+		}
+	}
+	return nil, fmt.Errorf("missing destination")
 }
 
 type site struct {
@@ -98,6 +176,7 @@ type up struct {
 	Pictures    []picture   `json:"pictures"`
 	Attributes  []Attribute `json:"attributes"`
 	Sites       []site      `json:"sites_to_sell"`
+	SaleTerms   []Attribute `json:"sale_terms,omitempty"`
 }
 
 var (
@@ -117,6 +196,23 @@ func textOK(s string, max int) bool {
 // Prepare uses one normalized input for both create endpoints. It does not
 // read or mutate DB state, upload images, make HTTP calls, or invent defaults.
 func Prepare(in Input) (Prepared, error) {
+	if !in.Warranty.Valid() {
+		return Prepared{}, fmt.Errorf("请选择有效的保修类型和 1 至 36500 天的期限；无保修不填期限")
+	}
+	var saleTerms []Attribute
+	if w := in.Warranty; w != nil {
+		id := "6150835"
+		switch w.Type {
+		case "seller":
+			id = "2230280"
+		case "factory":
+			id = "2230279"
+		}
+		saleTerms = []Attribute{{ID: "WARRANTY_TYPE", ValueID: id}}
+		if w.Days > 0 {
+			saleTerms = append(saleTerms, Attribute{ID: "WARRANTY_TIME", ValueName: fmt.Sprintf("%d days", w.Days)})
+		}
+	}
 	t := in.Target
 	if t.Mode != "standard_up" || t.Pricing != "net_proceeds" || t.Logistic != "remote" ||
 		!sitePattern.MatchString(t.Site) || (t.ListingType != "gold_pro" && t.ListingType != "gold_special") {
@@ -185,7 +281,7 @@ func Prepare(in Input) (Prepared, error) {
 		attrs := make(map[string]Attribute, len(v.Attributes)+1)
 		for _, a := range v.Attributes {
 			rule, known := rules[a.ID]
-			if !known || a.ID == "SELLER_SKU" || a.ValueName != "" || len(a.Values) != 1 {
+			if !known || a.ID == "SELLER_SKU" || a.ValueName != "" || a.ValueID != "" || len(a.Values) != 1 {
 				return Prepared{}, fmt.Errorf("unsupported attribute %s", a.ID)
 			}
 			if _, exists := attrs[a.ID]; exists {
@@ -227,6 +323,10 @@ func Prepare(in Input) (Prepared, error) {
 		seenChildren[child] = true
 		ordered := make([]Attribute, 0, len(attrs))
 		for _, a := range attrs {
+			if a.ID == "SIZE_GRID_ID" || a.ID == "SIZE_GRID_ROW_ID" || a.ID == "SIZE" && attrs["SIZE_GRID_ID"].ID != "" {
+				a.ValueID, a.ValueName = a.Values[0].ID, a.Values[0].Name
+				a.Values = nil
+			}
 			ordered = append(ordered, a)
 		}
 		sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
@@ -234,7 +334,7 @@ func Prepare(in Input) (Prepared, error) {
 			FamilyName: in.Copy.FamilyName, CategoryID: in.CategoryID, Currency: "USD",
 			NetProceeds: json.Number(v.NetProceeds), Quantity: *v.Quantity,
 			Description: description{PlainText: in.Copy.Description}, Pictures: pics, Attributes: ordered,
-			Sites: []site{destination},
+			Sites: []site{destination}, SaleTerms: saleTerms,
 		})
 		expected = append(expected, ExpectedVariant{Key: v.Key, SKU: v.SKU})
 	}

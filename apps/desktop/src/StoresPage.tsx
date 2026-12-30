@@ -362,7 +362,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   return (
     <section className="stores-page" aria-label="美客多店铺管理">
       <div className="page-heading">
-        <div><h1>店铺管理</h1><p>连接 Mercado Libre Global Selling 卖家账号。采集箱不需要店铺授权。</p></div>
+        <div><h1>店铺管理</h1><p>采集商品无需授权店铺。</p></div>
         <div className="store-actions">
           <button type="button" className="refresh-button" onClick={() => void reload(true)} disabled={loading || busy || savingAliasId !== null}>刷新店铺</button>
           <button type="button" className="primary-button" onClick={() => void authorize()} disabled={busy || savingAliasId !== null}>添加美客多店铺</button>
@@ -374,7 +374,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
       {authorizationURL && (
         <div className="store-link-panel">
           <strong>Mercado Libre 官方授权链接</strong>
-          <p>在浏览器中确认当前登录的是希望绑定的卖家账号。链接包含一次性授权 state，有效期约 10 分钟，请勿公开分享。</p>
+          <p>请在浏览器确认卖家账号。授权链接仅限使用一次，约 10 分钟内有效，请勿分享。</p>
           <div className="store-actions">
             <a href={authorizationURL} target="_blank" rel="noopener noreferrer">打开官方授权页面</a>
             <button type="button" className="refresh-button" onClick={() => void copyURL()}>复制链接</button>

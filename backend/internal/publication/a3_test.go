@@ -108,3 +108,15 @@ func TestCreateHintsPreservePartialIDs(t *testing.T) {
 		t.Fatalf("single response not recognized: %+v %v", one, err)
 	}
 }
+
+func TestSiteFailures(t *testing.T) {
+	scope := ReadbackScope{ParentSellerID: "100", SiteSellerID: "200", Site: "MLM", Logistic: "remote"}
+	p := Prepared{Path: SinglePath, Variants: []ExpectedVariant{{SKU: "A"}}}
+	const row = `{"seller_id":100,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[`
+	const dest = `{"site_id":"MLM","error":{"status":400,"error":"validation_error"}}`
+	for _, invalid := range []string{"", dest + "," + dest, strings.Replace(dest, "400", "500", 1), strings.Replace(dest, "validation_error", "conflict", 1), strings.Replace(dest, "{", `{"item_id":"MLM1",`, 1), strings.Replace(dest, "MLM", "MLB", 1)} {
+		if len(SiteFailures(p, scope, []byte(row+invalid+"]}"))) != 0 {
+			t.Errorf("unsafe retry %s", invalid)
+		}
+	}
+}

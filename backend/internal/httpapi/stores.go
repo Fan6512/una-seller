@@ -557,6 +557,31 @@ func (a storeAPI) storeAction(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	if len(listingSyncParts) == 4 && listingSyncParts[1] == "published-listings" && (listingSyncParts[3] == "action" || listingSyncParts[3] == "picture") {
+		owner, ok := a.requireOwner(w, r)
+		if !ok {
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		if r.Method != http.MethodPost {
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		var in meli.ListingAction
+		limit := int64(256 << 10)
+		upload := listingSyncParts[3] == "picture"
+		if upload {
+			limit = 8 << 20
+		}
+		d := json.NewDecoder(http.MaxBytesReader(w, r.Body, limit))
+		d.DisallowUnknownFields()
+		if d.Decode(&in) != nil || d.Decode(new(any)) != io.EOF || upload != (in.Kind == "upload") {
+			writeError(w, 400, "invalid listing action")
+			return
+		}
+		writeJSON(w, 200, a.service.ApplyListingAction(r.Context(), owner, listingSyncParts[0], listingSyncParts[2], in))
+		return
+	}
 	priceAutomationParts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/v1/stores/"), "/")
 	if len(priceAutomationParts) == 4 && priceAutomationParts[0] != "" &&
 		priceAutomationParts[1] == "published-listings" && priceAutomationParts[2] != "" &&
@@ -903,7 +928,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			case errors.Is(err, meli.ErrSiteNotAuthorized):
 				writeListingError(w, http.StatusForbidden, "listing_site_unverified", "store marketplaces are not verified")
 			case errors.Is(err, meli.ErrListingAuthorizationChanged):
-				writeListingError(w, http.StatusConflict, "listing_scope_changed", "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化")
+				writeListingError(w, http.StatusConflict, "listing_scope_changed", "店铺站点或卖家映射已变化，请刷新后按新站点继续同步")
 			case errors.Is(err, meli.ErrReauthorizationRequired):
 				writeListingError(w, http.StatusConflict, "listing_reauthorization", "store needs reauthorization")
 			case errors.Is(err, meli.ErrRefreshUnknown):
@@ -913,7 +938,15 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 			}
 			return
 		}
-		runID, err := a.service.StartListingInitialization(r.Context(), owner, store)
+		start := a.service.StartListingInitialization
+		if query.Has("resume") {
+			if query.Get("resume") != "1" {
+				writeError(w, http.StatusBadRequest, "invalid resume flag")
+				return
+			}
+			start = a.service.ResumeListingInitialization
+		}
+		runID, err := start(r.Context(), owner, store)
 		switch {
 		case err == nil:
 			state := "queued"
@@ -928,7 +961,7 @@ func (a storeAPI) publishedListingSync(w http.ResponseWriter, r *http.Request, o
 		case errors.Is(err, meli.ErrSiteNotAuthorized):
 			writeListingError(w, http.StatusForbidden, "listing_site_unverified", "store marketplaces are not verified")
 		case errors.Is(err, meli.ErrListingAuthorizationChanged):
-			writeListingError(w, http.StatusConflict, "listing_scope_changed", "店铺站点/卖家映射已变化，请等待旧任务结束后重新初始化")
+			writeListingError(w, http.StatusConflict, "listing_scope_changed", "店铺站点或卖家映射已变化，请刷新后按新站点继续同步")
 		case errors.Is(err, meli.ErrReauthorizationRequired):
 			writeListingError(w, http.StatusConflict, "listing_reauthorization", "store needs reauthorization")
 		case errors.Is(err, meli.ErrRefreshUnknown):

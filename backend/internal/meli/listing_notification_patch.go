@@ -49,7 +49,7 @@ func listingNoticeScope(auth AuthorizedStore, n marketplaceStatusNotice) string 
 	return scope
 }
 
-func writeListingNoticePatch(ctx context.Context, tx notifications.LocalWriter, job notifications.Job, n marketplaceStatusNotice, auth AuthorizedStore) error {
+func writeListingNoticePatch(ctx context.Context, tx notifications.LocalWriter, job notifications.Job, n marketplaceStatusNotice, auth AuthorizedStore, refresh bool) error {
 	scope := listingNoticeScope(auth, n)
 	var currentMarkets, currentToken []byte
 	var enabled bool
@@ -83,6 +83,22 @@ func writeListingNoticePatch(ctx context.Context, tx notifications.LocalWriter, 
 	}
 	if err != nil {
 		return err
+	}
+	if refresh {
+		// A newer event fences any in-flight fetch. Duplicate events cannot
+		// reset the retry budget or reopen a completed refresh.
+		_, err = tx.Exec(ctx, `INSERT INTO app.meli_order_listing_backfills AS b
+        (store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id,listing_id,refresh_after)
+        VALUES($1,$2,$3,$4,$5,$6,$7,$8)
+        ON CONFLICT(store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id,listing_id)
+        DO UPDATE SET refresh_after=EXCLUDED.refresh_after,state='queued',failures=0,error_code='',
+        next_due_at=CASE WHEN b.state='retry_wait' THEN b.next_due_at ELSE clock_timestamp() END,
+        lease_token=NULL,lease_until=NULL,finished_at=NULL,updated_at=clock_timestamp()
+        WHERE b.refresh_after IS NULL OR b.refresh_after<EXCLUDED.refresh_after`,
+			job.StoreID, job.OwnerID, job.ParentSellerID, n.site, scope, n.seller, n.id, n.updated)
+		if err != nil {
+			return err
+		}
 	}
 	mapping := listingNoticeMapping(currentMarkets)
 	patch := listingNoticePatch{Logistics: scope, Mapping: mapping, Fields: map[string]listingNoticeField{}}

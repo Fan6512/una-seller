@@ -69,6 +69,7 @@ const catalogPages=[];
 let catalogInitPosts=0;
 let catalogChildState="completed";
 let catalogParentState="completed";
+let catalogScopesChanged=false;
 let catalogCountFailure=false;
 let catalogOverrideTotal=null;
 let catalogFallbackFailure=false;
@@ -184,10 +185,10 @@ window.fetch = (path, options) => {
         processed:catalogChildProcessed,saved:catalogChildProcessed,partial:catalogChildState==="completed"?1:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
     }
     if(catalogPaginationFixture&&!searchParams.get("site")) {
-      if(options.method==="POST")catalogInitPosts++;
+      if(options.method==="POST"){assert(searchParams.get("resume")==="1","remap requested a full restart");catalogInitPosts++;catalogScopesChanged=false;}
       if(catalogParentState==="idle")return Promise.resolve(Response.json({},{status:404}));
       const active=catalogParentState==="running",failed=catalogParentState==="failed",review=catalogParentState==="needs_review";
-      return Promise.resolve(Response.json({id:"completed-run",state:catalogParentState,total_scopes:1,completed_scopes:active||failed||review?0:1,active_scopes:active?1:0,
+      return Promise.resolve(Response.json({id:"completed-run",state:catalogParentState,scopes_changed:catalogScopesChanged,total_scopes:1,completed_scopes:active||failed||review?0:1,active_scopes:active?1:0,
         needs_review_scopes:review?1:0,failed_scopes:failed?1:0,total:2,discovered:2,processed:active?1:2,saved:active?1:2,partial:1,skipped:0,
         items:[{id:"completed-child",state:catalogParentState,site_id:"MLB",logistic_type:"remote",total:2,discovered:2,scan_complete:true,processed:active?1:2,saved:active?1:2,partial:1,skipped:0,error_code:failed?"listing_platform_unavailable":""}]}));
     }
@@ -331,7 +332,7 @@ window.fetch = (path, options) => {
     purchaseFilters.push(filter);
     const status = searchParams.get("status") ?? "";
     statusReads.push(status);
-    const linked = { ...order, order_id: "103", shipment_id: "",
+    const linked = { ...order, order_id: "103", shipment_id: "", expected_margin_percent: "-12.5",
       purchase_order_id: "12345678", purchase_cost_cny: "16",
       ...(distinctImageItems ? { order_items: [{ ...order.order_items[0], item_id: "MLB702" }] } : {}) };
     const rows = (filter === "linked" ? [linked] : filter === "unlinked" ? [order] : [order, linked])
@@ -510,6 +511,9 @@ try {
     .find((item) => item.textContent === label);
   await waitFor(() => filter("待关联"), "purchase filter unavailable");
   await waitFor(() => document.querySelector(".orders-product-title")?.title?.includes("Color:Red"), "original title missing official variation");
+  const margins = () => [...document.querySelectorAll(".orders-money-cell .orders-margin")];
+  assert(margins()[0]?.textContent.includes("待核算") && margins()[1]?.textContent.includes("-12.5%") &&
+    margins()[1].dataset.loss === "true" && expectedProfitReads === 0, "margin must be scoped to each row without detail requests");
   assert(getComputedStyle(document.querySelector(".orders-product-title")).cursor === "default", "title retained help/question cursor");
   stage("original-image-copy");
   // Exercise the actual menu and PNG transformation without external traffic.
@@ -585,7 +589,9 @@ try {
         throw error;
       }
     },writeText:async value=>copiedText.push(value)});
-    openImageMenu();trace("original-copy:click",menuAction("复制主图原图").disabled?"disabled":"enabled");
+    openImageMenu();
+    await waitFor(()=>menuAction("复制主图原图"),"original image menu did not open");
+    trace("original-copy:click",menuAction("复制主图原图").disabled?"disabled":"enabled");
     flushSync(()=>menuAction("复制主图原图").click());
     trace("original-copy:dispatched");
     await waitFor(()=>copiedSizes.length===1&&!document.querySelector(".orders-image-menu"),"verified original not copied");
@@ -624,9 +630,12 @@ try {
   assert(!orderVariationText({variation_id:"123",variation_attributes:[],cached_variation_attributes:[{name:"Color",value_name:"Blue"}]}).includes("Blue"),"explicit empty direct evidence overridden");
   const originalLine = {...order.order_items[0]};
   const refreshRows = () => [...document.querySelectorAll(".orders-heading-actions button")].find(btn => btn.textContent === "刷新订单");
+  order.expected_margin_percent = "0.0";
   order.order_items[0] = {...originalLine, title:"Long official title ".repeat(40)};
   flushSync(() => refreshRows().click());
   await waitFor(() => document.querySelector(".orders-product-title")?.textContent.includes("Long official title"), "long title fixture not loaded");
+  assert(margins()[0]?.textContent.includes("0.0%") && margins()[0].dataset.loss === "false", "real zero margin must remain visible");
+  delete order.expected_margin_percent;
   const visibleSpec = document.querySelector(".orders-product-spec"), titleNode = document.querySelector(".orders-product-title");
   assert(visibleSpec?.textContent === "Color:Red" && visibleSpec.parentElement===titleNode.parentElement && !titleNode.contains(visibleSpec) &&
     visibleSpec.getBoundingClientRect().height>0 && !titleNode.textContent.includes("Color:Red"), "long title swallowed or duplicated its specification");
@@ -1582,6 +1591,14 @@ try {
   await waitFor(()=>document.querySelector(".published-cover-button:not(:disabled)")&&!listingSearchInput().value,"clear pending search");
   assert(catalogInitPosts===0,"search dispatched unexpected sync");
   stage("listing-editor-and-import");
+  const chooseView = text => flushSync(() => [...document.querySelectorAll(".published-browser-toolbar label")]
+    .find(label => label.textContent.trim() === text).querySelector("input").click());
+  chooseView("刊登视图");
+  const listingRow = document.querySelector('.published-wall[data-layout="rows"] .published-cover-button');
+  assert(["MLB123", "USD 12.00", "库存 10", "在售 · 平台警告"].every(value => listingRow?.textContent.includes(value)), "cached listing row missing");
+  chooseView("图片墙");
+  assert(document.querySelector('.published-wall[data-layout="grid"] .published-cover-button'), "listing gallery missing");
+  chooseView("家族视图");
   // Resume regular legacy fixture for the remaining interaction regressions.
 
   assert(document.querySelectorAll('select[aria-label="刊登店铺"]').length === 1 &&
@@ -1589,7 +1606,8 @@ try {
   flushSync(() => document.querySelector(".published-cover-button").click());
   await waitFor(() => document.querySelector("textarea.published-edit-textarea"), "listing editor not mounted");
   const platformState=()=>document.querySelector(".published-state");
-  assert(platformState()?.textContent.includes("在售")&&document.body.textContent.includes("warning"),"platform lifecycle state missing");
+  assert(platformState()?.textContent.includes("在售 · 平台警告") && !platformState().hasAttribute("title") &&
+    !document.querySelector(".published-detail-header").textContent.includes("子状态"), "expected localized platform status only");
   const retryDescription=()=>[...document.querySelectorAll("button")].find(b=>b.textContent==="仅重试描述读取");
   await waitFor(()=>retryDescription(),"description read failure not independently retryable");
   assert(platformState()?.textContent.includes("在售"),"description read failure changed platform status");
@@ -1760,6 +1778,28 @@ try {
   await waitFor(()=>document.querySelector(".orders-empty")&&storeSettingsButton(),"order empty recovery missing");
   flushSync(()=>storeSettingsButton().click());
   assert(storeSettingsNav===6,"order empty action did not navigate");
+  stage("listing-binding-restore");
+  stores[0].marketplaces_status="verified";
+  await listStores(true);
+  cloudHiddenSites=[];
+  siteSession++;
+  catalogPaginationFixture=true;catalogParentState="running";catalogChildState="running";
+  renderShell("published", true);
+  await waitFor(()=>document.querySelector('select[aria-label="刊登店铺"]')?.value&&
+    document.querySelector(".published-cover-button:not(:disabled)")&&scopeBar()?.querySelector("[role=progressbar]"),
+    "original binding fixture did not load");
+  const remappedStore=stores.find(item=>item.id===document.querySelector('select[aria-label="刊登店铺"]').value);
+  const oldMarkets=remappedStore.marketplaces;
+  const beforeRemap=document.querySelector(".published-cover-button");
+  remappedStore.marketplaces=oldMarkets.map(market=>({...market,user_id:"987654321"}));
+  catalogParentState="running";catalogScopesChanged=true;
+  await listStores(true);
+  await waitFor(()=>catalogButton("按新站点继续同步")&&!catalogButton("按新站点继续同步").disabled,
+    "archived running task disabled current-site recovery");
+  await waitFor(()=>document.querySelector(".published-cover-button")&&document.querySelector(".published-cover-button")!==beforeRemap,
+    "old marketplace seller's loaded view remained mounted");
+  flushSync(()=>catalogButton("按新站点继续同步").click());
+  await waitFor(()=>catalogInitPosts===1&&catalogButton("初始化中")?.disabled,"remapped initialization did not resume exactly once");
   root.unmount();
   } else {
   document.documentElement.classList.add("una-desktop-toolbar-document");

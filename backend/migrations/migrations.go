@@ -191,6 +191,39 @@ var storeUnbindSQL string
 //go:embed 0061_product_number_archive.sql
 var productNumberArchiveSQL string
 
+//go:embed 0062_store_publication_rules.sql
+var storePublicationRulesSQL string
+
+//go:embed 0063_size_chart_uploads.sql
+var sizeChartUploadsSQL string
+
+//go:embed 0064_publication_sites.sql
+var publicationSitesSQL string
+
+//go:embed 0065_publication_skips.sql
+var publicationSkipsSQL string
+
+//go:embed 0066_publication_jobs.sql
+var publicationJobsSQL string
+
+//go:embed 0067_publication_verification.sql
+var publicationVerificationSQL string
+
+//go:embed 0068_publication_category.sql
+var publicationCategorySQL string
+
+//go:embed 0069_listing_continuity.sql
+var listingContinuitySQL string
+
+//go:embed 0070_listing_actions.sql
+var listingActionsSQL string
+
+//go:embed 0071_listing_binding_archive.sql
+var listingBindingArchiveSQL string
+
+//go:embed 0072_publication_batch_seals.sql
+var publicationBatchSealsSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -464,6 +497,39 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, productNumberArchiveSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply product number and archive: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, storePublicationRulesSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply store publication rules: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, sizeChartUploadsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply size chart uploads: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationSitesSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication sites: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationSkipsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication skips: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationJobsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication jobs: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationVerificationSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication verification: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationCategorySQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication category retry: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, listingContinuitySQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply listing continuity: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, listingActionsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply listing actions: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, listingBindingArchiveSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply listing binding archive: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, publicationBatchSealsSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply publication batch seals: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

@@ -112,6 +112,7 @@ export type ListingSyncTask = {
   saved: number;
   partial: number;
   skipped: number;
+  snapshot_rejected?: number;
   needs_review?: number;
   error_code: string;
   updated_at: string;
@@ -134,6 +135,7 @@ export type ListingInitializationStatus = {
   saved: number;
   partial: number;
   skipped: number;
+  snapshot_rejected?: number;
   created_at: string;
   items: ListingSyncTask[];
 };
@@ -647,8 +649,13 @@ export function listStores(fresh = false): Promise<StoreConnection[]> {
     if (session.storesRevision !== revision) return listStores();
     for (const previous of session.stores?.items ?? []) {
       const latest = items.find((item) => item.id === previous.id);
-      if (!latest || ((previous.status === "connected" || previous.status === "token_expired") &&
-        latest.status !== "connected" && latest.status !== "token_expired")) {
+      if (!latest || previous.seller_id !== latest.seller_id || previous.marketplaces_status !== latest.marketplaces_status ||
+        previous.marketplaces.length !== latest.marketplaces.length ||
+        previous.marketplaces.some((market) => !latest.marketplaces.some((next) =>
+          next.site_id === market.site_id && next.logistic_type === market.logistic_type &&
+          String(next.user_id) === String(market.user_id))) ||
+        ((previous.status === "connected" || previous.status === "token_expired") &&
+          latest.status !== "connected" && latest.status !== "token_expired")) {
         invalidateListingPages(previous.id, lifetime);
       }
       if (!latest || latest.status === "disconnected") session.unconfirmedChecks.delete(previous.id);

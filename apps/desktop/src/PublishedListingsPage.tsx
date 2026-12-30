@@ -95,6 +95,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   const marketKey = (market: StoreMarketplace) => market.site_id + ":" + market.logistic_type;
   const scopeValue = resolvePublishedScope(verifiedMarkets.map(marketKey), markets.map(marketKey), scope,
     editing && editing.store === store?.id ? editing.scope : "");
+  const scopeSeller = verifiedMarkets.find(market => marketKey(market) === scopeValue)?.user_id;
   const pinnedMarket = scopeValue && !markets.some(market => marketKey(market) === scopeValue)
     ? verifiedMarkets.find(market => marketKey(market) === scopeValue) : undefined;
   function onDirtyChange(dirty: boolean) {
@@ -105,7 +106,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   }
   return <div className="published-page">
     <div className="page-heading">
-      <div><h1>已刊登商品</h1><p>按站点管理已同步的商品与 SKU</p></div>
+      <h1>已刊登商品</h1>
     </div>
     <StoreSitePreferenceStatus />
     {copyBatchEnabled&&copyTaskStore&&<CopyBatchActions store={copyTaskStore} disabled={installingUpdate||hasUnsaved()}
@@ -142,7 +143,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
         beginSync={beginSync} installingUpdate={installingUpdate}
         allowDiscard={allowDiscard} hasUnsaved={hasUnsaved} />
       {scopeValue
-        ? <ListingScope key={store.id + ":" + scopeValue} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
+        ? <ListingScope key={store.id + ":" + scopeValue + ":" + scopeSeller} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} storePaused={store.operations_enabled===false} allowDiscard={allowDiscard}
             onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
         : <div className="published-empty"><p>{verifiedMarkets.length ? "该店铺没有显示的站点，可在店铺管理中重新打开。" : "该店铺尚无已验证的站点，请检查站点关联。"}</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
@@ -170,8 +171,10 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
   const [notice, setNotice] = useState("");
   const path = "/api/v1/stores/" + encodeURIComponent(store.id) + "/published-listings/sync";
   const verified = store.marketplaces_status === "verified" && markets.length > 0;
-  const active = status?.state === "queued" || status?.state === "running" || status?.state === "retry_wait";
-  const needsReview = status?.state === "needs_review";
+  const mappingKey = markets.map(market => [market.site_id, market.logistic_type, market.user_id].join(":")).sort().join("|");
+  const scopesChanged = status?.scopes_changed === true;
+  const active = !scopesChanged && (status?.state === "queued" || status?.state === "running" || status?.state === "retry_wait");
+  const needsReview = !scopesChanged && status?.state === "needs_review";
 
   useEffect(() => {
     if (!verified) {
@@ -215,12 +218,12 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
       if (timer) clearTimeout(timer);
       controller?.abort();
     };
-  }, [path, refresh, store.id, verified]);
+  }, [path, refresh, store.id, verified, mappingKey]);
 
   async function start() {
     if (store.operations_enabled===false || busy || !verified || active || needsReview || installingUpdate) return;
     if (hasUnsaved() && !allowDiscard()) return;
-    if (status && !window.confirm("这将重新扫描当前店铺全部 " + markets.length +
+    if (status && !scopesChanged && !window.confirm("这将重新扫描当前店铺全部 " + markets.length +
       " 个已验证站点/物流范围，并更新本地商品数据。已保存的商品不会删除。确认重新初始化全部站点吗？")) return;
     const finish = beginSync();
     if (!finish) return;
@@ -228,7 +231,7 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
     setError("");
     setNotice("");
     try {
-      await storeRequest<{ run_id: string; state: string }>(path, "POST", undefined, true);
+      await storeRequest<{ run_id: string; state: string }>(scopesChanged ? path + "?resume=1" : path, "POST", undefined, true);
       setNotice("已提交 · 后台运行，关闭客户端不影响同步。");
       setRefresh(value => value + 1);
     } catch (e) {
@@ -271,9 +274,10 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
     <div className="published-sync-main">
       <div className="published-sync-heading">
         <h2>全店全站点初始化</h2>
-        <span className="published-sync-state">{stateLabel}</span>
+        <span className="published-sync-state">{scopesChanged ? "站点映射已变化" : stateLabel}</span>
         <span className="published-sync-context">{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</span>
         {!expanded&&!!status?.partial&&<span className="published-sync-attention">部分响应 {status.partial}</span>}
+        {!expanded&&!!status?.snapshot_rejected&&<span className="published-sync-attention">其中未采用快照 {status.snapshot_rejected}</span>}
         {!expanded&&!!status?.skipped&&<span className="published-sync-attention">跳过 {status.skipped}</span>}
       </div>
       {status && expanded && <>
@@ -286,8 +290,9 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
           <span>{progressLabel}</span>
           <span>保存 {status.saved}</span>
           {!!status.skipped && <span>跳过 {status.skipped}</span>}
+          {!!status.snapshot_rejected && <span>其中未采用快照 {status.snapshot_rejected}</span>}
           {!!status.partial && <span>部分响应 {status.partial}</span>}
-          {status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响同步</span>}
+          {!scopesChanged && status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响同步</span>}
           {!!status.needs_review_scopes && <span>待核实 {status.needs_review_scopes}</span>}
           {!!status.failed_scopes && <span>失败 {status.failed_scopes}</span>}
         </div>
@@ -299,11 +304,12 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
       <button className="primary-action" type="button" onClick={() => void start()}
         disabled={store.operations_enabled===false || !verified || installingUpdate || busy || loading || !!active || !!needsReview}>
         {busy ? "提交中…" : active ? "初始化中" : needsReview ? "等待核实" :
+          scopesChanged ? "按新站点继续同步" :
           status?.state === "completed" || status?.state === "failed" ? "重新初始化" : "开始全店同步"}
       </button>
     </div>
     {loading && <p className="published-sync-loading" role="status">读取进度…</p>}
-    {status?.scopes_changed && <p className="published-alert" role="alert">店铺站点映射已变化，当前进度属于旧范围。旧任务结束后，请按新映射重新初始化。</p>}
+    {status?.scopes_changed && <p className="published-alert" role="alert">店铺站点映射已变化，下方为历史进度。可按当前站点继续同步，已有断点会保留。</p>}
     {notice && <p role="status">{notice}</p>}
     {error && <p role="alert">{error}</p>}
     {expanded && status?.items?.length ? <ul className="published-initialization-sites">
@@ -347,6 +353,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
   const lastCountPath=useRef('');
   const [selectedId, setSelectedId] = useState("");
   const [mode, setMode] = useState<PublishedViewMode>("family");
+  const [listingGrid, setListingGrid] = useState(false);
   const [notice, setNotice] = useState("");
   const active = useRef(false);
   const lastCacheHitPath = useRef("");
@@ -555,10 +562,12 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
           task.state === "needs_review" ? "等待核实" : task.state === "retry_wait" ? "等待重试" :
             task.state === "queued" ? "排队中" : task.scan_complete ? "处理商品详情" : "扫描商品"}</strong>
         {!taskExpanded&&!!task.partial&&<span className="published-sync-attention">部分响应 {task.partial}</span>}
+        {!taskExpanded&&!!task.snapshot_rejected&&<span className="published-sync-attention">其中未采用快照 {task.snapshot_rejected}</span>}
         {!taskExpanded&&!!task.skipped&&<span className="published-sync-attention">跳过 {task.skipped}</span>}
         {taskExpanded&&<span>{task.scan_complete ? "处理 " + taskCounts!.processed : "发现 " + taskCounts!.discovered}
           {taskCounts!.total !== null ? "/" + taskCounts!.total : " 件"} · 保存 {task.saved}
           {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
+          {task.snapshot_rejected ? " · 其中未采用快照 "+task.snapshot_rejected : ""}
           {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>}
       </div>
       {taskExpanded&&taskPercent !== null && <div className="published-progress"
@@ -582,8 +591,8 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
       onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); countRequested.current=true;setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
     <form className="published-browser-toolbar" onSubmit={e=>{e.preventDefault();submitSearch(searchDraft);}}>
-      <label className="published-search"><span>搜索本站点全部已保存商品</span>
-        <Input type="search" aria-label="搜索本站点全部商品" value={searchDraft} onChange={e=>setSearchDraft(e.target.value)} maxLength={120} placeholder="商品 ID / 标题 / SKU" title="完整商品 ID 优先查找；仅查 SKU 可输入 sku:商品规格码" /></label>
+      <label className="published-search"><span className="una-visually-hidden">搜索本站点全部已保存商品</span>
+        <Input type="search" aria-label="搜索本站点全部商品" value={searchDraft} onChange={e=>setSearchDraft(e.target.value)} maxLength={120} placeholder="本站点 · 商品 ID / 标题 / SKU" title="完整商品 ID 优先查找；仅查 SKU 可输入 sku:商品规格码" /></label>
       <Button type="submit" disabled={busy}>搜索</Button>
       {(searchDraft||query)&&<Button type="button" disabled={busy} onClick={()=>submitSearch("")}>清空搜索</Button>}
       {page?.search_kind==="id"&&query&&<Button type="button" onClick={()=>submitSearch("sku:"+query)} disabled={busy}>按 SKU 查找同名编码</Button>}{query&&<span role="status">{page?.search_kind==="id"?"精确商品 ID":page?.search_kind==="sku"?"SKU 匹配":"匹配"}“{query}”{total!==null?` · ${total} 条${totalCurrent&&!taskActive?"":"（上次核实）"}`:""}</span>}
@@ -591,7 +600,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     {reading && <p role="status">{page ? "正在更新已保存商品…" : "正在读取已保存商品…"}</p>}
     {!reading && page?.items.length === 0 && <p>{query?"本站点已保存商品中没有匹配项。":"此范围暂无已保存商品。"}</p>}
     {!!page?.items.length && <PublishedListingView
-      key={pagePath} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
+      onUpdated={()=>{invalidateListingPages(store);setRevision(v=>v+1);}} key={pagePath} listingGrid={listingGrid} onGridChange={setListingGrid} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
       copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}
       allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}

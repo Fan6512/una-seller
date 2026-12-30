@@ -101,7 +101,7 @@ func (s *Service) checkPublicationCategory(ctx context.Context, owner, store str
 	case "allowed":
 		return nil
 	case "prohibited":
-		return PublicationInputError{errors.New(categoryRestrictionProhibited)}
+		return errProhibitedCategory
 	default:
 		return unknown
 	}

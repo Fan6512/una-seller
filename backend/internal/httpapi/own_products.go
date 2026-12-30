@@ -329,21 +329,31 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 		var input struct {
 			meli.PublicationConfirmation
-			Verify bool `json:"verify"`
+			Verify  bool   `json:"verify"`
+			Retry   string `json:"retry_request_id"`
+			Version *int   `json:"retry_version"`
 		}
-		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 32<<10))
 		dec.DisallowUnknownFields()
 		if dec.Decode(&input) != nil || dec.Decode(new(any)) != io.EOF {
 			writeError(w, 400, "invalid publication JSON")
 			return
 		}
 		var result meli.PublicationResult
-		if input.Verify {
-			if input.Revision != 0 || input.TitleMode != "" {
+		if (input.Retry != "") != (input.Version != nil) {
+			writeError(w, 400, "invalid retry version")
+			return
+		}
+		if input.Verify || input.Retry != "" {
+			if input.AllowPartial || input.Sites != nil || input.Verify && input.Retry != "" || input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil || input.Warranty != nil {
 				writeError(w, 400, "invalid verification request")
 				return
 			}
-			result, err = service.VerifyPublication(ctx, owner, p.ID, input.StoreID, input.Site)
+			if input.Verify {
+				result, err = service.VerifyPublication(ctx, owner, p.ID, input.StoreID, input.Site)
+			} else {
+				result, err = service.RetryPublicationSite(ctx, owner, p, input.StoreID, input.Site, input.Retry, *input.Version)
+			}
 		} else {
 			result, err = service.SubmitPublication(ctx, owner, p, input.PublicationConfirmation)
 		}
@@ -354,7 +364,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		case errors.As(err, &invalid):
 			writeError(w, 422, invalid.Error())
 		case errors.Is(err, meli.ErrPublicationConflict):
-			writeError(w, 409, "产品修订或目标已变化，请重新加载核对")
+			writeError(w, 409, "产品修订、店铺规则或目标已变化，请重新加载核对")
 		case errors.Is(err, meli.ErrStoreReadOnly):
 			writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已开启只读保护，禁止刊登", "code": "store_read_only"})
 		case errors.Is(err, meli.ErrStorePublicationDisabled):
@@ -402,4 +412,167 @@ func (a collectionAPI) publicationHistory(service *meli.Service) http.HandlerFun
 		}
 		writeJSON(w, 200, map[string]any{"records": records[:min(len(records), 50)], "more": len(records) > 50})
 	}
+}
+
+func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		if s == nil {
+			writeError(w, 503, "刊登服务不可用")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		switch r.Method {
+		case http.MethodGet:
+			offset, e := strconv.Atoi(r.URL.Query().Get("offset"))
+			if e != nil || offset < 0 || offset > 1000000 {
+				writeError(w, 400, "invalid offset")
+				return
+			}
+			jobs, e := s.PublicationJobs(ctx, owner, offset)
+			if e != nil {
+				writeError(w, 503, "读取刊登进度失败")
+				return
+			}
+			writeJSON(w, 200, map[string]any{"jobs": jobs})
+		case http.MethodPost:
+			if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
+				writeError(w, 403, "origin not allowed")
+				return
+			}
+			if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+				writeError(w, 415, "expected application/json")
+				return
+			}
+			var b meli.PublicationBatch
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&b) != nil || dec.Decode(new(any)) != io.EOF {
+				writeError(w, 400, "批次参数无效")
+				return
+			}
+			e := s.QueuePublication(ctx, owner, &b)
+			switch {
+			case errors.Is(e, meli.ErrPublicationAllBusy):
+				writeJSON(w, http.StatusOK, map[string]any{"batch_id": b.ID, "all_busy": true, "busy": b.Busy})
+				return
+			case errors.Is(e, meli.ErrPublicationAlreadyListed):
+				writeJSON(w, 200, map[string]any{"batch_id": b.ID, "all_skipped": true})
+				return
+			case errors.Is(e, meli.ErrPublicationWorkerDisabled):
+				writeError(w, 403, "后台刊登未启用，本次未提交")
+				return
+			case errors.Is(e, meli.ErrPublicationChartDraft):
+				writeError(w, 400, "请完成或取消未保存的尺码表后再提交")
+				return
+			}
+			if errors.Is(e, meli.ErrStoreReadOnly) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已开启只读保护，禁止刊登", "code": "store_read_only"})
+				return
+			}
+			if errors.Is(e, meli.ErrStoreNotFound) {
+				writeError(w, 403, "店铺授权不可用")
+				return
+			}
+			if errors.Is(e, meli.ErrStorePublicationDisabled) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已关闭允许刊登", "code": "store_publication_disabled"})
+				return
+			}
+			if errors.Is(e, meli.ErrStoreOperationsPaused) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已停用，禁止刊登", "code": "store_operations_paused"})
+				return
+			}
+			if errors.Is(e, meli.ErrPublicationConflict) {
+				writeError(w, 409, "批次或商品状态已变化，请刷新刊登进度")
+				return
+			}
+			if e != nil {
+				writeError(w, 503, "无法确认批次，请核实刊登进度")
+				return
+			}
+			writeJSON(w, 201, map[string]any{"batch_id": b.ID, "busy": b.Busy})
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeError(w, 405, "method not allowed")
+		}
+	}
+}
+
+func (a collectionAPI) publicationBatchReceipt(s *meli.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		if s == nil {
+			writeError(w, 503, "刊登服务不可用")
+			return
+		}
+		batch := r.URL.Query().Get("batch_id")
+		if !collections.ValidUserID(batch) {
+			writeError(w, 400, "批次编号无效")
+			return
+		}
+		closeUnregistered := r.Method == http.MethodPost
+		switch r.Method {
+		case http.MethodGet:
+		case http.MethodPost:
+			if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
+				writeError(w, 403, "origin not allowed")
+				return
+			}
+			if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+				writeError(w, 415, "expected application/json")
+				return
+			}
+			var confirmation *struct{}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&confirmation) != nil || confirmation == nil || dec.Decode(new(any)) != io.EOF {
+				writeError(w, 400, "批次核实参数无效")
+				return
+			}
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		receipt, err := s.PublicationBatchReceipt(ctx, owner, batch, closeUnregistered)
+		if err != nil {
+			writePublicationBatchReceiptError(w, err)
+			return
+		}
+		writeJSON(w, 200, receipt)
+	}
+}
+
+// SQLSTATE is diagnostic only. It never changes a failed read or commit
+// into a negative admission receipt, and raw database details stay private.
+func writePublicationBatchReceiptError(w http.ResponseWriter, err error) {
+	code := "PUBLICATION_RECEIPT_UNAVAILABLE"
+	message := "无法确认原批次，请保留本机回执"
+	if errors.Is(err, meli.ErrPublicationReceiptFence) {
+		code = "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"
+		message = "服务版本或数据库结构未就绪，请联系管理员核对统一升级；保留原批次"
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "42501":
+			code = "PUBLICATION_RECEIPT_ACCESS_UNAVAILABLE"
+			message = "服务当前无法安全核实原批次，请联系管理员检查服务配置；保留原批次"
+		case "42P01", "42703", "42883":
+			code = "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"
+			message = "服务版本或数据库结构未就绪，请联系管理员核对统一升级；保留原批次"
+		}
+	}
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": code, "error": message})
 }

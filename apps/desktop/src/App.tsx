@@ -28,6 +28,7 @@ import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMat
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
+import { PublicationOwner } from "./publicationReceipts";
 import PublicationHistory from "./PublicationHistory";
 import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
@@ -391,7 +392,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       }
       const state = closeGuardState.current;
       const dirty = (state.workspaceTab === "inbox" && state.draftDirty) ||
-        (state.workspaceTab === "products" && state.ownDirty) ||
+        state.ownDirty ||
         (state.workspaceTab === "groups" && state.groupDirty);
       const decision = closeRequestDecision({
         approving: state.approving,
@@ -466,10 +467,10 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   const registerGroupSave = useCallback((save: WorkbenchSaveAction | null) => {
     groupSaveAction.current = save;
   }, []);
+  const editingOwn=section==="history"||workspaceTab==="products";
   const requestLeave: WorkbenchLeaveRequest = (action, dirtyOverride) => {
     if (closeGuardState.current.approving || leaveGuard.phase() !== "idle") return;
-    const dirty = dirtyOverride ?? (workspaceTab === "inbox" ? draftDirtyRef.current
-      : workspaceTab === "products" ? ownDirtyRef.current : groupDirtyRef.current);
+    const dirty = dirtyOverride ?? (editingOwn ? ownDirtyRef.current : workspaceTab === "inbox" ? draftDirtyRef.current : groupDirtyRef.current);
     if (dirty) {
       leaveGuard.confirm({kind:"navigate",run:action});
       setLeaveError("");
@@ -510,8 +511,8 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
     }
     // Discard only after the requested navigation has actually succeeded.
     if (intent.kind === "navigate" && !saved) {
-      if (workspaceTab === "inbox") updateDraftDirty(false);
-      else if (workspaceTab === "products") updateOwnDirty(false);
+      if (editingOwn) updateOwnDirty(false);
+      else if (workspaceTab === "inbox") updateDraftDirty(false);
       else updateGroupDirty(false);
     }
     setLeaveDialogOpen(false);
@@ -561,8 +562,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
   };
   const saveAndLeave = async () => {
     if (closeGuardState.current.approving || leaveGuard.phase() !== "confirming" || !leaveGuard.hasPending()) return;
-    const save = workspaceTab === "inbox" ? inboxSaveAction.current
-      : workspaceTab === "products" ? ownSaveAction.current : groupSaveAction.current;
+    const save = editingOwn ? ownSaveAction.current : workspaceTab === "inbox" ? inboxSaveAction.current : groupSaveAction.current;
     if (!save) {
       setLeaveError("编辑器尚未准备好保存，请稍后重试或取消离开。");
       return;
@@ -809,7 +809,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             onOpenAfterSales={conversation => requestLeave(() => { setOrderConversation({scope:conversation,intent:{consumed:false}}); setSection("afterSales"); })} /></div>}
         {section === "published" ? <div hidden={settings} data-motion-view="true"><PublishedListingsPage beginSync={beginSync} installingUpdate={updates.phase === "installing"} visible={!settings}
             copyTaskStore={copyTasks} onOpenOwnProduct={openOwnProduct} onOpenStoreSettings={openStoreSettings} /></div>
-          : section === "history" ? (!settings && <PublicationHistory key={accountId} open={openOwnProduct}/>)
+          : section === "history" ? (!settings && <PublicationHistory key={accountId} open={openOwnProduct} editor={{onDirtyChange:updateOwnDirty,onRegisterSave:registerOwnSave,onRequestLeave:requestLeave,copyTaskStore:copyTasks}}/>)
           : section === "orders" ? null
           : section === "operations" ? (!settings && <OperationsPage onNavigate={target => requestLeave(() => setSection(target))} availableVersion={updates.update?.version ?? null} />)
           : section === "afterSales" ? (!settings && <AfterSalesPage initialConversation={orderConversation?.scope} initialOpenIntent={orderConversation?.intent} />)
@@ -829,7 +829,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
           </>}
         </div>
         {workspaceTab==="products"
-          ? <OwnProductsPage onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
+          ? <OwnProductsPage onViewRecords={()=>requestLeave(()=>setSection("history"))} onDirtyChange={updateOwnDirty} onRegisterSave={registerOwnSave} onRequestLeave={requestLeave} copyTaskStore={copyTasks}
               initialSelectedId={initialOwnProductId} onInitialSelectionHandled={()=>setInitialOwnProductId(null)} />
           : workspaceTab==="groups"
             ? <ProductGroupsPage onDirtyChange={updateGroupDirty} onRegisterSave={registerGroupSave} onRequestLeave={requestLeave} headerActions={groupHeaderActions} />
@@ -1007,9 +1007,9 @@ export default function App() {
     return <div className="login-page"><div className="loading-state" role="status"><span className="spinner" />正在恢复登录…</div></div>;
   }
   if (!session) return <Login notice={loginNotice} onSignedIn={next => { setLoginNotice(""); setSession(next); }} />;
-  return <AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
+  return <PublicationOwner.Provider value={session.user.id}><AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
     updates={updates} beginSync={beginSync} syncCount={syncCount} onLogout={() => {
     setSession(null);
     void signOut();
-  }} />;
+  }} /></PublicationOwner.Provider>;
 }

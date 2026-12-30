@@ -41,7 +41,7 @@ export function dashboardNumeric(value: string | null | undefined): number | nul
 }
 
 export function dashboardCards(metrics: DashboardMetrics | undefined, available: boolean, truncated: boolean) {
-  const unavailable = truncated ? "超过有界汇总上限，请缩小筛选" : !available ? "当前范围尚无可用摘要" : "";
+  const unavailable = truncated ? "记录过多，请缩小范围" : !available ? "暂无可用数据" : "";
   const m = unavailable ? undefined : metrics;
   const orders = dashboardCount(m?.order_count);
   const coverage = (count: number | undefined) => "已核实 " + dashboardCount(count) + "/" + orders + " 笔";

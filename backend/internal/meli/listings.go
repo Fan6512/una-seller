@@ -77,10 +77,18 @@ func listingScopeFromReader(ctx context.Context, q copyTaskReader, owner, store 
 		if err := json.Unmarshal(row.marketsJSON, &markets); err != nil {
 			return row, "", err
 		}
+		var child string
 		for _, market := range markets {
-			if market.SiteID == scope.Site && market.LogisticType == scope.Logistic {
-				return row, market.UserID.String(), nil
+			if market.SiteID != scope.Site || market.LogisticType != scope.Logistic {
+				continue
 			}
+			if child != "" || !sellerID.MatchString(market.UserID.String()) {
+				return row, "", ErrSiteNotAuthorized
+			}
+			child = market.UserID.String()
+		}
+		if child != "" {
+			return row, child, nil
 		}
 	}
 	return row, "", ErrSiteNotAuthorized
@@ -184,7 +192,7 @@ func (s *Service) listPublishedFiltered(ctx context.Context, owner, store string
         CASE WHEN $12::boolean THEN (
           SELECT count(*) FROM app.meli_published_listings l
           WHERE (l.store_id,l.site_id,l.logistic_type)=($1::uuid,$3,$4)
-          AND l.details->>'seller_id'=$9`+predicate+`
+          AND l.seller_id=$9`+predicate+`
         ) END
       FROM app.meli_store_connections c
       LEFT JOIN app.meli_listing_syncs sync ON (sync.store_id,sync.site_id,sync.logistic_type,sync.seller_id)=(c.id,$3,$4,$9)
@@ -192,14 +200,14 @@ func (s *Service) listPublishedFiltered(ctx context.Context, owner, store string
         SELECT details || jsonb_strip_nulls(jsonb_build_object('detail_unavailable_at',detail_unavailable_at)) AS details, listing_id
         FROM app.meli_published_listings l
         WHERE (store_id,site_id,logistic_type)=(c.id,$3,$4)
-          AND details->>'seller_id'=$9`+predicate+`
+          AND seller_id=$9`+predicate+`
         ORDER BY listing_id OFFSET $5 LIMIT $6
       ) item ON true
       LEFT JOIN app.meli_item_notifications notice ON (notice.store_id,notice.owner_user_id,notice.parent_seller_id,notice.site_id,notice.seller_id,notice.item_id)=(c.id,c.owner_user_id,c.seller_id,$3,$9,item.listing_id)
       LEFT JOIN app.meli_published_listings parent
         ON $3<>'CBT' AND item.details->>'detail_unavailable_at' IS NULL
         AND (parent.store_id,parent.site_id,parent.logistic_type)=(c.id,'CBT','')
-        AND parent.details->>'seller_id'=c.seller_id AND parent.detail_unavailable_at IS NULL
+        AND parent.seller_id=c.seller_id AND parent.detail_unavailable_at IS NULL
         AND parent.listing_id=COALESCE(
           CASE WHEN item.details->>'cbt_item_id' ~ '^CBT[0-9]{1,30}$' THEN item.details->>'cbt_item_id' END,
           CASE WHEN item.details->>'parent_item_id' ~ '^CBT[0-9]{1,30}$' THEN item.details->>'parent_item_id' END)

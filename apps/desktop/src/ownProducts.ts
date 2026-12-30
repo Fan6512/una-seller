@@ -40,7 +40,7 @@ export type OwnProduct = OwnProductSummary & {
   };
 };
 export class ProductRequestError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly code?:string) {
     super(message);
   }
 }
@@ -74,7 +74,7 @@ async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PU
     const fallback=res.status===409?"数据已在另一窗口变化（409），请重新加载后操作"
       :res.status===404?"商品不存在或无法访问":"操作失败（HTTP "+res.status+"）";
     const details=await readAPIError(res,fallback);
-    throw new ProductRequestError(res.status,details.message);
+    throw new ProductRequestError(res.status,details.message,details.code);
   }
   return await res.json() as T;
 }
@@ -117,15 +117,16 @@ export type ProductPublicationTarget = {
   store_name: string;
   site_id: string;
   listing_type_id?: string;
-  state?: "submitting" | "pending_verify" | "success" | "rejected";
+  state?: "not_submitted" | "site_failed" | "submitting" | "pending_verify" | "success" | "rejected";
   platform_http_status?: number;
   platform_error_code?: string;
 };
 export type ProductPublicationRecord = {
+  batch_id?:string; generation?:number;
   request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
   parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
   scope_current:boolean; platform_http_status?:number; platform_error_code?:string;
-  submitted_at:string; completed_at?:string;
+  verification?:string; checks?:number; pending_ups?:string[]; single_site_failure?:boolean; skip_reason?:string; submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
 };
 type ProductPublicationResult = {
   request_id: string;
@@ -133,22 +134,73 @@ type ProductPublicationResult = {
   platform_http_status?: number;
   platform_error_code?: string;
   state: NonNullable<ProductPublicationTarget["state"]>;
+  site_results?:ProductPublicationResult[];
+  skip_reason?:string;
   pending: string[];
   variants: { Key: string; TitleVerified: boolean; Listing: { SKU: string; ItemID: string } }[];
 };
 // Only expose allowlisted provider codes, never arbitrary response text.
-export function publicationRejectionReason(result: Pick<ProductPublicationResult,"state"|"platform_http_status"|"platform_error_code"> | ProductPublicationTarget): string {
+const publicationReasons:Record<string,string>={
+    "item.price.invalid":"价格无效，请核对净收益金额和币种",
+    "item.price.below_minimum":"价格低于站点最低要求，请调整净收益",
+    "item.attribute.product_identifier.invalid_format":"商品条码格式错误，请核对 GTIN 位数和校验位",
+    "item.attribute.product_identifier.invalid":"商品条码无效，请核对该变体的 GTIN",
+    "item.attribute.product_identifier.invalid_by_domain_catalog":"条码与类目不匹配，请核对 GTIN 和商品分类",
+    "item.pictures.max":"图片数量超过类目上限，请减少图片",
+    "item.title.empty":"标题为空，请填写标题",
+    "item.title.length.invalid":"平台拒绝标题长度，请检查类目上限及店铺标题规则",
+    "item.category_id.invalid":"类目无效，请重新选择目标站点类目",
+    "invalid.title.gender":"标题与性别属性不一致，请核对标题和属性",
+    "item.size_chart_resolution.domain_chart_mismatch":"尺码表与商品类目不匹配，请重新选择尺码表",
+    "item.size_chart_resolution.invalid_input":"尺码表参数无效，请核对尺码表和变体尺码行",
+    "body.required_fields":"平台确认缺少请求必填字段","body.invalid_fields":"平台确认请求字段无效",validation_error:"商品资料校验未通过",bad_request:"平台拒绝请求参数",invalid_token:"店铺授权无效",forbidden:"平台拒绝操作权限","user.quota_exceeded":"刊登额度已用完","item.max_limit_publish":"达到平台刊登数量上限"};
+export function siteFailureReason(code:string){
+  return (Object.hasOwn(publicationReasons,code)?publicationReasons[code]:"平台拒绝该变体，未提供可识别的原因")+" · "+code;
+}
+export function publicationRejectionReason(result: Pick<ProductPublicationResult,"state"|"platform_http_status"|"platform_error_code"> | ProductPublicationTarget, concise = false): string {
   const status=result.platform_http_status??0,code=result.platform_error_code??"";
   if(result.state==="success"||status<400||status>=500)return "";
-  const labels:Record<string,string>={"body.required_fields":"平台确认缺少请求必填字段","body.invalid_fields":"平台确认请求字段无效",validation_error:"商品资料校验未通过",bad_request:"平台拒绝请求参数",invalid_token:"店铺授权无效",forbidden:"平台拒绝操作权限","user.quota_exceeded":"刊登额度已用完","item.max_limit_publish":"达到平台刊登数量上限"};
+  const labels=publicationReasons;
+  if(concise)return Object.hasOwn(labels,code)?labels[code]+" · "+code:"平台拒绝请求，未返回可识别的具体原因（HTTP "+status+"）";
   return Object.prototype.hasOwnProperty.call(labels,code)?labels[code]+"（HTTP "+status+" · "+code+"）":"HTTP "+status+"（平台未提供可展示的具体原因）";
 }
 const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent(id) + "/publication";
 export function getPublicationTargets(id: string, signal: AbortSignal) {
   return request<{ targets: ProductPublicationTarget[]; records?:ProductPublicationRecord[] }>(publicationPath(id), signal);
 }
-export function confirmPublication(id: string, target: ProductPublicationTarget, signal: AbortSignal,
-  confirmation?: { expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
+export type PublicationAffixes={prefix:string;suffix:string;prefix_on:boolean;suffix_on:boolean};
+export type PublicationRules={
+  revision:number;
+  rules:Record<"title"|"en"|"pt"|"es",PublicationAffixes> & {replace:boolean;find:string;with:string;title_only:boolean};
+};
+export async function storePublicationRules(store:string, signal:AbortSignal, change?:PublicationRules){
+  const result=await request<PublicationRules>("/api/v1/account/publication-rules?store_id="+encodeURIComponent(store),
+    signal,change?"PUT":"GET",change);
+  if(!Number.isSafeInteger(result?.revision)||result.revision<0||!result.rules?.title||!result.rules.en||!result.rules.es||!result.rules.pt||
+      (change&&result.revision!==change.revision+1))throw new Error("无法确认店铺规则，请重新读取");
+  return result;
+}
+type ChartValue={id?:string;name:string;struct?:{number:number;unit:string}};
+type ChartAttribute={id:string;values:ChartValue[]};
+export type SizeChart={id:string;names:Record<string,string>;type:string;measure_type:string;main_attribute_id:string;
+  attributes:ChartAttribute[];rows:{id:string;sites?:string[];attributes:ChartAttribute[]}[]};
+export type ChartCatalog={domain:string;creation_issue?:string;limit:number;created?:string;headers:ChartAttribute[];charts:SizeChart[];
+  fields:{id:string;name:string;value_type:string;tags:string[];default_unit_id:string;values:ChartValue[]|null}[]};
+export type ChartDraft={name:string;main:string;measure:string;rows:Record<string,string|string[]>[]};
+export type ChartSelection={id:string;rows:Record<string,string>};
+export function productCharts(id:string,signal:AbortSignal,input:{
+  store_id:string;sites:string[];expected_revision:number;brand_override?:string;create?:ChartDraft;
+}){
+  return request<ChartCatalog>("/api/v1/products/"+encodeURIComponent(id)+"/size-charts",signal,"POST",input,!input.create);
+}
+
+export function retryPublicationSite(record:ProductPublicationRecord & {product_id:string}, signal:AbortSignal) {
+  return request<ProductPublicationResult>(publicationPath(record.product_id),signal,"POST",{
+    store_id:record.store_id, site_id:record.site_id, retry_request_id:record.request_id, retry_version:record.retry_version??0,
+  });
+}
+export function confirmPublication(id: string, target: Pick<ProductPublicationTarget,"store_id"|"site_id">, signal: AbortSignal,
+  confirmation?: { allow_partial?:boolean; site_ids?:string[]; chart?:ChartSelection; rules_revision:number; stock_override?:number; brand_override?:string; expected_revision: number; title_mode: import("./titleModePreference").SiteTitleMode }) {
   return request<ProductPublicationResult>(publicationPath(id), signal, "POST", {
     store_id: target.store_id, site_id: target.site_id, ...(confirmation ?? { verify: true }),
   });
@@ -179,6 +231,50 @@ export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
 
 export function publicationHistory(query:string,state:string,offset:number,signal:AbortSignal) {
   const params = new URLSearchParams({q:query,state,offset:String(offset)});
-  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string;product_number?:string})[];more:boolean}>(
+  return request<{records:(ProductPublicationRecord & {product_id:string;product_title:string;product_number?:string;main_image_url?:string})[];more:boolean}>(
     "/api/v1/products/publication-records?"+params,signal);
+}
+
+export type PublicationJob={
+  batch_id:string; product_id:string; store_id:string; requested_site_ids?:string[]; title:string; store_name:string; site_id:string;
+  state:string; reason:string; generation:number; revision:number; retry:number|null; created_at:string; done:boolean;
+};
+const batchPath="/api/v1/products/publication-batches";
+export function publicationJobs(offset:number,signal:AbortSignal){
+  return request<{jobs:PublicationJob[]}>(batchPath+"?offset="+offset,signal);
+}
+export type PublicationBatchReceipt={batch_id:string;status:"registered"|"sealed"|"not_registered";jobs:PublicationJob[];store_id?:string;admitted_product_ids:string[]};
+const batchUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function validPublicationBatchReceipt(receipt:PublicationBatchReceipt,id:string):boolean {
+  if(!receipt||!batchUUID.test(id)||receipt.batch_id!==id||!["registered","sealed","not_registered"].includes(receipt.status)||!Array.isArray(receipt.jobs)||
+     !Array.isArray(receipt.admitted_product_ids)||new Set(receipt.admitted_product_ids).size!==receipt.admitted_product_ids.length||
+     receipt.admitted_product_ids.some(p=>typeof p!=="string"||!p))return false;
+  if(receipt.status!=="registered")return receipt.jobs.length===0&&receipt.admitted_product_ids.length===0;
+  if(typeof receipt.store_id!=="string"||!receipt.store_id||!receipt.jobs.length||!receipt.admitted_product_ids.length||
+    receipt.jobs.some(j=>!j||j.batch_id!==id||j.store_id!==receipt.store_id||!receipt.admitted_product_ids.includes(j.product_id)||typeof j.site_id!=="string"||!j.site_id))return false;
+  return receipt.admitted_product_ids.every(p=>{
+    const rows=receipt.jobs.filter(j=>j.product_id===p);
+    const actual=new Set(rows.map(j=>j.site_id));
+    if(!rows.length||actual.size!==rows.length)return false;
+    // Each projected row repeats the original persisted set, so a response
+    // missing any admitted site, or disagreeing about the set, is not proof.
+    return rows.every(j=>Array.isArray(j.requested_site_ids)&&j.requested_site_ids.length===actual.size&&
+      new Set(j.requested_site_ids).size===actual.size&&j.requested_site_ids.every(site=>actual.has(site)));
+  });
+}
+export async function publicationBatchReceipt(id:string,signal:AbortSignal,seal=false){
+  if(!batchUUID.test(id))throw Error("原批次号无法核实");
+  id=id.toLowerCase();
+  const receipt=await request<PublicationBatchReceipt>(batchPath+"/receipt?batch_id="+encodeURIComponent(id),signal,seal?"POST":"GET",seal?{}:undefined);
+  if(!validPublicationBatchReceipt(receipt,id))throw Error("原批次响应或登记范围无法核实");
+  return receipt;
+}
+export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){
+  const result=await request<{batch_id:string;all_skipped?:boolean;all_busy?:boolean;busy?:number}>(batchPath,signal,"POST",input);
+  if(result.batch_id!==input.batch_id||
+    (result.all_skipped!==undefined&&typeof result.all_skipped!=="boolean")||
+    (result.all_busy!==undefined&&typeof result.all_busy!=="boolean")||
+    (result.busy!==undefined&&(!Number.isSafeInteger(result.busy)||result.busy<0))||
+    (result.all_busy&&(!result.busy||result.all_skipped)))throw Error("请核实刊登批次");
+  return result;
 }

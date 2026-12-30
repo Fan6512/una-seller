@@ -24,6 +24,27 @@ func (s *Service) RunListingWorker(ctx context.Context, logger *log.Logger) {
 		return
 	}
 	var workers sync.WaitGroup
+	if s.cfg.ListingContinuityEnabled {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			ticker := time.NewTicker(time.Minute)
+			defer ticker.Stop()
+			for ctx.Err() == nil {
+				tick, cancel := context.WithTimeout(ctx, 30*time.Second)
+				err := s.scheduleListingContinuity(tick)
+				cancel()
+				if err != nil && ctx.Err() == nil {
+					logger.Printf("listing continuity: %s", listingWorkerErrorCode(err))
+				}
+				select {
+				case <-ctx.Done():
+					return
+				case <-ticker.C:
+				}
+			}
+		}()
+	}
 	for i := 0; i < listingWorkerMaxInFlight; i++ {
 		workers.Add(1)
 		go func(preferBackfill bool) {
@@ -152,7 +173,11 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 	if authErr != nil {
 		if errors.Is(authErr, ErrStoreOperationsPaused) {
 			phase, result = "store_paused", "retry_wait"
-			return true, s.releaseListingTaskBeforeSend(ctx, claim)
+			return true, s.releaseListingTaskBeforeSend(ctx, claim, "store_paused")
+		}
+		if listingBindingUnavailable(authErr) || errors.Is(authErr, ErrReauthorizationRequired) || errors.Is(authErr, ErrRefreshUnknown) {
+			phase, result = "authorization_changed", "retry_wait"
+			return true, s.releaseListingTaskBeforeSend(ctx, claim, "authorization_changed")
 		}
 		if permanentListingTaskAuthError(authErr) {
 			phase = "authorization_failure"
@@ -225,11 +250,7 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 			result, err = s.finishListingWorkerRequest(parent, ctx, claim, row, fetchErr, &timing)
 		}
 	} else {
-		result = "saved"
-		if item.Partial {
-			result = "partial"
-		}
-		err = s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
+		result, err = s.saveListingTaskItemResult(ctx, claim, row, id, &item, nil)
 	}
 	persistDuration = time.Since(persistStarted)
 	return true, err
@@ -263,12 +284,15 @@ func (s *Service) authorizeListingTask(ctx context.Context, c listingTaskClaim) 
 	return row, auth, nil
 }
 
-func permanentListingTaskAuthError(err error) bool {
+func listingBindingUnavailable(err error) bool {
 	return errors.Is(err, ErrStoreNotFound) ||
+		errors.Is(err, ErrSiteNotAuthorized) || errors.Is(err, ErrListingAuthorizationChanged)
+}
+
+func permanentListingTaskAuthError(err error) bool {
+	return listingBindingUnavailable(err) ||
 		errors.Is(err, ErrReauthorizationRequired) ||
 		errors.Is(err, ErrRefreshUnknown) ||
-		errors.Is(err, ErrSiteNotAuthorized) ||
-		errors.Is(err, ErrListingAuthorizationChanged) ||
 		errors.Is(err, ErrListingTokenExpired)
 }
 
@@ -310,7 +334,12 @@ func (s *Service) finishListingWorkerRequest(parent, ctx context.Context, c list
 	if errors.Is(cause, ErrStoreOperationsPaused) {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
 		defer cancel()
-		return "retry_wait", s.releaseListingTaskBeforeSend(cleanup, c)
+		return "retry_wait", s.releaseListingTaskBeforeSend(cleanup, c, "store_paused")
+	}
+	if listingBindingUnavailable(cause) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(parent), listingWorkerPersistReserve)
+		defer cancel()
+		return "retry_wait", s.releaseListingTaskBeforeSend(cleanup, c, "authorization_changed")
 	}
 	if timing != nil && timing.failedPhase == "worker_request_gate" {
 		if err := parent.Err(); err != nil {
@@ -391,10 +420,11 @@ func listingRetryDelay(failures int, retryAfter string) time.Duration {
 // Before-send suspension releases only the existing lease and leaves scan
 // cursor, completed items and failure budget intact. A stale cursor will be
 // handled by the normal restart guard when the store is resumed.
-func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTaskClaim) error {
+func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTaskClaim, code string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
- next_due_at=clock_timestamp(),error_code='store_paused',lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
- WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken)
+ next_due_at=clock_timestamp()+CASE WHEN $3='authorization_changed' THEN interval '30 seconds' ELSE interval '0' END,
+ error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+ WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken, code)
 	if err != nil {
 		return err
 	}
@@ -402,4 +432,49 @@ func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTas
 		return errListingTaskLease
 	}
 	return nil
+}
+
+// Schedule local work only. All provider traffic stays on the two paced slots.
+func (s *Service) scheduleListingContinuity(ctx context.Context) error {
+	rows, err := s.db.Query(ctx, `SELECT c.owner_user_id::text,c.id::text FROM app.meli_store_connections c
+ LEFT JOIN LATERAL (
+   SELECT id,total_scopes FROM app.meli_listing_sync_runs
+   WHERE store_id=c.id AND owner_user_id=c.owner_user_id AND parent_seller_id=c.seller_id
+   ORDER BY created_at DESC,id DESC LIMIT 1
+ ) r ON true
+ WHERE c.status='connected' AND c.operations_enabled AND c.unbound_at IS NULL AND c.marketplaces_status='verified'
+ AND CASE WHEN jsonb_typeof(c.marketplaces)='array' THEN jsonb_array_length(c.marketplaces)>0 ELSE false END
+ AND (r.total_scopes IS DISTINCT FROM CASE WHEN jsonb_typeof(c.marketplaces)='array' THEN jsonb_array_length(c.marketplaces) END
+      OR (SELECT count(*) FROM app.meli_listing_sync_run_tasks rt JOIN app.meli_listing_tasks t ON rt.task_id=t.id
+          WHERE rt.run_id=r.id AND t.store_id=c.id AND t.owner_user_id=c.owner_user_id AND `+listingTaskCurrentBinding+`) <> r.total_scopes)
+ ORDER BY c.id`)
+	if err != nil {
+		return err
+	}
+	type target struct{ owner, store string }
+	stores, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (target, error) { var v target; e := r.Scan(&v.owner, &v.store); return v, e })
+	if err != nil {
+		return err
+	}
+	var first error
+	for _, v := range stores {
+		if _, err = s.startListingInitialization(ctx, v.owner, v.store, true); err != nil && first == nil {
+			first = err
+		}
+	}
+	// Reuse a completed scope only. Recycle its temporary discovery set in
+	// the same statement; neither listing data nor interrupted work is cleared.
+	_, err = s.db.Exec(ctx, `WITH due AS (
+ SELECT t.id FROM app.meli_listing_tasks t JOIN app.meli_store_connections c
+ ON c.id=t.store_id AND c.owner_user_id=t.owner_user_id AND c.seller_id=t.parent_seller_id
+ WHERE t.state='completed' AND t.finished_at<now()-interval '24 hours'
+ AND t.site_id<>'CBT' AND c.operations_enabled AND `+listingTaskCurrentBinding+`
+ ORDER BY t.finished_at LIMIT 1 FOR UPDATE OF t SKIP LOCKED
+ ), scheduled AS (
+ UPDATE app.meli_listing_tasks t SET incremental=true,state='queued',scan_complete=false,finished_at=NULL,
+ reported_total=NULL,scroll_id='',scroll_id_updated_at=NULL,next_due_at=now(),updated_at=now(),
+ consecutive_failures=0,scan_restarts=0,incomplete_scan_retries=0,cursor_expiry_restarts=0,error_code='',review=NULL
+ FROM due WHERE t.id=due.id RETURNING t.id)
+ DELETE FROM app.meli_listing_task_items i USING scheduled WHERE i.task_id=scheduled.id`)
+	return errors.Join(first, err)
 }

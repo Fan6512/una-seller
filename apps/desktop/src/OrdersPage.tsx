@@ -110,6 +110,15 @@ export function dispatchDeadlineLabel(order: OrderRecord, now = Date.now(), logi
   const state = platformLate || remaining < 86_400_000 ? "late" : "neutral";
   return { date: dateLabel, countdown, hint, state };
 }
+function OrderMargin({order}: {order: OrderRecord}) {
+  const value = order.expected_margin_percent;
+  const known = order.status === "paid" && typeof value === "string" && /^-?\d+(?:\.\d+)?$/.test(value);
+  return <small className="orders-margin" data-loss={known && value.startsWith("-")}
+    title="预计利润 ÷ 预计净回款，非实际结算。详见订单详情。">
+    预计利润率 <b>{known ? value + "%" : order.status === "paid" ? "待核算" : "—"}</b>
+  </small>;
+}
+
 function DispatchCountdown({ order, now, logistic }: {
   order: OrderRecord; now: number; logistic: string;
 }) {
@@ -315,6 +324,12 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     ? { storeId: conversationScope.storeId, siteId: conversationScope.site, sellerId: conversationSellers[0], packId: detail.pack_id }
     : null;
   const billingKey = detail ? JSON.stringify([orderRecordKey(detail, selectedRowScope ?? scope), detail.last_updated, detail.shipment_id]) : "";
+  const updateMargin = useCallback((order: OrderRecord, target: OrderScope, margin: string | null) => {
+    const key = orderRecordKey(order, target);
+    setPage(previous => ({ ...previous, items: previous.items.map(row =>
+      orderRecordKey(row, scope) === key && row.last_updated === order.last_updated && row.status === order.status
+        ? { ...row, expected_margin_percent: margin } : row) }));
+  }, [scope]);
   const [purchaseRowScope, setPurchaseRowScope] = useState<OrderScope | null>(null);
   const [running, setRunning] = useState(false);
   const [logisticsAction, setLogisticsAction] = useState<"sla" | "shipment" | null>(null);
@@ -613,7 +628,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       setPage((previous) => ({ ...previous, items: previous.items.map((record) =>
         record.order_id === fresh.order_id && orderRecordKey(record, scope) ===
           orderRecordKey(fresh, target)
-          ? { ...record, ...fresh, shipment: fresh.shipment && { ...fresh.shipment, details: undefined } }
+          ? { ...record, ...fresh, expected_margin_percent: fresh.expected_margin_percent, shipment: fresh.shipment && { ...fresh.shipment, details: undefined } }
           : record) }));
       // Requery the server rather than locally dropping a row or losing pagination.
       if (statusFilter) loadRows();
@@ -1089,10 +1104,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     <div className="orders-page">
 
 
-      <p className="orders-filter-note" role="status">
-        {store ? "当前店铺：" + storeDisplayName(store) + " · " +
-          (storeStatusText[store.status] ?? "状态未知") : "当前查看：所有已验证店铺"}
-        {" · "}{marketplaces.length ? "可选站点 / 物流组合 " + marketplaces.length + " 个" : "无可选站点"}
+      <p className="orders-heading orders-filter-note" role="status">
+        <span>
+          {store ? "当前店铺：" + storeDisplayName(store) + " · " +
+            (storeStatusText[store.status] ?? "状态未知") : "全部已验证店铺"}
+          {" · "}{marketplaces.length ? "站点与物流组合 " + marketplaces.length + " 个" : "无可选站点"}
+        </span>
+        <span>{loading ? "读取中…" : "本页 " + visibleOrders.length + " 笔"}</span>
       </p>
       {store?.status === "token_expired" && <p className="orders-filter-note" role="status">
         美客多访问令牌已到期。点击「同步订单」后服务端将尝试续签；若失败，请验证连接。{" "}
@@ -1106,17 +1124,17 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         <Button variant="ghost" size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button>
       </p>}
       <div className="orders-filters orders-search-toolbar">
-        <label className="orders-filter-search">搜索订单或商品标题
+        <div className="orders-filter-search">
           <span className="orders-search-inner">
-            <input type="search" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
+            <input type="search" aria-label="搜索订单或商品标题" value={searchText} placeholder="完整销售订单号 / 商品标题（全部订单）"
               onChange={(event) => { setSearchText(event.target.value);
                 if (!event.target.value) { setActiveQuery(""); setOffset(0); }
               }}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.nativeEvent.isComposing && event.nativeEvent.keyCode !== 229 && !event.repeat) searchOrder(); }} />
             <button type="button" onClick={searchOrder} title="在所选店铺的全部已同步订单中查找">搜索</button>
           </span>
-        </label>
-<div className="orders-heading-actions">
+        </div>
+        <div className="orders-heading-actions">
           <button className="refresh-button" type="button" onClick={loadRows} disabled={loading || running}>刷新订单</button>
           <button className="refresh-button" type="button" disabled={!visibleOrders.length || imageBusy || loading || running}
             onClick={() => void refreshPageImages(true)}>{imageBusy ? "补图中…" : "补全本页主图"}</button>
@@ -1138,44 +1156,45 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
       </div>}
 
       {stores.length > 0 && <>
-        <div className="orders-tabs" role="group" aria-label="订单状态筛选">
-          {FILTERS.map((filter) => <button type="button" key={filter.value}
-            className={filter.value === "business_logistics_exception" ? "orders-issue-filter" : undefined}
-            aria-pressed={statusFilter === filter.value} onClick={() => selectStatus(filter.value)}>
-            {filter.label}
-          </button>)}
-          <span className="orders-tabs-meta">本页 {page.items.length} 笔 · 每页 {PAGE_SIZE} 笔</span>
+        <div className="orders-filter-bar">
+          <div className="orders-tabs" role="group" aria-label="订单状态筛选">
+            {FILTERS.map((filter) => <button type="button" key={filter.value}
+              className={filter.value === "business_logistics_exception" ? "orders-issue-filter" : undefined}
+              aria-pressed={statusFilter === filter.value} onClick={() => selectStatus(filter.value)}>
+              {filter.label}
+            </button>)}
+          </div>
+          <div className="orders-procurement-toolbar" role="group" aria-label="1688采购关联筛选">
+            <strong>采购</strong>
+            {([
+              { value: "", label: "全部" },
+              { value: "unlinked", label: "待关联" },
+              { value: "linked", label: "已关联" },
+            ] as const).map((item) => <button type="button" key={item.value}
+              aria-pressed={purchaseLink === item.value}
+              onClick={() => { setPurchaseLink(item.value); setOffset(0); }}>
+              {item.label}
+            </button>)}
+          </div>
           <details className="orders-manual-check">
             <summary>手动核验{logisticsAction ? " · " + slaProgress : ""}</summary>
             <div className="orders-manual-actions">
-          <button type="button" className="orders-sla-update" disabled={!scope || Boolean(activeQuery) || Boolean(logisticsAction) || running || loading || installingUpdate ||
-              scope?.logistic.toLowerCase() === "fulfillment" || scope?.logistic.toLowerCase() === "fulfilment" ||
-              (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false}
-            title="按本页有 Shipment ID 的订单逐笔读取官方 SLA，最多 20 笔，不自动重复"
-            onClick={() => void refreshPageLogistics("sla")}>
-            {logisticsAction === "sla" ? "读取发货截止 " + slaProgress : "更新本页发货截止"}
-          </button>
-          <button type="button" className="orders-sla-update"
-            disabled={Boolean(logisticsAction) || running || loading || installingUpdate || !page.items.some(order => Boolean(order.shipment_id))}
-            onClick={() => void refreshPageLogistics("shipment")}>
-            {logisticsAction === "shipment" ? "读取物流 " + slaProgress : "更新本页物流"}
-          </button>
-            {syncState?.can_reset && !review && !running &&
-              <button type="button" className="orders-sla-update" disabled={actionBusy} onClick={() => void performReset()}>重扫当前窗口</button>}
+              <button type="button" className="orders-sla-update" disabled={!scope || Boolean(activeQuery) || Boolean(logisticsAction) || running || loading || installingUpdate ||
+                  scope?.logistic.toLowerCase() === "fulfillment" || scope?.logistic.toLowerCase() === "fulfilment" ||
+                  (store?.status !== "connected" && store?.status !== "token_expired") || store?.operations_enabled===false}
+                title="按本页有 Shipment ID 的订单逐笔读取官方 SLA，最多 20 笔，不自动重复"
+                onClick={() => void refreshPageLogistics("sla")}>
+                {logisticsAction === "sla" ? "读取发货截止 " + slaProgress : "更新本页发货截止"}
+              </button>
+              <button type="button" className="orders-sla-update"
+                disabled={Boolean(logisticsAction) || running || loading || installingUpdate || !page.items.some(order => Boolean(order.shipment_id))}
+                onClick={() => void refreshPageLogistics("shipment")}>
+                {logisticsAction === "shipment" ? "读取物流 " + slaProgress : "更新本页物流"}
+              </button>
+                {syncState?.can_reset && !review && !running &&
+                  <button type="button" className="orders-sla-update" disabled={actionBusy} onClick={() => void performReset()}>重扫当前窗口</button>}
             </div>
           </details>
-        </div>
-        <div className="orders-procurement-toolbar" role="group" aria-label="1688采购关联筛选">
-          <strong>采购</strong>
-          {([
-            { value: "", label: "全部" },
-            { value: "unlinked", label: "待关联" },
-            { value: "linked", label: "已关联" },
-          ] as const).map((item) => <button type="button" key={item.value}
-            aria-pressed={purchaseLink === item.value}
-            onClick={() => { setPurchaseLink(item.value); setOffset(0); }}>
-            {item.label}
-          </button>)}
         </div>
 
         {notice && <div className="orders-notice" role="status">
@@ -1200,13 +1219,18 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         <div className="orders-main-layout">
           <section className="orders-list-panel" aria-label="订单列表">
             <div className="orders-table-scroll">
-              <table className="orders-table">
+              <table className="orders-table" aria-label="订单明细">
+                <colgroup>
+                  <col className="orders-col-id"/><col/><col className="orders-col-money"/>
+                  <col className="orders-col-status"/><col className="orders-col-shipment"/>
+                  <col className="orders-col-dispatch"/><col className="orders-col-date"/><col className="orders-col-actions"/>
+                </colgroup>
                 <thead><tr>
-                  <th>订单信息</th><th>商品标题 / 规格</th><th>销售金额</th><th>订单状态</th><th>采购 / 物流运单</th><th>发货倒计时</th><th>下单时间</th><th>操作</th>
+                  <th>订单信息</th><th>商品标题 / 规格</th><th className="orders-numeric">销售金额</th><th>订单状态</th><th>采购与物流</th><th>发货倒计时</th><th>下单时间</th><th>操作</th>
                 </tr></thead>
                 <tbody>
                   {loading && page.items.length === 0 && <tr><td colSpan={8} className="orders-table-empty">正在读取订单…</td></tr>}
-                  {!loading && visibleOrders.length === 0 && <tr><td colSpan={8} className="orders-table-empty">没有符合条件的订单。可调整筛选或点击同步订单。</td></tr>}
+                  {!loading && visibleOrders.length === 0 && <tr><td colSpan={8} className="orders-table-empty">没有符合条件的订单，请调整筛选或同步订单。</td></tr>}
                   {visibleOrders.map((order) => <tr key={orderRecordKey(order, scope)}
                     className={selectedId === order.order_id &&
                       orderRecordKey(order, scope) === [selectedRowScope?.storeId ?? scope?.storeId ?? "",
@@ -1219,7 +1243,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                         {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).slice(0, 12).join("")}
                         {Array.from(storeDisplayName(stores.find((item) => item.id === (order.store_id ?? scope?.storeId)) ?? store ?? { seller_id: "" }).trim()).length > 12 ? "…" : ""}（{
                         SITE_NAMES[order.site_id ?? scope?.site ?? ""] ?? order.site_id ?? scope?.site
-                      }） · {logisticLabel(order.logistic_type ?? scope?.logistic)}</span>
+                      }）<span style={{whiteSpace:"nowrap"}}> · {logisticLabel(order.logistic_type ?? scope?.logistic)}</span></span>
                     </td>
                     <td className="orders-product-cell">
                       <div className="orders-product-preview">
@@ -1236,15 +1260,16 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                       </div>
                     </td>
                     <td className="orders-money-cell"><strong className="orders-money" title={order.sales_amount_usd ? "精确金额 USD " + order.sales_amount_usd : undefined}>{orderUSD(order.sales_amount_usd)}</strong>
-                      <small title="净收益待官方结算费用数据，尚未核算">净收益：待核账</small>
-                      <small title="利润待实际采购成本、费用和汇率核算">利润：待核算</small>
+                      <OrderMargin order={order}/>
                     </td>
                     <td><span className={"orders-status " + safeOrderStatus(order)}>{displayOrderStatus(order)}</span>
                     </td>
                     <td className="orders-shipping-refs">
-                      <span><small>1688采购单</small>{order.purchase_order_id || "—"}</span>
-                       <span><small>国内运单</small>{order.purchase_tracking_number || "—"}</span>
-                       <span><small>平台运单</small>{order.shipment?.tracking_number || "—"}</span>
+                      {order.purchase_order_id && <span><small title="1688 采购单号">1688</small>{order.purchase_order_id}</span>}
+                      {order.purchase_tracking_number && <span><small title="国内运单号">国内</small>{order.purchase_tracking_number}</span>}
+                      {order.shipment?.tracking_number && <span><small title="平台运单号">平台</small>{order.shipment.tracking_number}</span>}
+                      {!order.purchase_order_id && !order.purchase_tracking_number && !order.shipment?.tracking_number &&
+                        <span className="orders-muted">暂无单号</span>}
                     </td>
                     <td><DispatchCountdown order={order} now={clockNow}
                       logistic={order.logistic_type ?? scope?.logistic ?? ""} /></td>
@@ -1260,7 +1285,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               </table>
             </div>
             <div className="orders-pagination">
-              <span>当前第 {Math.floor(offset / PAGE_SIZE) + 1} 页{loading ? " · 读取中…" : ""}</span>
+              <span>第 {Math.floor(offset / PAGE_SIZE) + 1} 页 · 本页 {visibleOrders.length} 笔{loading ? " · 读取中…" : ""}</span>
               <div><button type="button" disabled={offset === 0 || loading} onClick={() => setOffset((n) => Math.max(0, n - PAGE_SIZE))}>上一页</button>
                 <button type="button" disabled={!page.has_more || loading} onClick={() => setOffset((n) => n + PAGE_SIZE)}>下一页</button></div>
             </div>
@@ -1290,8 +1315,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               <div className="orders-detail-summary">
                 <span className={"orders-status " + safeOrderStatus(detail)}>{displayOrderStatus(detail)}</span>
                 <strong title={detail.sales_amount_usd ? "精确金额 USD " + detail.sales_amount_usd : undefined}>{orderUSD(detail.sales_amount_usd)}</strong>
-                <small>下单：{orderDate(detail.date_created)}</small>
-                <small>更新：{orderDate(detail.last_updated)}</small>
+                <small>下单 {orderDate(detail.date_created)}</small>
+                <small>更新 {orderDate(detail.last_updated)}</small>
               </div>
               <div className="orders-detail-column orders-detail-left">
               <section className="orders-detail-block">
@@ -1303,13 +1328,14 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                     <ProductThumbnail src={line.image_url} originalSrc={line.original_image_url} originalSize={line.original_image_size} title={line.title || line.item_id} size="detail" onOpen={()=>openProduct(detail,line)} onNotice={setNotice} />
                     <div className="orders-line-content">
                       <TranslatedOrderTitle title={line.title || line.item_id} translated={translatedTitles.get(line.title)} specification={orderVariationText(line, false)} detail />
-                      <small>商品 ID：{line.item_id}</small><Button size="compact" variant="ghost" onClick={()=>openProduct(detail,line)}>查看商品详情</Button>
+                      <small>商品 ID：{line.item_id}</small>
                       {line.variation_id && <small>变体 ID：{line.variation_id}</small>}
                       <span title={line.currency_id === "USD" && line.unit_price ? "精确单价 USD " + line.unit_price : undefined}>{orderUSD(line.currency_id === "USD" ? line.unit_price : undefined)} × {line.quantity}</span>
                     </div>
+                    <Button size="compact" variant="ghost" onClick={()=>openProduct(detail,line)}>查看商品详情</Button>
                   </div>)}
               </section>
-              <OrderProfitCard key={billingKey} rateLimit={billingCooldown.current}
+              <OrderProfitCard key={billingKey} onMargin={updateMargin} rateLimit={billingCooldown.current}
                 order={detail} scope={selectedRowScope ?? scope} protectedManual={manualProtected(selectedRowScope ?? scope)}
                 disabled={running || Boolean(logisticsAction) || refreshingOrder || installingUpdate}/>
               </div>

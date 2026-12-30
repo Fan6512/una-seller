@@ -836,12 +836,33 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	}
 	checkCopyStore(false) // Disconnected but not unbound: preserve existing semantics.
 	seedPurchase(store.ID)
+	scope := ListingScope{Site: "MLM", Logistic: "remote"}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+		VALUES ($1,$2,'remote','MLM777','{"id":"MLM777","seller_id":123456,"site_id":"MLM","title":"Old owner listing"}')`, store.ID, scope.Site); err != nil {
+		t.Fatal(err)
+	}
+	var pendingAction string
+	if err := db.QueryRow(ctx, `INSERT INTO app.meli_listing_actions
+		(request_id,store_id,owner_user_id,parent_seller,seller,site_id,logistic_type,listing_id,up_id,input)
+		VALUES (gen_random_uuid(),$1,$2,$3,'123456','MLM','remote','MLM777','U777','{"kind":"pictures"}')
+		RETURNING request_id::text`, store.ID, owner1, store.SellerID).Scan(&pendingAction); err != nil {
+		t.Fatal(err)
+	}
+	if err := service.Unbind(ctx, owner1, store.ID, version); !errors.Is(err, ErrBindingChanged) {
+		t.Fatalf("unbind did not block an outstanding listing write: %v", err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM app.meli_listing_actions WHERE request_id=$1`, pendingAction); err != nil {
+		t.Fatal(err)
+	}
 	lateGrant := startGrant(owner1)
 	staleGrant := startGrant(owner1)
 	if e := service.Unbind(ctx, owner1, store.ID, version); e != nil {
 		t.Fatal(e)
 	}
 	checkCopyStore(true)
+	if _, err := service.ListPublished(ctx, owner1, store.ID, scope, 0); err == nil {
+		t.Fatal("archived listing was readable as current")
+	}
 	if _, e := staleGrant(); !errors.Is(e, ErrInvalidState) {
 		t.Fatalf("old grant: %v", e)
 	}
@@ -861,6 +882,9 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		t.Fatalf("pre-release grant after recovery: %v", e)
 	}
 	checkPurchase(reboundStore.ID, true)
+	if page, err := service.ListPublished(ctx, owner1, reboundStore.ID, scope, 0); err != nil || len(page.Items) != 1 {
+		t.Fatalf("same owner did not recover listing snapshots: items=%d err=%v", len(page.Items), err)
+	}
 	if e := service.Unbind(ctx, owner1, store.ID, reboundStore.UpdatedAt); e != nil {
 		t.Fatal(e)
 	}
@@ -879,6 +903,9 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 		t.Fatalf("takeover: %v", e)
 	}
 	checkPurchase(newStore.ID, false)
+	if page, err := service.ListPublished(ctx, owner2, newStore.ID, scope, 0); err != nil || len(page.Items) != 0 {
+		t.Fatalf("new owner saw archived listing snapshots: items=%d err=%v", len(page.Items), err)
+	}
 	seedPurchase(newStore.ID)
 	// Both owners now have history for this seller. After the second release,
 	// an older state is stale globally, but a new grant may restore only its
@@ -919,6 +946,12 @@ func TestOAuthAuthorizationAndStoreIsolation(t *testing.T) {
 	}
 	if ok, e := service.purgeStoreArchive(ctx, owner1, store.ID, at); ok || e != nil {
 		t.Fatalf("stale purge: %v", e)
+	}
+	if ok, err := service.purgeStoreArchive(ctx, owner1, store.ID, expired); ok || err != nil {
+		t.Fatalf("archive with listing history must be retained: purged=%v err=%v", ok, err)
+	}
+	if _, err := db.Exec(ctx, `DELETE FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLM777'`, store.ID); err != nil {
+		t.Fatal(err)
 	}
 	if ok, e := service.purgeStoreArchive(ctx, owner1, store.ID, expired); !ok || e != nil {
 		t.Fatalf("expired purge: %v", e)

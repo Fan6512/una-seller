@@ -24,7 +24,14 @@ type globalPublicationRejection struct {
 }
 
 func classifyGlobalPublicationRejection(path string, status int, contentType string, body []byte) *globalPublicationRejection {
-	if (path != publication.SinglePath && path != publication.FamilyPath) || status != http.StatusBadRequest {
+	if path != publication.SinglePath && path != publication.FamilyPath {
+		return nil
+	}
+	return classifyPublicationBodyRejection(path, status, contentType, body)
+}
+
+func classifyPublicationBodyRejection(path string, status int, contentType string, body []byte) *globalPublicationRejection {
+	if status != http.StatusBadRequest {
 		return nil
 	}
 	media, _, err := mime.ParseMediaType(contentType)
@@ -102,11 +109,11 @@ func (s *Service) releaseGlobalPublicationRejection(ctx context.Context, owner, 
  recovery_audit=recovery_audit || jsonb_build_array(jsonb_build_object(
  'at',now(),'action','confirmed_not_created','operator','service_global_rejection',
  'contract','global-request-error-2026-10-16','response_sha256',$7::text,'endpoint',$8::text,'error_code',$6::text))
- WHERE request_id=$1::uuid AND owner_user_id=$2::uuid AND own_product_id=$3::uuid AND store_id=$4::uuid
+ WHERE (request_id=$1::uuid OR primary_request=$1::uuid) AND owner_user_id=$2::uuid AND own_product_id=$3::uuid AND store_id=$4::uuid
  AND state='submitting' AND candidates IS NULL AND released_at IS NULL
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.verified_listing IS NOT NULL)`,
 		a.id, owner, product, store, string(encoded), proof.code, proof.digest, proof.path)
-	if err != nil || tag.RowsAffected() != 1 {
+	if err != nil || tag.RowsAffected() != int64(1+len(a.siblings)) {
 		return PublicationResult{}, ErrPublicationReadback
 	}
 	tag, err = tx.Exec(ctx, `UPDATE app.own_products SET revision=revision+1,updated_at=now()
