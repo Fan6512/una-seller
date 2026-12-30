@@ -231,7 +231,7 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
     setError("");
     setNotice("");
     try {
-      await storeRequest<{ run_id: string; state: string }>(path, "POST", undefined, true);
+      await storeRequest<{ run_id: string; state: string }>(scopesChanged ? path + "?resume=1" : path, "POST", undefined, true);
       setNotice("已提交 · 后台运行，关闭客户端不影响同步。");
       setRefresh(value => value + 1);
     } catch (e) {

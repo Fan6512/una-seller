@@ -484,6 +484,12 @@ func TestListingBindingArchivePostgres(t *testing.T) {
 	if err != nil || status.ID != run || status.ScopesChanged || len(status.Items) != 1 || status.Items[0].ID != old.ID {
 		t.Fatalf("old checkpoint not restored: %+v %v", status, err)
 	}
+	if _, err := db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='completed',scan_complete=true,lease_token=NULL,lease_until=NULL,finished_at=now() WHERE id=$1`, old.ID); err != nil {
+		t.Fatal(err)
+	}
+	if resumed, err := s.ResumeListingInitialization(ctx, owner, store); err != nil || resumed != run {
+		t.Fatalf("late resume restarted completed scope: %s %v", resumed, err)
+	}
 	checkTitle("Original")
 	save(original, "MLBU79", "Partial", newDate, true)
 	save(original, "MLBU79", "Same timestamp", firstDate, false)

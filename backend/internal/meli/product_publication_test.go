@@ -179,6 +179,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "single_site_failed", mode: publication.PlatformAuto},
 		{name: "single_queue", mode: publication.PlatformAuto},
 		{name: "queue_copy_limit", mode: publication.Localized},
+		{name: "queue_wrong_category", mode: publication.Localized},
+		{name: "queue_missing_limit", mode: publication.Localized},
 		{name: "batch_failed", mode: publication.PlatformAuto, family: true},
 		{name: "batch", mode: publication.PlatformAuto, family: true},
 		{name: "job_corrected", mode: publication.PlatformAuto, family: true},
@@ -587,7 +589,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if scenario.name == "queue_copy_limit" {
 						limit = 20
 					}
-					fmt.Fprintf(w, `{"settings":{"max_title_length":%d,"max_description_length":50000}}`, limit)
+					if scenario.name == "queue_wrong_category" {
+						category = "CBT999"
+					}
+					if scenario.name == "queue_missing_limit" {
+						limit = 0
+					}
+					fmt.Fprintf(w, `{"id":%q,"settings":{"max_title_length":%d,"max_description_length":50000}}`, category, limit)
 				case "/categories/" + category + "/technical_specs/input":
 					fmt.Fprint(w, `{"groups":[{"components":[{"component":"TEXT","attributes":[{"id":"UNIT_VOLUME","tags":["required"]}]}]}]}`)
 				case "/categories/" + category + "/attributes":
@@ -801,7 +809,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal("retry replayed")
 				}
 			}
-			if scenario.name == "single_queue" || scenario.name == "queue_copy_limit" {
+			if scenario.name == "single_queue" || strings.HasPrefix(scenario.name, "queue_") {
 				close(release)
 				s.cfg.PublicationWorkerEnabled = true
 				var b PublicationBatch
@@ -817,10 +825,18 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					b.Settings.RulesRevision = saved.Revision
 				}
 				request, cancelRequest := context.WithCancel(ctx)
-				err := s.QueuePublication(request, owner, b)
+				err := s.QueuePublication(request, owner, &b)
 				cancelRequest()
 				if err != nil || posts.Load() != 0 {
 					t.Fatalf("enqueue made a platform call or failed: %v", err)
+				}
+				if targets, err := s.PublicationTargets(ctx, owner, p); err != nil || len(targets) != 0 {
+					t.Fatalf("queued target still offered: %+v %v", targets, err)
+				}
+				if scenario.name == "single_queue" {
+					if _, e := s.SubmitPublication(ctx, owner, p, in); !errors.Is(e, ErrPublicationConflict) || posts.Load() != 0 {
+						t.Fatalf("direct create raced queued job: %v", e)
+					}
 				}
 				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET lease=gen_random_uuid(),lease_until=now()-interval '1 minute' WHERE batch_id=$1`, b.ID); err != nil {
 					t.Fatal(err)
@@ -829,6 +845,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					ok, err := s.runPublicationJob(ctx)
 					if err != nil || !ok {
 						t.Fatalf("resume: %v %v", ok, err)
+					}
+					if scenario.name == "queue_wrong_category" || scenario.name == "queue_missing_limit" {
+						rows, err := s.PublicationHistory(ctx, owner, "", "failed", 0)
+						if err != nil || len(rows) != 1 || !strings.Contains(rows[0].SkipReason, "无法读取平台类目") || posts.Load() != 0 {
+							t.Fatalf("wrong or incomplete category accepted: %+v %v", rows, err)
+						}
+						return
 					}
 					if scenario.name == "queue_copy_limit" {
 						rows, err := s.PublicationHistory(ctx, owner, "", "failed", 0)
@@ -1005,19 +1028,19 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if err := s.CheckPublicationWorkerSchema(ctx); err != nil {
 						t.Fatal(err)
 					}
-					if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationWorkerDisabled) {
+					if err := s.QueuePublication(ctx, owner, &b); !errors.Is(err, ErrPublicationWorkerDisabled) {
 						t.Fatal("disabled worker", err)
 					}
 					s.cfg.PublicationWorkerEnabled = true
 					b.Items[1].Draft = true
-					if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationChartDraft) {
+					if err := s.QueuePublication(ctx, owner, &b); !errors.Is(err, ErrPublicationChartDraft) {
 						t.Fatal("unfinished chart accepted", err)
 					}
 					b.Items[1].Draft = false
-					if e := s.QueuePublication(ctx, owner, b); e != nil {
+					if e := s.QueuePublication(ctx, owner, &b); e != nil {
 						t.Fatal(e)
 					}
-					if e := s.QueuePublication(ctx, owner, b); !errors.Is(e, ErrPublicationConflict) {
+					if e := s.QueuePublication(ctx, owner, &b); !errors.Is(e, ErrPublicationConflict) {
 						t.Fatal("duplicate", e)
 					}
 					check := func(first, second string) {
@@ -1066,7 +1089,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if e := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"retry":[{"product_id":%q,"generation":0,"revision":1,"sites":{"MLB":0}}]}`, product, product)), &retry); e != nil {
 						t.Fatal(e)
 					}
-					if e := s.QueuePublication(ctx, owner, retry); !errors.Is(e, ErrPublicationConflict) {
+					if e := s.QueuePublication(ctx, owner, &retry); !errors.Is(e, ErrPublicationConflict) {
 						t.Fatal("retried success", e)
 					}
 					if scenario.name == "job_corrected" {
@@ -1086,7 +1109,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						changeCategory()
 						retry.Retry[0].Revision = 2
 						retry.Retry[0].Sites = map[string]int{"MLM": -1}
-						if e := s.QueuePublication(ctx, owner, retry); e != nil {
+						if e := s.QueuePublication(ctx, owner, &retry); e != nil {
 							t.Fatal(e)
 						}
 						run()
@@ -1101,8 +1124,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						}
 						b.ID = stale
 						b.Items = b.Items[1:]
-						if e := s.QueuePublication(ctx, owner, b); e != nil {
+						if e := s.QueuePublication(ctx, owner, &b); e != nil {
 							t.Fatal(e)
+						}
+						retry.Retry[0].Sites = map[string]int{"MLM": -1}
+						if err := s.QueuePublication(ctx, owner, &retry); !errors.Is(err, ErrPublicationConflict) {
+							t.Fatalf("concurrent older retry: %v", err)
 						}
 						rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0)
 						if e != nil || len(rows) != 1 || rows[0].Site != "MLM" || rows[0].ProductID != product {
@@ -1120,14 +1147,14 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET read_only_protection=true WHERE id=$1`, store); err != nil {
 							t.Fatal(err)
 						}
-						if err := s.QueuePublication(ctx, owner, retry); !errors.Is(err, ErrStoreReadOnly) {
+						if err := s.QueuePublication(ctx, owner, &retry); !errors.Is(err, ErrStoreReadOnly) {
 							t.Fatal("retry bypassed protection", err)
 						}
 						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET read_only_protection=false WHERE id=$1`, store); err != nil {
 							t.Fatal(err)
 						}
 					}
-					if e := s.QueuePublication(ctx, owner, retry); e != nil {
+					if e := s.QueuePublication(ctx, owner, &retry); e != nil {
 						t.Fatal(e)
 					}
 					check("success", "queued")
@@ -1152,13 +1179,20 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					run()
 					if scenario.name == "multi_job_unknown" {
 						check("success", "failed_locked")
+						mixed := b
+						mixed.ID = stale
+						b.ID = stale
+						b.Items = b.Items[1:]
+						if err := s.QueuePublication(ctx, owner, &b); !errors.Is(err, ErrPublicationConflict) {
+							t.Fatalf("new batch on unresolved attempt: %v", err)
+						}
 						jobs, e := s.PublicationJobs(ctx, owner, 0)
 						if e != nil || jobs[3].Retry == nil || *jobs[3].Retry != -2 {
 							t.Fatalf("manual recheck disabled %+v %v", jobs, e)
 						}
 						retry.Retry[0].Generation = jobs[3].Generation
 						retry.Retry[0].Sites = map[string]int{"MLM": -2}
-						if e := s.QueuePublication(ctx, owner, retry); e != nil {
+						if e := s.QueuePublication(ctx, owner, &retry); e != nil {
 							t.Fatal(e)
 						}
 						run()
@@ -1166,12 +1200,19 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						if posts.Load() != 1 || added.Load() != 1 {
 							t.Fatal("unconfirmed SKU retried a write")
 						}
+						if err := s.QueuePublication(ctx, owner, &mixed); err != nil || mixed.Busy != 1 {
+							t.Fatalf("mixed batch busy=%d err=%v", mixed.Busy, err)
+						}
+						var queued []string
+						if err := db.QueryRow(ctx, `SELECT array_agg(own_product_id::text) FROM app.cbt_publication_jobs WHERE batch_id=$1`, mixed.ID).Scan(&queued); err != nil || len(queued) != 1 || queued[0] != stale {
+							t.Fatalf("mixed batch queued=%v err=%v", queued, err)
+						}
 						return
 					}
 					check("success", "success")
 					b.ID = stale
 					b.Items = b.Items[1:]
-					if e := s.QueuePublication(ctx, owner, b); !errors.Is(e, ErrPublicationAlreadyListed) {
+					if e := s.QueuePublication(ctx, owner, &b); !errors.Is(e, ErrPublicationAlreadyListed) {
 						t.Fatal("expected explicit all-skipped result", e)
 					}
 					if jobs, e := s.PublicationJobs(ctx, owner, 0); e != nil || len(jobs) != 4 {
@@ -1191,7 +1232,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if added.Load() != count || posts.Load() != 1 {
 						t.Fatal("wrong posts")
 					}
-					if e := s.QueuePublication(ctx, owner, retry); !errors.Is(e, ErrPublicationConflict) {
+					if e := s.QueuePublication(ctx, owner, &retry); !errors.Is(e, ErrPublicationConflict) {
 						t.Fatal("replayed", e)
 					}
 					return

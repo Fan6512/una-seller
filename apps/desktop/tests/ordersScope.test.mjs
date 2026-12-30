@@ -185,7 +185,7 @@ window.fetch = (path, options) => {
         processed:catalogChildProcessed,saved:catalogChildProcessed,partial:catalogChildState==="completed"?1:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
     }
     if(catalogPaginationFixture&&!searchParams.get("site")) {
-      if(options.method==="POST"){catalogInitPosts++;catalogScopesChanged=false;}
+      if(options.method==="POST"){assert(searchParams.get("resume")==="1","remap requested a full restart");catalogInitPosts++;catalogScopesChanged=false;}
       if(catalogParentState==="idle")return Promise.resolve(Response.json({},{status:404}));
       const active=catalogParentState==="running",failed=catalogParentState==="failed",review=catalogParentState==="needs_review";
       return Promise.resolve(Response.json({id:"completed-run",state:catalogParentState,scopes_changed:catalogScopesChanged,total_scopes:1,completed_scopes:active||failed||review?0:1,active_scopes:active?1:0,
@@ -589,7 +589,9 @@ try {
         throw error;
       }
     },writeText:async value=>copiedText.push(value)});
-    openImageMenu();trace("original-copy:click",menuAction("复制主图原图").disabled?"disabled":"enabled");
+    openImageMenu();
+    await waitFor(()=>menuAction("复制主图原图"),"original image menu did not open");
+    trace("original-copy:click",menuAction("复制主图原图").disabled?"disabled":"enabled");
     flushSync(()=>menuAction("复制主图原图").click());
     trace("original-copy:dispatched");
     await waitFor(()=>copiedSizes.length===1&&!document.querySelector(".orders-image-menu"),"verified original not copied");

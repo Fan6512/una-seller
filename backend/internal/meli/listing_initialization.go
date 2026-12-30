@@ -73,6 +73,12 @@ func (s *Service) StartListingInitialization(ctx context.Context, owner, store s
 	return s.startListingInitialization(ctx, owner, store, false)
 }
 
+// ResumeListingInitialization preserves completed scopes even if the scheduler
+// already reconciled the new marketplace mapping before this request arrived.
+func (s *Service) ResumeListingInitialization(ctx context.Context, owner, store string) (string, error) {
+	return s.startListingInitialization(ctx, owner, store, true)
+}
+
 func (s *Service) startListingInitialization(ctx context.Context, owner, store string, automatic bool) (string, error) {
 	if !s.ListingTasksEnabled() {
 		return "", errors.New("background listing sync is disabled")
