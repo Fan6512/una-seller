@@ -245,6 +245,10 @@ export function publicationJobs(offset:number,signal:AbortSignal){
 }
 export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){
   const result=await request<{batch_id:string;all_skipped?:boolean;all_busy?:boolean;busy?:number}>(batchPath,signal,"POST",input);
-  if(result.batch_id!==input.batch_id)throw Error("请核实刊登批次");
+  if(result.batch_id!==input.batch_id||
+    (result.all_skipped!==undefined&&typeof result.all_skipped!=="boolean")||
+    (result.all_busy!==undefined&&typeof result.all_busy!=="boolean")||
+    (result.busy!==undefined&&(!Number.isSafeInteger(result.busy)||result.busy<0))||
+    (result.all_busy&&(!result.busy||result.all_skipped)))throw Error("请核实刊登批次");
   return result;
 }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import {execFile} from "node:child_process";
+import {execFile,spawn} from "node:child_process";
+import {once} from "node:events";
 import {promisify} from "node:util";
 import {mkdtemp,rm} from "node:fs/promises";
 import {tmpdir} from "node:os";
@@ -285,4 +286,68 @@ test("publication records and local uncertainty survive sibling rejection and re
  const profile=await mkdtemp(join(tmpdir(),"una-publication-records-"));
  const server=await createServer({configFile:false,server:{host:"127.0.0.1",port:0},optimizeDeps:{include:["react","react-dom","react-dom/client","react/jsx-runtime","@yusufceng1z/ding-react"]},plugins:[{name:"publication-records-fixture",enforce:"pre",resolveId(id){if(id==="./auth")return "\0test-auth";if(id==="/publication-fixture.js")return "\0publication-fixture.js"},load(id){if(id==="\0publication-fixture.js")return fixture;if(id==="\0test-auth")return 'const signal=new AbortController().signal; export const authLifetime=()=>signal; export const getAccessToken=async()=>"fixture"; export const rejectSession=()=>{};'},configureServer(server){server.middlewares.use(async(req,res,next)=>{if(req.url!=="/publication-fixture")return next();res.setHeader("Content-Type","text/html; charset=utf-8");res.end(await server.transformIndexHtml(req.url,'<!doctype html><html><body><main></main><script type="module" src="/publication-fixture.js"></script></body></html>'))})}}]});
  try{await server.listen();const {port}=server.httpServer.address();const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");const {stdout,stderr}=await promisify(execFile)(chrome,["--headless","--no-sandbox","--disable-background-networking",`--user-data-dir=${profile}`,"--dump-dom","--virtual-time-budget=10000",`http://127.0.0.1:${port}/publication-fixture`],{timeout:30000});assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-2000)+"\n"+stderr.slice(-2000));}finally{await server.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:200});}
+});
+
+const reloadFixture=String.raw`
+import {publicationReceipts} from "/src/publicationReceipts.ts";
+const key=id=>JSON.stringify([id,"store"]);
+const first="10d20493-e814-4eff-96aa-000000000001",second="10d20493-e814-4eff-96aa-000000000002";
+const assert=(ok,label)=>{if(!ok)throw Error(label)};
+(async()=>{
+ const auth=new AbortController(),a=publicationReceipts("owner-A",auth.signal);
+ if(!sessionStorage.getItem("phase")){
+   const free=await a.reserve([key("P"),key("Q")],first,["MLB","MLM"]);
+   assert(free.length===2,"write-ahead reservation");
+   // A page is closed after the fake request is sent, before any reply.
+   sessionStorage.setItem("posts","1");sessionStorage.setItem("phase","reload");location.reload();return;
+ }
+ assert(a.get(key("P")).id===first&&a.get(key("Q")).sites.join()==="MLB,MLM","hard reload lost original batch");
+ assert((await a.reserve([key("P")],second,["MLC"])).length===0,"sibling site re-enqueued");
+ const free=await a.reserve([key("Q"),key("R")],second,["MLC"]);
+ assert(free.join()===key("R"),"did not isolate unaffected product");
+ assert(sessionStorage.getItem("posts")==="1","automatic replay");
+ const b=publicationReceipts("owner-B",auth.signal);
+ assert(!b.get(key("P")),"owner switch leaked receipt");
+ assert((await b.reserve([key("P")],second,["MLM"])).length===1,"another owner blocked");
+ a.drop(key("P"),second);
+ assert(a.get(key("P")).id===first,"stale callback released original");
+ a.drop(key("P"),first);
+ assert(!a.get(key("P"))&&b.get(key("P")).id===second,"cleanup crossed owners");
+ const results=await Promise.all([a.reserve([key("S")],first,["MLB"]),a.reserve([key("S")],second,["MLM"])]);
+ assert(results.filter(r=>r.length).length===1,"competing submissions both admissible");
+ await fetch("/receipt-fixture-result",{method:"POST",body:"pass"});
+})().catch(e=>fetch("/receipt-fixture-result",{method:"POST",body:String(e.message)}));
+`;
+
+test("publication recovery survives an actual page reload and isolates account, product and batch", {timeout:45000},async()=>{
+ const profile=await mkdtemp(join(tmpdir(),"una-receipt-reload-"));
+ let finish;const outcome=new Promise(resolve=>{finish=resolve;});
+ const server=await createServer({configFile:false,server:{host:"127.0.0.1",port:0},plugins:[{
+   name:"receipt-reload-fixture",enforce:"pre",
+   resolveId(id){if(id==="/receipt-fixture.js")return "\0receipt-fixture";},
+   load(id){if(id==="\0receipt-fixture")return reloadFixture;},
+   configureServer(server){server.middlewares.use(async(req,res,next)=>{
+     if(req.url==="/receipt-fixture-result"&&req.method==="POST"){
+       let body="";for await(const chunk of req)body=(body+chunk).slice(0,512);
+       res.end("ok");finish(body);return;
+     }
+     if(req.url!=="/receipt-test")return next();
+     res.setHeader("Content-Type","text/html; charset=utf-8");
+     res.end(await server.transformIndexHtml(req.url,'<html><body><script type="module" src="/receipt-fixture.js"></script></body></html>'));
+   });}
+ }]});
+ let child,ended,timer;
+ try{
+   await server.listen();
+   const chrome=process.env.CHROME_BIN??(process.platform==="win32"?"C:/Program Files/Google/Chrome/Application/chrome.exe":"google-chrome");
+   child=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking","--user-data-dir="+profile,"http://127.0.0.1:"+server.httpServer.address().port+"/receipt-test"],{stdio:"ignore",windowsHide:true});
+   ended=once(child,"exit");
+   const result=await Promise.race([outcome,ended.then(()=>{throw Error("browser exited before reload proof")}),
+     new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error("timed out waiting for second page")),30000);})]);
+   assert.equal(result,"pass");
+ }finally{
+   clearTimeout(timer);
+   if(child&&child.exitCode===null&&child.signalCode===null){child.kill();await ended?.catch(()=>{});}
+   await server.close();await rm(profile,{recursive:true,force:true,maxRetries:5,retryDelay:100});
+ }
 });

@@ -1,5 +1,5 @@
 import { ProductPagination, lastProductPageOffset, validProductTotal } from "./ProductPagination";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "./productDraftStore";
 import SizeCharts,{type ChartState} from "./SizeCharts";
 import CopyImageWall from "./CopyImageWall";
@@ -9,6 +9,7 @@ import { Button, Checkbox } from "./ui";
 import { useStoreSitePreferences } from "./StoreSitePreferences";
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import { marketplaceSiteLabel } from "./marketplaceLabels";
+import { PublicationOwner,publicationReceipts } from "./publicationReceipts";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
@@ -507,16 +508,6 @@ export function publicationCopyPreview(fields:OwnProduct["listing_fields"],r:Pub
   });
 }
 
-type QueueReceipt={id:string;sites:string[];message:string};
-// Keep the original batch ID across component remounts, never across sign-out.
-const sessionReceipts=new WeakMap<AbortSignal,Map<string,QueueReceipt>>();
-function publicationReceipts(){
-  const session=authLifetime();
-  let map=sessionReceipts.get(session);
-  if(!map){map=new Map();sessionReceipts.set(session,map);}
-  return map;
-}
-
 export function canReleasePublicationReceipt(rows:PublicationJob[],id:string,product:string,sites:string[],revision:number):boolean {
   const exact=rows.filter(j=>j.batch_id===id&&j.product_id===product);
   return sites.length>0&&new Set(sites).size===sites.length&&exact.length===sites.length&&sites.every(site=>{
@@ -546,7 +537,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const [messages,setMessages]=useState<Record<string,string>>({});
   const [refresh,setRefresh]=useState(0);
   const [results,setResults]=useState<Record<string,Awaited<ReturnType<typeof confirmPublication>>|null>>({});
-  const receipts=publicationReceipts();
+  const receipts=publicationReceipts(useContext(PublicationOwner),authLifetime());
   const [staleRevision,setStaleRevision]=useState(false);
   const key=(target: ProductPublicationTarget)=>publicationTargetKey(target.store_id,target.site_id);
   const visibility=useStoreSitePreferences();
@@ -606,13 +597,14 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const fields=product.listing_fields;
   const copy=publicationCopyPreview(fields,draft?.data.rules,mode,chartSites);
   const tooLong=copy.some(c=>c.titleCount>60||c.descriptionCount>20000);
-  const receiptKey=JSON.stringify([product.id,destination?.store||target?.store_id||""]);
+  const queueKey=(id:string)=>JSON.stringify([id,destination?.store||target?.store_id||""]);
+  const receiptKey=queueKey(product.id);
   const receipt=receipts.get(receiptKey);
-  const rulesBlocked=(!batch&&(!!invalidChart||!!chartState.draft||tooLong))||!draft||draft.dirty||!!ruleMessage||!!overrideError||!!receipt;
+  const rulesBlocked=(!batch&&(!!invalidChart||!!chartState.draft||tooLong))||!draft||draft.dirty||!!ruleMessage||!!overrideError||(batch?batch.items.every(i=>!!receipts.get(queueKey(i.id))):!!receipt);
   const targetKey=target?key(target):"";
   const result=results[targetKey]??null;
   const message=messages[targetKey]||loadMessage;
-  const queueStatus=scope?.outcome||receipt?.message;
+  const queueStatus=scope?.outcome||(!batch||batch.items.every(i=>!!receipts.get(queueKey(i.id)))?receipt?.message:"");
   const siblingReserved=Boolean(target&&!target.state&&targets.some(t=>t.store_id===target.store_id&&t.site_id!==target.site_id&&t.state&&t.state!=="rejected"&&t.state!=="success"));
   useEffect(()=>{
     if(!open||batch)return;
@@ -647,6 +639,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   },[product.id,open,refresh]);
   const submit=async()=>{
     if(suspended||!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||siblingReserved||staleRevision||!mode||rulesBlocked)))return;
+    const life=authLifetime();
     const livePreference=getTitlePreferenceSnapshot();
     if(livePreference.accountEpoch!==preference.accountEpoch)return;
     if(!target.state&&!selectedMode&&(livePreference.phase!=="ready"||livePreference.mode!==mode))return;
@@ -663,18 +656,30 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     try{
       if(createInput){
         const batch_id=crypto.randomUUID();
-        const items=batch?batch.items.map(row=>{
+        const planned=batch?batch.items.map(row=>{
           const size=options.charts[JSON.stringify([rulesKey,row.id,row.revision,brand])];
           return {product_id:row.id,expected_revision:row.revision,chart:size?.selection,draft:!!size?.draft};
         }):[{product_id:product.id,expected_revision:product.revision,chart,draft:!!chartState.draft}];
-        if(items.some(item=>item.draft)){
+        if(planned.some(item=>item.draft&&!receipts.get(queueKey(item.product_id)))){
           setMessages(old=>({...old,[selectedKey]:"请完成或取消未保存的尺码表后再提交。"}));
           return;
         }
+        let keys:string[];
+        try{keys=await receipts.reserve(planned.map(row=>queueKey(row.product_id)),batch_id,chartSites);}
+        catch{setLoadMessage("无法安全保存本机批次标记，本次没有提交。请检查客户端存储后再试。");return;}
+        if(life.aborted){
+          for(const k of keys)receipts.drop(k,batch_id); // No POST has been started.
+          return;
+        }
+        const items=planned.filter(row=>keys.includes(queueKey(row.product_id)));
+        if(!items.length){setLoadMessage("已有原批次待核实，本次未新建任务。");return;}
         const settings={...createInput,expected_revision:undefined,store_id:target.store_id,site_ids:chartSites};
         const report=(message:string,track=true)=>{
-          if(!batch&&track)receipts.set(receiptKey,{id:batch_id,sites:[...chartSites],message});
-          if(batch)batch.report(message);
+          for(const k of keys){
+            if(track)receipts.note(k,{id:batch_id,sites:[...chartSites],message});
+            else receipts.drop(k,batch_id);
+          }
+          if(batch)batch.report(message,planned.filter(r=>!keys.includes(queueKey(r.product_id))).map(r=>r.product_id));
           else if(complete&&track)complete(message);
           else{
             setRefresh(n=>n+1);
@@ -682,11 +687,16 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           }
         };
         try{
-          const result=await queuePublication({batch_id,items,settings},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
+          const result=await queuePublication({batch_id,items,settings},AbortSignal.any([life,AbortSignal.timeout(15000)]));
+          // A partial-busy ACK names no skipped products. All acknowledged active jobs
+          // are protected by the database. Do not strand skipped products on a batch
+          // that has no row for them.
+          if(batch&&result.busy&&!result.all_busy)for(const k of keys)receipts.drop(k,batch_id);
           if(result.all_busy){report("已有商品正在刊登或待核实，本次未新建任务，请查看原刊登记录",false);return;}
           report(result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8)+(result.busy?"，已跳过 "+result.busy+" 件正在刊登或待处理的商品，请查看原刊登记录":""),!result.all_skipped);
         }catch(e){
           if(e instanceof ProductRequestError&&[400,403,415,422].includes(e.status)&&e.code!=="OPERATION_OUTCOME_UNKNOWN"){
+            for(const k of keys)receipts.drop(k,batch_id);
             setMessages(old=>({...old,[selectedKey]:"刊登失败："+e.message.replace("missing required attribute ","缺少必填属性 ")}));
           }else report("批次 "+batch_id+" 待核实，请勿重发");
         }
@@ -715,15 +725,14 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const refreshTarget=async()=>{
     if(suspended||busy||loading)return;
     setLoadMessage("");
-    if(batch){batch.refresh();return;}
     if(receipt){
       const life=authLifetime();
       setBusy(true);
       try{
         const {jobs}=await publicationJobs(0,AbortSignal.any([life,AbortSignal.timeout(15000)]));
-        if(life.aborted||receipts.get(receiptKey)!==receipt)return;
+        if(life.aborted||receipts.get(receiptKey)?.id!==receipt.id)return;
         if(canReleasePublicationReceipt(jobs,receipt.id,product.id,receipt.sites,product.revision)){
-          receipts.delete(receiptKey);
+          receipts.drop(receiptKey,receipt.id);
           scope?.clearReceipt(receipt.sites);
           setMessages({});
           setLoadMessage("原批次已核实；请重新核对当前站点和授权，不会自动重提。");
@@ -731,7 +740,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       }catch{if(!life.aborted)setLoadMessage("未能核实原批次，请查看刊登记录；不会重复提交。");}
       finally{if(!life.aborted)setBusy(false);}
     }
-    setRefresh(n=>n+1);
+    if(batch)batch.refresh();else setRefresh(n=>n+1);
   };
   if(!open)return <button type="button" disabled={disabled||suspended} onClick={()=>{if(suspended)return;setManualMode(null);setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
@@ -867,7 +876,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
 
 type Destination = {store:string; sites:string[]};
 type UploadScope = {
-  batch?:{items:QueueItem[];targets:ProductPublicationTarget[];report:(message:string)=>void;refresh:()=>void};
+  batch?:{items:QueueItem[];targets:ProductPublicationTarget[];report:(message:string,held:string[])=>void;refresh:()=>void};
   options:ReturnType<typeof usePublicationOptions>;
   destination: Destination;
   change: (next:Destination)=>void;
@@ -964,7 +973,11 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
                 return next;
               }),
               batch:batchMode?{items,targets:batchTargets,refresh:()=>reloadTargets(n=>n+1),
-                report:message=>report(items.map((_,i)=>i),message)}:undefined}}
+                report:(message,held)=>{
+                  const indices=items.map((_,i)=>i);
+                  report(indices.filter(i=>!held.includes(items[i].id)),message);
+                  if(held.length)report(indices.filter(i=>held.includes(items[i].id)),"该商品已有原批次待核实，本次未重新提交");
+                }}:undefined}}
             complete={message=>report([index],message)}/>}
         <footer>
           <Button variant="ghost" disabled={busy} onClick={()=>exit(()=>edit(item.id))}>编辑商品</Button>

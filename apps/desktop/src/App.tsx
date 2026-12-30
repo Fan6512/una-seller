@@ -28,6 +28,7 @@ import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMat
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
+import { PublicationOwner } from "./publicationReceipts";
 import PublicationHistory from "./PublicationHistory";
 import PublishedListingsPage from "./PublishedListingsPage";
 import ListingSyncMonitor from "./ListingSyncMonitor";
@@ -1006,9 +1007,9 @@ export default function App() {
     return <div className="login-page"><div className="loading-state" role="status"><span className="spinner" />正在恢复登录…</div></div>;
   }
   if (!session) return <Login notice={loginNotice} onSignedIn={next => { setLoginNotice(""); setSession(next); }} />;
-  return <AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
+  return <PublicationOwner.Provider value={session.user.id}><AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
     updates={updates} beginSync={beginSync} syncCount={syncCount} onLogout={() => {
     setSession(null);
     void signOut();
-  }} />;
+  }} /></PublicationOwner.Provider>;
 }
