@@ -32,6 +32,7 @@ type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
 	batchID, lease, source string
+	frozenRules            *StorePublicationRules
 	AllowPartial           bool                  `json:"allow_partial,omitempty"`
 	Sites                  []string              `json:"site_ids,omitempty"`
 	Chart                  *ChartSelection       `json:"chart"`
@@ -240,9 +241,14 @@ func (s *Service) planSite(ctx context.Context, owner string, p collections.OwnP
 		}
 		return plan, ErrPublicationNotReady
 	}
-	settings, err := s.PublicationRules(preflight, owner, in.StoreID, nil)
-	if err != nil {
-		return plan, err
+	var settings StorePublicationRules
+	if in.batchID != "" && in.frozenRules != nil {
+		settings = *in.frozenRules
+	} else {
+		settings, err = s.PublicationRules(preflight, owner, in.StoreID, nil)
+		if err != nil {
+			return plan, err
+		}
 	}
 	if settings.Revision != in.RulesRevision || !settings.Valid() {
 		return plan, PublicationInputError{errors.New("店铺文案规则已变化，请重新读取规则并核对后再提交")}
@@ -518,8 +524,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
  AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
- AND access_token_expires_at>clock_timestamp() AND publication_rules_revision=$6
- FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON), in.RulesRevision).Scan(&lockedStore)
+ AND access_token_expires_at>clock_timestamp() AND (publication_rules_revision=$6 OR $7::boolean)
+ FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON), in.RulesRevision, in.batchID != "" && in.frozenRules != nil).Scan(&lockedStore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return publicationAttempt{}, ErrPublicationConflict
 	}
@@ -541,7 +547,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 
 	if in.batchID != "" {
 		var ok bool
-		if err = tx.QueryRow(ctx, `SELECT true FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND lease=$5 AND NOT done AND lease_until>clock_timestamp() FOR UPDATE`, owner, in.batchID, product, in.StoreID, in.lease).Scan(&ok); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT true FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND lease=$5 AND NOT done AND lease_until>clock_timestamp()
+ AND settings->'frozen_rules' IS NOT DISTINCT FROM $6::jsonb FOR UPDATE`, owner, in.batchID, product, in.StoreID, in.lease, in.frozenRules).Scan(&ok); err != nil {
 			return publicationAttempt{}, ErrPublicationConflict
 		}
 	}
@@ -687,7 +694,11 @@ func (s *Service) createProductPublication(ctx context.Context, token string, a 
 	if err != nil || len(body) > maxBody {
 		return resp.StatusCode, "", incomplete, nil
 	}
-	proof := classifyGlobalPublicationRejection(a.prepared.Path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	classify := classifyGlobalPublicationRejection
+	if strings.HasPrefix(a.prepared.Path, "/global/user-products/U") {
+		classify = classifyPublicationBodyRejection
+	}
+	proof := classify(a.prepared.Path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	var rejected struct {
 		Cause []struct {
 			Code string `json:"code"`
@@ -1225,7 +1236,7 @@ func (s *Service) VerifyPublication(ctx context.Context, owner, product, store, 
 	_, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET
  verification=CASE WHEN $3='empty' AND verification IN ('empty','missing') AND checked_at<=now()-interval '1 minute' THEN 'missing'
  WHEN $3='empty' AND verification='missing' THEN 'missing' ELSE $3 END,
- checked_at=now(),verify_after=now()+CASE WHEN verify_count<=1 THEN interval '2 minutes' WHEN verify_count=2 THEN interval '10 minutes' ELSE interval '1 hour' END
+ checked_at=CASE WHEN $3='empty' AND verification='empty' THEN COALESCE(checked_at,now()) ELSE now() END,verify_after=now()+CASE WHEN verify_count<=1 THEN interval '2 minutes' WHEN verify_count=2 THEN interval '10 minutes' ELSE interval '1 hour' END
  WHERE request_id=$1 AND owner_user_id=$2 AND released_at IS NULL AND state='pending_verify' AND site_errors='{}' AND retry_version=$4`, a.id, owner, reason, a.retryVersion)
 	return result, err
 }
@@ -1619,6 +1630,16 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 		return empty, ErrPublicationConflict
 	}
 	for id := range a.failures {
+		current, err := s.publicationAttempt(ctx, owner, p.ID, store, site)
+		if err != nil {
+			return empty, err
+		}
+		if current.id != request || current.retryVersion != version {
+			return empty, ErrPublicationConflict
+		}
+		if _, failed := current.failures[id]; !failed {
+			continue
+		}
 		if !slices.ContainsFunc(a.hints.Candidates, func(h publication.CreateCandidate) bool {
 			return h.SitelessUPID == id && h.ItemID == "" && h.SiteUPID == ""
 		}) {
@@ -1693,7 +1714,7 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
  WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.store_id=$3 AND a.product_revision=p.revision AND p.revision=$4
  AND p.archived_at IS NULL AND c.seller_id=a.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified'
  AND c.marketplaces=$5::jsonb AND c.access_token_ciphertext=$6 AND c.access_token_expires_at>clock_timestamp()
- AND t.listing_type_id=$7 AND t.approved_until>clock_timestamp()
+ AND t.listing_type_id=$7 AND t.approved_until>clock_timestamp() AND (`+retrySiteEligible+`)
  AND NOT EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$2 AND product_id=p.id AND publication_blocked)
  AND NOT EXISTS(SELECT FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.seller_sku=$10 AND i.verified_listing IS NOT NULL)
  FOR UPDATE OF a,t,p)
@@ -1714,15 +1735,28 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 		}
 		version++
 		send := publicationAttempt{id: sendID, prepared: publication.Prepared{Path: "/global/user-products/" + id, Body: body}}
-		status, _, response, _ := s.createProductPublication(ctx, auth.AccessToken, send)
-		if status == 200 || status == 201 {
-			failed := publication.SiteFailures(publication.Prepared{Path: publication.SinglePath, Variants: []publication.ExpectedVariant{{SKU: sku}}}, a.scope, response)
-			if code := failed[id]; code != "" {
-				if _, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET site_errors=site_errors||jsonb_build_object($2::text,$3::text)
- WHERE request_id=$1 AND retry_version=$4 AND state='pending_verify' AND released_at IS NULL`, request, id, code, version); err != nil {
-					return empty, ErrPublicationReadback
+		status, _, response, proof := s.createProductPublication(ctx, auth.AccessToken, send)
+		code := ""
+		if proof != nil {
+			code = proof.code
+		} else if status == 200 || status == 201 {
+			prepared := publication.Prepared{Path: publication.SinglePath, Variants: []publication.ExpectedVariant{{SKU: sku}}}
+			code = publication.SiteFailures(prepared, a.scope, response)[id]
+			if code == "" {
+				if len(a.failures) > 1 {
+					checked, err := s.VerifyPublication(ctx, owner, p.ID, store, site)
+					if err != nil || !slices.ContainsFunc(checked.Variants, func(v publication.MatchedVariant) bool { return v.Listing.SitelessUPID == id }) {
+						return checked, err
+					}
 				}
+				continue
 			}
+		} else {
+			break
+		}
+		if _, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET site_errors=site_errors||jsonb_build_object($2::text,$3::text)
+ WHERE request_id=$1 AND retry_version=$4 AND state='pending_verify' AND released_at IS NULL`, request, id, code, version); err != nil {
+			return empty, ErrPublicationReadback
 		}
 	}
 	return s.VerifyPublication(ctx, owner, p.ID, store, site)

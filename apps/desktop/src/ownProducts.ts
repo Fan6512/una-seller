@@ -122,10 +122,11 @@ export type ProductPublicationTarget = {
   platform_error_code?: string;
 };
 export type ProductPublicationRecord = {
+  batch_id?:string; generation?:number;
   request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
   parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
   scope_current:boolean; platform_http_status?:number; platform_error_code?:string;
-  verification?:string; checks?:number; single_site_failure?:boolean; skip_reason?:string; submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
+  verification?:string; checks?:number; pending_ups?:string[]; single_site_failure?:boolean; skip_reason?:string; submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
 };
 type ProductPublicationResult = {
   request_id: string;
@@ -242,6 +243,7 @@ export function publicationJobs(offset:number,signal:AbortSignal){
   return request<{jobs:PublicationJob[]}>(batchPath+"?offset="+offset,signal);
 }
 export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){
-  const result=await request<{batch_id:string}>(batchPath,signal,"POST",input);
+  const result=await request<{batch_id:string;all_skipped?:boolean}>(batchPath,signal,"POST",input);
   if(result.batch_id!==input.batch_id)throw Error("请核实刊登批次");
+  return result;
 }

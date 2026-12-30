@@ -306,7 +306,7 @@
 .published-sync-bar.is-compact .published-task-status-heading { justify-content:flex-start; flex-wrap:wrap; gap:5px 8px; }
 .published-sync-bar.is-compact .published-sync-time { flex:1 1 auto; }
 
-.listing-action { width:min(480px,92vw); max-height:85vh; overflow:auto; border:1px solid var(--ui-border); border-radius:12px; padding:20px; color:inherit; background:var(--ui-surface,#fff); }
+.listing-action { width:min(480px,92vw); max-height:85vh; overflow:auto; border:1px solid var(--ui-outline); border-radius:12px; padding:20px; color:inherit; background:var(--ui-surface,#fff); }
 .listing-action::backdrop { background:rgb(0 0 0 / .3); }
 .listing-action form,.listing-action fieldset { display:grid; gap:12px; min-width:0; }
 .listing-action fieldset { margin:0; padding:0; border:0; }

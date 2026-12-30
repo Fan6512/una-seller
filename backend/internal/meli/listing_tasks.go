@@ -201,8 +201,9 @@ func (s *Service) stageListingTaskPageResult(ctx context.Context, c listingTaskC
 	}
 	if _, err = tx.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id,state)
         SELECT t.id,u.id,CASE WHEN t.incremental AND l.listing_id IS NOT NULL
+          AND l.details->>'partial' IS DISTINCT FROM 'true'
           AND (l.checked_at>now()-interval '5 days' OR ((l.checked_at IS NULL OR l.checked_at>now()-interval '14 days') AND mod(abs(hashtext(u.id)::bigint),7)<>extract(isodow FROM now())::int-1))
-          THEN CASE WHEN l.details->>'partial'='true' THEN 'partial' ELSE 'saved' END ELSE 'pending' END
+          THEN 'saved' ELSE 'pending' END
         FROM app.meli_listing_tasks t CROSS JOIN unnest($2::text[]) AS u(id)
         LEFT JOIN app.meli_published_listings l ON l.store_id=t.store_id AND l.site_id=t.site_id
           AND l.logistic_type=t.logistic_type AND l.listing_id=u.id AND l.details->>'seller_id'=t.seller_id

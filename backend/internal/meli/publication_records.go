@@ -8,8 +8,11 @@ import (
 // PublicationRecord is read-only historical evidence, never a submission
 // target. The active product/store reservation is deliberately unchanged.
 type PublicationRecord struct {
+	BatchID            string            `json:"batch_id,omitempty"`
+	Generation         *int              `json:"generation,omitempty"`
 	Verification       string            `json:"verification,omitempty"`
 	Checks             int               `json:"checks,omitempty"`
+	PendingUPs         []string          `json:"pending_ups,omitempty"`
 	SingleSiteFailure  bool              `json:"single_site_failure,omitempty"`
 	SkipReason         string            `json:"skip_reason,omitempty"`
 	RetryVersion       int               `json:"retry_version,omitempty"`
@@ -55,23 +58,35 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
                ELSE p.images->0->>'url' END,''), ''::text
  FROM app.cbt_publication_attempts a `+publicationJoins+`
  WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
+ AND NOT EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.owner_user_id=a.owner_user_id
+ AND j.batch_id=a.batch_id AND j.own_product_id=p.id AND j.store_id=a.store_id AND NOT j.done AND j.targets ? a.site_id
+ AND a.state<>'success' AND (j.lease IS NULL OR (`+publicationState+`) IN ('site_failed','confirmed_not_created','failed_locked')))
  AND ($3 NOT IN ('failed','publishing') OR NOT (`+targetSuccess+`))
  AND ($3='' OR (`+publicationState+`)=$3 OR ($3='failed' AND (`+publicationState+`) IN ('site_failed','confirmed_not_created','failed_locked'))
  OR ($3='publishing' AND (`+publicationState+`) IN ('pending_verify','unknown','submitting')))
  UNION ALL
  SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),
  a.site_id,'remote','','',a.product_revision,'not_submitted',false,0,'',a.submitted_at,a.submitted_at,
- p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,'',a.reason
+ p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,COALESCE(a.batch_id::text,''),(
+ SELECT j.generation FROM app.cbt_publication_jobs j
+ WHERE j.owner_user_id=a.owner_user_id AND j.store_id=a.store_id AND j.batch_id=a.batch_id AND j.own_product_id=p.id
+ AND j.done AND j.settings->'site_ids' ? a.site_id AND NOT EXISTS (
+ SELECT FROM app.cbt_publication_skips newer WHERE newer.batch_id=j.batch_id AND newer.own_product_id=p.id
+ AND newer.site_id=a.site_id AND newer.submitted_at>a.submitted_at)), ARRAY[]::text[],false,'',a.reason
  FROM app.cbt_publication_skips a `+publicationJoins+`
  WHERE a.owner_user_id=$1::uuid AND ($3 IN ('','not_submitted','failed')) AND ($3<>'failed' OR NOT (`+targetSuccess+`))
+ AND NOT EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.owner_user_id=a.owner_user_id AND j.batch_id=a.batch_id
+ AND j.own_product_id=p.id AND j.store_id=a.store_id AND NOT j.done AND j.targets ? a.site_id)
+ AND NOT EXISTS (SELECT FROM app.cbt_publication_attempts b WHERE b.owner_user_id=a.owner_user_id AND b.batch_id=a.batch_id
+ AND b.own_product_id=p.id AND b.store_id=a.store_id AND b.site_id=a.site_id AND b.submitted_at>=a.submitted_at)
  AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,'remote',a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
  UNION ALL
  SELECT j.batch_id::text||':'||p.id::text||':'||d.site,j.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),
  d.site,'remote','','',(j.settings->>'expected_revision')::bigint,CASE WHEN j.done THEN 'not_submitted' WHEN j.lease IS NULL THEN 'queued' ELSE 'submitting' END,
- true,0,'',j.created_at,NULL,p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,'',
+ true,0,'',j.created_at,NULL,p.id::text,p.title,p.product_number::text,0,'{}'::jsonb,false,'',0,j.batch_id::text,CASE WHEN j.done AND eligible=-1 THEN j.generation END,ARRAY[]::text[],false,'',
  CASE WHEN j.done THEN COALESCE(j.reasons->>d.site,'后台任务已结束，未找到平台提交记录，请核实商品版本和店铺配置') ELSE '' END
  `+jobTargets+`
- WHERE j.owner_user_id=$1 AND c.unbound_at IS NULL AND NOT (`+otherSuccess+`) AND outcome<>'success' AND (NOT j.done AND j.targets ? d.site AND j.lease IS NULL OR a.request_id IS NULL AND (j.done OR j.targets ? d.site))
+ WHERE j.owner_user_id=$1 AND c.unbound_at IS NULL AND NOT (`+otherSuccess+`) AND outcome<>'success' AND (NOT j.done AND j.targets ? d.site AND (j.lease IS NULL OR outcome IN ('site_failed','confirmed_not_created','failed_locked')) OR a.request_id IS NULL AND (j.done OR j.targets ? d.site))
  AND (NOT j.done OR NOT EXISTS (SELECT FROM app.cbt_publication_skips s WHERE s.owner_user_id=j.owner_user_id AND s.batch_id=j.batch_id AND s.own_product_id=p.id AND s.site_id=d.site))
  AND ($3='' OR $3=CASE WHEN j.done THEN 'failed' ELSE 'publishing' END)
  AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,d.site,'remote',j.batch_id,p.id,j.store_id)),lower($2))>0)
@@ -84,8 +99,28 @@ const manualVerification = `a.verification IN ('missing','limited','unavailable'
 
 const publicationState = `CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
  WHEN a.state='pending_verify' AND a.site_errors<>'{}'::jsonb THEN 'site_failed'
- WHEN a.state='pending_verify' AND (` + manualVerification + ` OR (a.platform_http_status IN (400,401,403,422,429) AND a.verification IN ('','empty'))) THEN 'failed_locked'
- WHEN a.state='submitting' AND a.active_request_deadline<=now() THEN 'pending_verify' ELSE a.state END`
+ WHEN a.state='pending_verify' AND (a.verify_count>=5 OR ` + manualVerification + ` OR (a.platform_http_status IN (400,401,403,422,429) AND a.verification IN ('','empty'))) THEN 'failed_locked'
+ WHEN a.state='submitting' AND a.active_request_deadline<=now() THEN CASE WHEN a.verify_count>=5 THEN 'failed_locked' ELSE 'pending_verify' END ELSE a.state END`
+
+// A consumed send stays unresolved until a rejection or an exact identity is recorded.
+const pendingSiteUPs = `ARRAY(SELECT DISTINCT e->>'up' FROM jsonb_array_elements(a.recovery_audit) e
+ WHERE e->>'action'='add_site' AND NOT (a.site_errors ? (e->>'up'))
+ AND NOT EXISTS (SELECT FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id
+ AND i.verified_listing->>'SitelessUPID'=e->>'up') ORDER BY 1)`
+
+const retrySiteEligible = `a.state='pending_verify' AND a.released_at IS NULL AND a.site_errors<>'{}'::jsonb
+ AND p.archived_at IS NULL AND p.revision=a.product_revision
+ AND cardinality(` + pendingSiteUPs + `)=0
+ AND EXISTS (SELECT FROM app.cbt_publication_inputs t WHERE t.owner_user_id=a.owner_user_id AND t.store_id=a.store_id
+ AND t.own_product_id=a.own_product_id AND t.product_revision=a.product_revision AND t.site_id=a.site_id
+ AND t.parent_seller_id=a.parent_seller_id AND t.site_seller_id=a.site_seller_id AND t.approved_until>now())
+ AND NOT EXISTS (SELECT FROM jsonb_object_keys(a.site_errors) f(up) WHERE NOT EXISTS (
+ SELECT FROM app.cbt_publication_attempts b JOIN app.cbt_publication_identities i ON i.request_id=b.request_id
+ WHERE COALESCE(b.primary_request,b.request_id)=COALESCE(a.primary_request,a.request_id)
+ AND b.owner_user_id=a.owner_user_id AND b.store_id=a.store_id AND b.own_product_id=a.own_product_id
+ AND b.parent_seller_id=a.parent_seller_id AND b.site_id<>a.site_id AND b.released_at IS NULL
+ AND i.verified_listing->>'SitelessUPID'=f.up))`
+
 const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,a.product_revision,
  ` + publicationState + `,
  c.status='connected' AND c.marketplaces_status='verified' AND c.seller_id=a.parent_seller_id
@@ -94,7 +129,7 @@ const publicationColumns = `SELECT a.request_id::text,a.store_id::text,COALESCE(
  COALESCE(a.platform_http_status,0),COALESCE(a.platform_error_code,''),a.submitted_at,a.completed_at
 ,p.id::text,p.title,p.product_number::text,a.retry_version,a.site_errors,
  a.site_errors<>'{}'::jsonb AND a.primary_request IS NULL AND NOT EXISTS
- (SELECT 1 FROM app.cbt_publication_attempts b WHERE b.primary_request=a.request_id AND b.owner_user_id=a.owner_user_id),a.verification,a.verify_count `
+ (SELECT 1 FROM app.cbt_publication_attempts b WHERE b.primary_request=a.request_id AND b.owner_user_id=a.owner_user_id),a.verification,a.verify_count,COALESCE(a.batch_id::text,''),NULL::integer, ` + pendingSiteUPs + `, ` + retrySiteEligible
 const publicationJoins = ` JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
  JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id AND c.unbound_at IS NULL
 `
@@ -108,7 +143,8 @@ func (s *Service) readPublicationRecords(ctx context.Context, query string, args
 	records := []PublicationRecord{}
 	for rows.Next() {
 		var r PublicationRecord
-		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber, &r.RetryVersion, &r.SiteErrors, &r.SingleSiteFailure, &r.Verification, &r.Checks, &r.MainImageURL, &r.SkipReason); err != nil {
+		var eligible bool
+		if err = rows.Scan(&r.RequestID, &r.StoreID, &r.StoreName, &r.Site, &r.Logistic, &r.ParentSeller, &r.SiteSeller, &r.Revision, &r.State, &r.ScopeCurrent, &r.PlatformHTTPStatus, &r.PlatformErrorCode, &r.SubmittedAt, &r.CompletedAt, &r.ProductID, &r.ProductTitle, &r.ProductNumber, &r.RetryVersion, &r.SiteErrors, &r.SingleSiteFailure, &r.Verification, &r.Checks, &r.BatchID, &r.Generation, &r.PendingUPs, &eligible, &r.MainImageURL, &r.SkipReason); err != nil {
 			return nil, err
 		}
 		// Guidance is informational; even confirmed absence is not an approval.
@@ -116,7 +152,10 @@ func (s *Service) readPublicationRecords(ctx context.Context, query string, args
 		case "success":
 			r.Guidance = "do_not_resend"
 		case "site_failed":
-			r.Guidance = "retry_destination_only"
+			r.Guidance = "verify_only"
+			if eligible {
+				r.Guidance = "retry_destination_only"
+			}
 		case "confirmed_not_created":
 			r.Guidance = "new_approval_required"
 		case "submitting":

@@ -457,6 +457,33 @@ func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
 				return
 			}
 			e := s.QueuePublication(ctx, owner, b)
+			switch {
+			case errors.Is(e, meli.ErrPublicationAlreadyListed):
+				writeJSON(w, 200, map[string]any{"batch_id": b.ID, "all_skipped": true})
+				return
+			case errors.Is(e, meli.ErrPublicationWorkerDisabled):
+				writeError(w, 403, "后台刊登未启用，本次未提交")
+				return
+			case errors.Is(e, meli.ErrPublicationChartDraft):
+				writeError(w, 400, "请完成或取消未保存的尺码表后再提交")
+				return
+			}
+			if errors.Is(e, meli.ErrStoreReadOnly) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已开启只读保护，禁止刊登", "code": "store_read_only"})
+				return
+			}
+			if errors.Is(e, meli.ErrStoreNotFound) {
+				writeError(w, 403, "店铺授权不可用")
+				return
+			}
+			if errors.Is(e, meli.ErrStorePublicationDisabled) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已关闭允许刊登", "code": "store_publication_disabled"})
+				return
+			}
+			if errors.Is(e, meli.ErrStoreOperationsPaused) {
+				writeJSON(w, http.StatusForbidden, map[string]string{"error": "店铺已停用，禁止刊登", "code": "store_operations_paused"})
+				return
+			}
 			if errors.Is(e, meli.ErrPublicationConflict) {
 				writeError(w, 409, "批次或商品状态已变化，请刷新刊登进度")
 				return

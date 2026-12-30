@@ -14,6 +14,20 @@ import (
 	"testing"
 )
 
+func TestSizeChartNameAndDerivedSize(t *testing.T) {
+	c := ChartCatalog{Headers: []chartAttr{{"BRAND", []chartValue{{Name: "Test"}}}, {"GENDER", []chartValue{{ID: "3"}}}}, Fields: []chartField{{ID: "SIZE", Type: "string", Tags: []string{"required"}}, {ID: "LOCAL", Type: "string", Tags: []string{"main_attribute_candidate"}}}}
+	d := ChartDraft{Name: "Tabela 42", Main: "LOCAL", Measure: "BODY_MEASURE", Rows: []map[string]string{{"LOCAL": "42"}}}
+	body, err := c.payload(d, []string{"MLB"})
+	if err != nil || chartCell(body["rows"].([]chartRow)[0].Attributes, "SIZE").Name != "42" {
+		t.Fatalf("derived size: %v", err)
+	}
+	for _, d.Name = range []string{"A-B", "A(B)", "A_1"} {
+		if _, err := c.payload(d, []string{"MLB"}); err == nil {
+			t.Fatal(d.Name)
+		}
+	}
+}
+
 func TestSizeCharts(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx := context.Background()
@@ -54,6 +68,12 @@ func TestSizeCharts(t *testing.T) {
 			fmt.Fprintf(w, `{"paging":{"total":2},"charts":[{"id":"67","main_attribute_id":"SIZE","site_id":"CBT","domain_id":"PANTS","seller_id":%s,"type":"SPECIFIC","attributes":[{"id":"GENDER","values":[{"id":"3","name":"Woman"}]}],"names":{"CBT":"Pants"},"rows":[{"id":"67:1","sites":["CBT","MLB"],"attributes":[{"id":"SIZE","values":[{"name":"M"}]}]},{"id":"67:2","sites":["MLB"],"attributes":[{"id":"SIZE","values":[{"name":"L"}]}]}]},{"id":"99","site_id":"CBT","domain_id":"PANTS","seller_id":999,"type":"SPECIFIC","attributes":[{"id":"GENDER","values":[{"id":"3"}]}]}]}`, seller)
 		case "/catalog/charts":
 			creates.Add(1)
+			for _, status := range []int{401, 403, 429} {
+				if strings.Contains(string(b), fmt.Sprintf("Refused %d", status)) {
+					w.WriteHeader(status)
+					return
+				}
+			}
 			if strings.Contains(string(b), "Unknown") {
 				w.WriteHeader(503)
 				return
@@ -148,8 +168,16 @@ func TestSizeCharts(t *testing.T) {
 	if _, e = s.ProductCharts(ctx, owner, p, in); e == nil || creates.Load() != 2 {
 		t.Fatal("unknown replayed")
 	}
+	for _, status := range []int{401, 403, 429} {
+		in.Create.Name = fmt.Sprintf("Refused %d", status)
+		for i := 0; i < 2; i++ {
+			if _, e = s.ProductCharts(ctx, owner, p, in); e == nil || !strings.Contains(e.Error(), fmt.Sprintf("HTTP %d", status)) {
+				t.Fatal("explicit refusal", status, e)
+			}
+		}
+	}
 	in.Sites = []string{"XXX"}
-	if _, e = s.ProductCharts(ctx, owner, p, in); e != ErrSiteNotAuthorized || creates.Load() != 2 {
+	if _, e = s.ProductCharts(ctx, owner, p, in); e != ErrSiteNotAuthorized || creates.Load() != 8 {
 		t.Fatal("site authorization", e)
 	}
 }
