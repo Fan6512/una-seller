@@ -37,8 +37,53 @@ type ListingAction struct {
 	Original  []string          `json:"original,omitempty"`
 }
 type ListingActionResult struct {
-	State   string `json:"state"`
-	Message string `json:"message,omitempty"`
+	State     string             `json:"state"`
+	Message   string             `json:"message,omitempty"`
+	Locations []listingStockNode `json:"locations,omitempty"`
+}
+
+type listingStockNode struct {
+	Warehouse string `json:"store_id"`
+	Node      string `json:"network_node_id"`
+	Quantity  *int   `json:"quantity"`
+	Type      string `json:"type"`
+}
+
+func (s *Service) listingStockNodes(ctx context.Context, token string, d listingDetail) ([]listingStockNode, error) {
+	siteUP := *d.UserProduct
+	if !actionIdentifier.MatchString(siteUP) || !strings.HasPrefix(siteUP, d.Site+"U") {
+		return nil, ErrListingIdentity
+	}
+	var result struct {
+		ID        string
+		Seller    json.Number `json:"user_id"`
+		Locations []listingStockNode
+	}
+	code, err := s.listingGET(ctx, token, "/user-products/"+siteUP+"/stock", &result, nil)
+	if err != nil || code != 200 || result.ID != siteUP || result.Seller.String() != d.Seller.String() {
+		return nil, ErrListingIdentity
+	}
+	var nodes []listingStockNode
+	for _, node := range result.Locations {
+		if node.Type != "seller_warehouse" {
+			continue
+		}
+		if !actionIdentifier.MatchString(node.Warehouse) || !actionIdentifier.MatchString(node.Node) || node.Quantity == nil || *node.Quantity < 0 ||
+			slices.ContainsFunc(nodes, func(n listingStockNode) bool { return n.Warehouse == node.Warehouse && n.Node == node.Node }) {
+			return nil, ErrListingIdentity
+		}
+		nodes = append(nodes, node)
+	}
+	return nodes, nil
+}
+
+func (a ListingAction) stockAt(nodes []listingStockNode) (int, bool) {
+	for _, node := range nodes {
+		if node.Warehouse == a.Warehouse && node.Node == a.Node {
+			return *node.Quantity, true
+		}
+	}
+	return 0, false
 }
 
 var actionErrorCode = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,100}$`)
@@ -118,7 +163,7 @@ func (a ListingAction) payload(d listingDetail) (map[string]any, error) {
 		}
 	case "pictures":
 		impact = "shared"
-		if !slices.Equal(actionPictures(d), a.Original) {
+		if !slices.Equal(actionPictures(d), a.Original) && !slices.Equal(actionPictures(d), a.Pictures) {
 			return nil, errors.New("平台图片已变化，请刷新后再编辑")
 		}
 		if len(a.Pictures) == 0 || len(a.Pictures) > 30 {
@@ -169,14 +214,14 @@ type actionOutcome struct {
 	Locations []actionOutcome `json:"locations"`
 }
 
-func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a ListingAction, payload map[string]any) (task, rejection string, locationAccepted bool) {
+func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a ListingAction, payload map[string]any) (task, rejection string) {
 	raw, e := json.Marshal(payload)
 	if e != nil {
-		return "", "无法编码商品修改", false
+		return "", "无法编码商品修改"
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodPut, s.apiURL+"/global/user-products/"+up, bytes.NewReader(raw))
 	if e != nil {
-		return "", "无法构造平台请求", false
+		return "", "无法构造平台请求"
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
@@ -186,7 +231,7 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, e := client.Do(req)
 	if e != nil {
-		return "", "", false
+		return "", ""
 	}
 	defer resp.Body.Close()
 	var result actionOutcome
@@ -194,12 +239,12 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 	status := resp.StatusCode
 	if status >= 400 && status < 500 && status != 408 {
 		if status == 429 {
-			return "", "平台限频，本次未更新，请稍后重试", false
+			return "", "平台限频，本次未更新，请稍后重试"
 		}
-		return "", fmt.Sprintf("平台拒绝修改（HTTP %d），请检查权限、商品状态及字段限制", status), false
+		return "", fmt.Sprintf("平台拒绝修改（HTTP %d），请检查权限、商品状态及字段限制", status)
 	}
 	if (status != 200 && status != 206) || e != nil || json.Unmarshal(raw, &result) != nil || result.ID != up {
-		return "", "", false
+		return "", ""
 	}
 	check := func(o actionOutcome) string {
 		if len(o.Errors) > 0 && string(o.Errors) != "null" && string(o.Errors) != "[]" {
@@ -244,32 +289,30 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 		return ""
 	}
 	if msg := check(result); msg != "" {
-		return "", msg, false
+		return "", msg
 	}
 	task = result.Task
 	for _, entry := range result.Sites {
 		if entry.ID == id || entry.ListingID == id {
 			if msg := check(entry); msg != "" {
-				return "", msg, false
+				return "", msg
 			}
 			if entry.Task != "" {
 				task = entry.Task
 			}
 		}
 	}
-	for _, loc := range result.Locations {
-		if msg := check(loc); msg != "" {
-			return "", msg, false
+	if a.Kind == "stock" && a.Logistic != "cross_docking" && len(result.Locations) == 1 {
+		if msg := check(result.Locations[0]); msg != "" {
+			return "", msg
 		}
 	}
-	// The marketplace total cannot attest to one warehouse. Require the
-	// explicit result for the only location submitted, then refresh the item.
-	return task, "", status == 200 && result.Success != nil && *result.Success && len(result.Locations) == 1 && result.Locations[0].Success != nil && *result.Locations[0].Success
+	return task, ""
 }
 
 func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id string, a ListingAction) ListingActionResult {
-	fail := func(msg string) ListingActionResult { return ListingActionResult{"failed", msg} }
-	unknown := ListingActionResult{"pending", "平台结果待核实，请点击「核实结果」，不会重复提交"}
+	fail := func(msg string) ListingActionResult { return ListingActionResult{State: "failed", Message: msg} }
+	unknown := ListingActionResult{State: "pending", Message: "平台结果待核实，请点击「核实结果」，不会重复提交"}
 	if !s.cfg.ListingActionsEnabled {
 		return fail("服务端尚未开启商品修改")
 	}
@@ -295,6 +338,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	}
 	var file bytes.Buffer
 	var mime string
+	const unknownUpload = "该图片上传结果待核实，刊登图集未修改。若已在平台查到图片，请直接添加图片 ID"
 	if a.Kind == "upload" {
 		if len(a.Image) > 5<<20 || a.Confirm != "upload" {
 			return fail("请确认上传不超过 5 MB 的图片")
@@ -318,16 +362,15 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			return fail("无法准备图片")
 		}
 		mime = writer.FormDataContentType()
-		unknown.Message = "图片上传结果未知，未修改刊登，请核对平台图片"
+		unknown.Message = unknownUpload
 	} else if a.Image != nil {
 		return fail("仅上传图片时允许提交文件")
 	}
-	var task, up, state, message, request string
+	var task, up, siteUPID, state, message, request string
 	var saved []byte
-	var locationAccepted bool
-	e = s.db.QueryRow(ctx, `SELECT request_id::text,input,up_id,task_id,state,message,location_accepted FROM app.meli_listing_actions
+	e = s.db.QueryRow(ctx, `SELECT request_id::text,input,up_id,COALESCE(input->>'site_up_id',''),task_id,state,message FROM app.meli_listing_actions
  WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND logistic_type=$4 AND listing_id=$5 AND parent_seller=$6 AND seller=$7
- AND (request_id=$8 OR (state='pending' AND input->>'kind'<>'upload')) ORDER BY request_id=$8 DESC LIMIT 1`, store, owner, a.Site, a.Logistic, id, row.sellerID, seller, a.Request).Scan(&request, &saved, &up, &task, &state, &message, &locationAccepted)
+ AND (request_id=$8 OR ($9 NOT IN ('stock_nodes','upload') AND state='pending' AND input->>'kind'<>'upload')) ORDER BY request_id=$8 DESC LIMIT 1`, store, owner, a.Site, a.Logistic, id, row.sellerID, seller, a.Request, a.Kind).Scan(&request, &saved, &up, &siteUPID, &task, &state, &message)
 	existing := e == nil
 	if existing {
 		if a.Kind != "verify" && request != a.Request {
@@ -342,7 +385,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		}
 		a = original
 		if state != "pending" {
-			return ListingActionResult{state, message}
+			return ListingActionResult{State: state, Message: message}
 		}
 	} else if !errors.Is(e, pgx.ErrNoRows) {
 		return fail("无法读取商品修改记录")
@@ -351,12 +394,13 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	}
 	token := auth.AccessToken
 	if existing && a.Kind == "upload" {
-		return unknown
+		return ListingActionResult{State: "pending", Message: unknownUpload}
 	}
 	fetch := func() (listingDetail, error) {
 		d, _, err := s.fetchListingDetail(ctx, token, seller, scope, id, &listingGETTiming{})
 		if err != nil || d.Partial || d.Logistic != a.Logistic || d.UserProduct == nil || *d.UserProduct == "" || d.Status == nil ||
-			(cached.UserProduct != nil && *d.UserProduct != *cached.UserProduct) || (d.SitelessID != nil && up != "" && *d.SitelessID != up) {
+			(cached.UserProduct != nil && *d.UserProduct != *cached.UserProduct) || (siteUPID != "" && *d.UserProduct != siteUPID) ||
+			(d.SitelessID != nil && up != "" && *d.SitelessID != up) {
 			return d, ErrListingIdentity
 		}
 		return d, nil
@@ -366,7 +410,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if err != nil || tag.RowsAffected() != 1 {
 			return unknown
 		}
-		return ListingActionResult{"rejected", msg}
+		return ListingActionResult{State: "rejected", Message: msg}
 	}
 	if !existing {
 		if s.requireStoreAction(ctx, owner, store, storePublish, false) != nil {
@@ -377,6 +421,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if err != nil {
 			return fail("平台详情不完整或站点变体身份不匹配，未提交")
 		}
+		siteUPID = *d.UserProduct
 		if d.SitelessID != nil {
 			up = *d.SitelessID
 		} else {
@@ -411,6 +456,16 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if found != 1 {
 			return fail("变体与站点刊登映射不唯一，未提交")
 		}
+		if a.Kind == "stock_nodes" {
+			if a.Logistic == "cross_docking" || a.Logistic == "fulfillment" {
+				return fail("当前物流方式不支持按卖家仓节点修改库存")
+			}
+			nodes, err := s.listingStockNodes(ctx, token, d)
+			if err != nil || len(nodes) == 0 {
+				return fail("平台未返回可核实的卖家库存节点，请检查站点授权和仓库配置")
+			}
+			return ListingActionResult{State: "verified", Locations: nodes}
+		}
 		payload, err := a.payload(d)
 		if err != nil {
 			return fail(err.Error())
@@ -429,12 +484,28 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if lockListingTaskScope(ctx, tx, owner, store, row) != nil || checkLockedStoreAction(ctx, tx, owner, store, storePublish, false) != nil {
 			return fail("店铺权限变化，未提交")
 		}
+		if a.Kind == "upload" {
+			err = tx.QueryRow(ctx, `
+    SELECT state,message FROM app.meli_listing_actions
+    WHERE store_id=$1 AND owner_user_id=$2 AND parent_seller=$3 AND up_id=$4
+      AND input->>'kind'='upload' AND input->>'value'=$5 AND state IN ('verified','pending')
+    ORDER BY state='verified' DESC, created_at DESC LIMIT 1`, store, owner, row.sellerID, up, a.Value).Scan(&state, &message)
+			if err == nil {
+				if state == "verified" && actionIdentifier.MatchString(message) {
+					return ListingActionResult{State: state, Message: message}
+				}
+				return unknown
+			}
+			if !errors.Is(err, pgx.ErrNoRows) {
+				return fail("无法核对图片上传记录，未上传")
+			}
+		}
 		data, err := json.Marshal(a)
 		if err != nil {
 			return fail("修改内容不可用")
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO app.meli_listing_actions(request_id,store_id,owner_user_id,parent_seller,seller,site_id,logistic_type,listing_id,up_id,input)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) ON CONFLICT DO NOTHING`, a.Request, store, owner, row.sellerID, seller, a.Site, a.Logistic, id, up, data)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,jsonb_set($10::jsonb,'{site_up_id}',to_jsonb($11::text))) ON CONFLICT DO NOTHING`, a.Request, store, owner, row.sellerID, seller, a.Site, a.Logistic, id, up, data, siteUPID)
 		if err != nil {
 			return fail("登记修改失败，未提交")
 		}
@@ -467,19 +538,47 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			if e != nil || (resp.StatusCode != 200 && resp.StatusCode != 201) || json.Unmarshal(raw, &pic) != nil || !actionIdentifier.MatchString(pic.ID) {
 				return unknown
 			}
-			tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_actions SET state='verified',message=$2 WHERE request_id=$1 AND state='pending'`, a.Request, pic.ID)
+			receiptCtx, cancelReceipt := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			defer cancelReceipt()
+			tag, err := s.db.Exec(receiptCtx, `UPDATE app.meli_listing_actions SET state='verified',message=$2 WHERE request_id=$1 AND state='pending'`, a.Request, pic.ID)
 			if err != nil || tag.RowsAffected() != 1 {
 				return unknown
 			}
-			return ListingActionResult{"verified", pic.ID}
+			return ListingActionResult{State: "verified", Message: pic.ID}
+		}
+		// Recheck after reserving the variant, in case another update completed
+		// between the initial detail read and this reservation.
+		if a.Kind == "pictures" || (a.Kind == "stock" && a.Logistic != "cross_docking") {
+			current, err := fetch()
+			if err != nil {
+				return reject("提交前无法再次确认平台变体，未更新")
+			}
+			current.SitelessID = &up
+			if a.Kind == "pictures" {
+				if slices.Equal(actionPictures(current), a.Pictures) {
+					return s.commitListingAction(ctx, owner, store, row, scope, current, a, "", false)
+				}
+				if !slices.Equal(actionPictures(current), a.Original) {
+					return reject("平台图集已变化，未更新。请刷新后重新编辑")
+				}
+			} else {
+				nodes, err := s.listingStockNodes(ctx, token, current)
+				qty, found := a.stockAt(nodes)
+				if err != nil || !found {
+					return reject("无法确认此站点变体的指定库存节点，未更新")
+				}
+				if strconv.Itoa(qty) == a.Value {
+					return s.commitListingAction(ctx, owner, store, row, scope, current, a, "", false)
+				}
+			}
 		}
 		var refusal string
-		task, refusal, locationAccepted = s.sendListingAction(ctx, token, up, id, a, payload)
+		task, refusal = s.sendListingAction(ctx, token, up, id, a, payload)
 		if refusal != "" {
 			return reject(refusal)
 		}
-		if task != "" || locationAccepted {
-			if _, err = s.db.Exec(ctx, `UPDATE app.meli_listing_actions SET task_id=$2,location_accepted=$3 WHERE request_id=$1 AND state='pending'`, a.Request, task, locationAccepted); err != nil {
+		if task != "" {
+			if _, err = s.db.Exec(ctx, `UPDATE app.meli_listing_actions SET task_id=$2 WHERE request_id=$1 AND state='pending'`, a.Request, task); err != nil {
 				return unknown
 			}
 		}
@@ -548,7 +647,17 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			match = e == nil && got == want
 		}
 	case "stock":
-		match = (a.Logistic == "cross_docking" && string(d.Stock) == a.Value) || (a.Logistic != "cross_docking" && locationAccepted)
+		if a.Logistic == "cross_docking" {
+			match = string(d.Stock) == a.Value
+		} else {
+			nodes, err := s.listingStockNodes(ctx, token, d)
+			qty, found := a.stockAt(nodes)
+			if err != nil || !found {
+				unknown.Message = "暂时无法读取此变体的指定库存节点，修改结果待核实"
+				return unknown
+			}
+			match = strconv.Itoa(qty) == a.Value
+		}
 	case "pictures":
 		match = slices.Equal(actionPictures(d), a.Pictures)
 	case "title":
@@ -587,11 +696,11 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	if !match {
 		return unknown
 	}
-	return s.commitListingAction(ctx, owner, store, row, scope, d, a, warning)
+	return s.commitListingAction(ctx, owner, store, row, scope, d, a, warning, true)
 }
 
-func (s *Service) commitListingAction(ctx context.Context, owner, store string, row tokenSnapshot, scope ListingScope, d listingDetail, a ListingAction, warning string) ListingActionResult {
-	pending := ListingActionResult{"pending", "平台已回读，ERP 保存待核实，请点击核实结果"}
+func (s *Service) commitListingAction(ctx context.Context, owner, store string, row tokenSnapshot, scope ListingScope, d listingDetail, a ListingAction, warning string, changed bool) ListingActionResult {
+	pending := ListingActionResult{State: "pending", Message: "平台已回读，ERP 保存待核实，请点击核实结果"}
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return pending
@@ -649,11 +758,11 @@ func (s *Service) commitListingAction(ctx context.Context, owner, store string, 
 				if _, err = tx.Exec(ctx, `UPDATE app.meli_listing_actions SET message=$2 WHERE request_id=$1`, a.Request, msg); err != nil {
 					return pending
 				}
-				pending = ListingActionResult{"verified", msg}
+				pending = ListingActionResult{State: "verified", Message: msg}
 			}
 		}
 	}
-	if a.Confirm == "shared" || a.Kind == "title" {
+	if changed && (a.Confirm == "shared" || a.Kind == "title") {
 		// Schedule sibling reads only. Never copy one marketplace's values into another.
 		_, err = tx.Exec(ctx, `INSERT INTO app.meli_order_listing_backfills AS b
    (store_id,owner_user_id,parent_seller_id,site_id,logistic_type,seller_id,listing_id,refresh_after)
