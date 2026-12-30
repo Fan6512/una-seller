@@ -26,6 +26,10 @@ const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
 const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/products/publication-batches/")){
+   const batch_id=String(url).split("/").at(-1);
+   return Response.json({batch_id,status:opt.method==="POST"?"sealed":"not_registered",admitted_product_ids:[],jobs:[]});
+ }
  if(String(url).includes("/products/publication-batches")){
    if(opt.method==="POST"){
      const body=JSON.parse(opt.body);
@@ -49,6 +53,7 @@ window.fetch=async(url,opt={})=>{
   const second=params.get("offset")==="50";
   return Response.json({records:params.get("q")?[]:records.map(r=>({...r,product_id:"p",product_title:second?"Next":"Sample",product_revision:2,...(second?{platform_http_status:429,state:"pending_verify"}:{})})),more:!second});
  }
+ if(String(url).endsWith("/api/v1/products/p"))return Response.json(product);
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST")throw Error("unexpected direct create");
  reads++;
@@ -116,6 +121,10 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  assert(strategy().value==="localized","cloud read overwrote explicit per-target mode");
  flushSync(()=>button("确认刊登").click());
  await wait(()=>posts===1&&document.body.textContent.includes("fixture validation"),"explicit manual mode not dispatched once");
+ await wait(()=>button("封存未登记批次"),"unregistered recovery absent");
+ flushSync(()=>button("封存未登记批次").click());
+ await wait(()=>!button("封存未登记批次"),"seal not acknowledged");
+
  // Account replacement invalidates the old per-publication manual override.
  let newAccountRead;
  const previous=dispose;
@@ -187,6 +196,10 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  let retryWrites=0,stale=true,accept=false;
  window.confirm=()=>accept;
  window.fetch=async(url,opt={})=>{
+ if(String(url).includes("/products/publication-batches/")){
+   const batch_id=String(url).split("/").at(-1);
+   return Response.json({batch_id,status:opt.method==="POST"?"sealed":"not_registered",admitted_product_ids:[],jobs:[]});
+ }
  if(String(url).includes("/products/publication-batches")){
    if(opt.method==="POST"){
      queued=JSON.parse(opt.body);
@@ -290,11 +303,27 @@ test("publication records and local uncertainty survive sibling rejection and re
 
 const reloadFixture=String.raw`
 import {publicationReceipts} from "/src/publicationReceipts.ts";
+import {canReleasePublicationReceipt} from "/src/OwnProductsPage.tsx";
 const key=id=>JSON.stringify([id,"store"]);
 const first="10d20493-e814-4eff-96aa-000000000001",second="10d20493-e814-4eff-96aa-000000000002";
 const assert=(ok,label)=>{if(!ok)throw Error(label)};
 (async()=>{
  const auth=new AbortController(),a=publicationReceipts("owner-A",auth.signal);
+ const row={batch_id:first,store_id:"store",product_id:"P",site_id:"MLB",revision:3,state:"success",done:true};
+ const registered={batch_id:first,status:"registered",store_id:"store",admitted_product_ids:["P"],jobs:[row]};
+ const releases=(result,product="P",sites=["MLB","MLM"],revision=3)=>canReleasePublicationReceipt(result,first,"store",product,sites,revision);
+ assert(releases(registered),"actual admitted subset did not resolve");
+ assert(releases(registered,"not-admitted"),"atomic registered omitted product did not resolve");
+ assert(!releases({...registered,store_id:"wrong"}),"wrong store released");
+ assert(!releases({...registered,status:"not_registered"}),"unregistered released");
+ assert(!releases({...registered,admitted_product_ids:["P","Q"]},"Q"),"admitted missing rows released");
+ assert(!releases({...registered,jobs:[{...row,state:"pending_verify"}]}),"unknown outcome released");
+ assert(!releases(registered,"P",["MLM"]),"wrong subset released");
+ assert(!releases(registered,"P",["MLB"],4),"stale revision released");
+ assert(!releases(registered,"P",[]),"invalid sites released");
+ assert(releases({batch_id:first,status:"sealed",jobs:[],admitted_product_ids:[]},"P",[]),"sealed malformed marker not recoverable");
+ assert(!releases({batch_id:second,status:"sealed",jobs:[],admitted_product_ids:[]}),"wrong seal released");
+
  if(!sessionStorage.getItem("phase")){
    const free=await a.reserve([key("P"),key("Q")],first,["MLB","MLM"]);
    assert(free.length===2,"write-ahead reservation");
@@ -302,6 +331,15 @@ const assert=(ok,label)=>{if(!ok)throw Error(label)};
    sessionStorage.setItem("posts","1");sessionStorage.setItem("phase","reload");location.reload();return;
  }
  assert(a.get(key("P")).id===first&&a.get(key("Q")).sites.join()==="MLB,MLM","hard reload lost original batch");
+ assert(a.pendingStores("P").join()==="store","no-target recovery hidden");
+ const damaged=JSON.stringify(["una.publication.receipt.v1","owner-A",key("damaged")]);
+ localStorage.setItem(damaged,JSON.stringify({id:first,sites:"broken"}));
+ assert(a.get(key("damaged")).id===first&&!a.get(key("damaged")).sites.length,"damaged marker ID lost");
+ assert((await a.reserve([key("damaged")],second,["MLB"])).length===0,"malformed marker did not block");
+ localStorage.setItem(damaged,'{garbage');
+ assert(a.get(key("damaged")).id===""&&(await a.reserve([key("damaged")],second,["MLB"])).length===0,"truly corrupt marker not held");
+ assert((await a.reserve([key("future")],first,["MLF123"])).length===1,"future site identifier rejected");
+
  assert((await a.reserve([key("P")],second,["MLC"])).length===0,"sibling site re-enqueued");
  const free=await a.reserve([key("Q"),key("R")],second,["MLC"]);
  assert(free.join()===key("R"),"did not isolate unaffected product");
@@ -324,8 +362,8 @@ test("publication recovery survives an actual page reload and isolates account, 
  let finish;const outcome=new Promise(resolve=>{finish=resolve;});
  const server=await createServer({configFile:false,server:{host:"127.0.0.1",port:0},plugins:[{
    name:"receipt-reload-fixture",enforce:"pre",
-   resolveId(id){if(id==="/receipt-fixture.js")return "\0receipt-fixture";},
-   load(id){if(id==="\0receipt-fixture")return reloadFixture;},
+   resolveId(id){if(id==="/receipt-fixture.js")return "\0receipt-fixture";if(id==="./auth")return "\0receipt-auth";},
+   load(id){if(id==="\0receipt-fixture")return reloadFixture;if(id==="\0receipt-auth")return 'const signal=new AbortController().signal;export const authLifetime=()=>signal;export const getAccessToken=async()=> "fixture";export const rejectSession=()=>{};';},
    configureServer(server){server.middlewares.use(async(req,res,next)=>{
      if(req.url==="/receipt-fixture-result"&&req.method==="POST"){
        let body="";for await(const chunk of req)body=(body+chunk).slice(0,512);

@@ -21,7 +21,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
   let deferNavigation=false,pendingNavigation;
-  const pageWrites=[],chartRequests=[],additions=[];let firstBatch="";
+  const pageWrites=[],chartRequests=[],additions=[];let firstBatch="",releaseFixture=false;
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -29,8 +29,10 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
     created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z"});
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
-    if(u.pathname.endsWith("/publication-batches")&&options.method==="GET")
-      return Response.json({jobs:["MLB","MLM"].map(site_id=>({batch_id:firstBatch,product_id:id,revision,site_id,generation:0,done:true,state:"not_submitted",retry:-1}))});
+    if(u.pathname.includes("/publication-batches/")){
+      const batch_id=u.pathname.split("/").at(-1);
+      return Response.json(releaseFixture&&batch_id===firstBatch?{batch_id,status:"registered",store_id:"fixture",admitted_product_ids:[id],jobs:["MLB","MLM"].map(site_id=>({batch_id,store_id:"fixture",product_id:id,revision,site_id,generation:0,done:true,state:"not_submitted",retry:-1}))}:{batch_id,status:"not_registered",admitted_product_ids:[],jobs:[]});
+    }
     if(u.pathname.endsWith("/publication-batches")&&options.method==="POST"){
       const {batch_id,settings,items}=JSON.parse(options.body);
       assert(items.length===1&&items[0].product_id===id&&items[0].expected_revision===revision,"single item not queued");
@@ -141,7 +143,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   await wait(()=>field("标题前缀"),"rules not read");
   for(const el of [...document.querySelectorAll(".up-rules input[type=checkbox]")].slice(0,3))flushSync(()=>el.click());
   type("每个变体库存","0");type("替换品牌","TestBrand");type("标题前缀","🟢".repeat(50));
-  assert(document.body.textContent.includes("64/60")&&document.body.textContent.includes("文案超长")&&button("确认上传").disabled,"Unicode cap not applied");
+  assert(document.body.textContent.includes("64/60")&&document.body.textContent.includes("超过 ERP 预检上限")&&button("确认上传").disabled,"Unicode cap not applied");
   type("标题前缀","Fresh");
   assert(button("确认上传").disabled&&!button("保存店铺规则").disabled,"unsaved rules accepted");
   choose("second");
@@ -248,6 +250,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   const strategy=[...document.querySelectorAll("select")].find(s=>Array.from(s.options).some(o=>o.value==="localized"));
   flushSync(()=>{strategy.value="platform_auto";strategy.dispatchEvent(new Event("change",{bubbles:true}))});
   assert(button("确认刊登").disabled,"reopening the editor dropped the unverified batch");
+  releaseFixture=true;
   flushSync(()=>button("刷新目标").click());
   await wait(()=>button("确认刊登")&&!button("确认刊登").disabled,"exact not-sent receipt did not open fixture action");
   flushSync(()=>button("确认刊登").click());

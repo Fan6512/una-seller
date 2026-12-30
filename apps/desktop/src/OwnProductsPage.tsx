@@ -17,7 +17,7 @@ import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
-import { publicationJobs, type PublicationJob, queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
+import { publicationBatchReceipt, type PublicationBatchReceipt, queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { storePublicationRules,type PublicationRules,confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
 import { publicationTargetKey, publicationRecordLabel } from "./publicationRecords";
 import { getTitlePreferenceSnapshot,reloadTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
@@ -453,7 +453,7 @@ function PublicationOptions({draft,update,save,reload,locked,error,options}:{
     </div>
     <div className="up-rule-pair">
       <label>保修类型
-        <select value={o.warranty} disabled={locked} onChange={e=>setOverrides({...o,warranty:e.target.value as RoundOverrides["warranty"],warrantyDays:""})}>
+        <select value={o.warranty} disabled={locked} onChange={e=>setOverrides({...o,warranty:e.target.value as RoundOverrides["warranty"],warrantyDays:(e.target.value==="seller"||e.target.value==="factory")?o.warrantyDays:""})}>
           <option value="">由平台决定</option>
           <option value="none">无保修</option>
           <option value="seller">卖家保修</option>
@@ -508,15 +508,18 @@ export function publicationCopyPreview(fields:OwnProduct["listing_fields"],r:Pub
   });
 }
 
-export function canReleasePublicationReceipt(rows:PublicationJob[],id:string,product:string,sites:string[],revision:number):boolean {
-  const exact=rows.filter(j=>j.batch_id===id&&j.product_id===product);
-  return sites.length>0&&new Set(sites).size===sites.length&&exact.length===sites.length&&sites.every(site=>{
-    const matches=exact.filter(j=>j.site_id===site);
-    if(matches.length!==1)return false;
-    const j=matches[0];
-    return j.done===true&&j.revision===revision&&(j.state==="success"||
-      ((j.state==="not_submitted"||j.state==="confirmed_not_created")&&j.retry===-1));
-  });
+export function canReleasePublicationReceipt(result:PublicationBatchReceipt,id:string,store:string,product:string,sites:string[],revision:number):boolean {
+  if(result.batch_id!==id)return false;
+  if(result.status==="sealed")return result.jobs.length===0;
+  if(result.status!=="registered"||result.store_id!==store||!sites.length||new Set(sites).size!==sites.length)return false;
+  const exact=result.jobs.filter(j=>j.product_id===product);
+  if(!result.admitted_product_ids.includes(product))return !exact.length&&result.admitted_product_ids.length>0;
+  if(!exact.length||exact.some(j=>j.store_id!==store||j.batch_id!==id||!sites.includes(j.site_id))||
+      new Set(exact.map(j=>j.site_id)).size!==exact.length)return false;
+  // The endpoint covers all actual persisted targets. Requested targets omitted
+  // during atomic admission are not extrapolated from a paginated list.
+  return exact.every(j=>j.done===true&&j.revision===revision&&(j.state==="success"||
+    ((j.state==="not_submitted"||j.state==="confirmed_not_created")&&j.retry===-1)));
 }
 
 export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string|Record<string,string>)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
@@ -598,8 +601,15 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const copy=publicationCopyPreview(fields,draft?.data.rules,mode,chartSites);
   const tooLong=copy.some(c=>c.titleCount>60||c.descriptionCount>20000);
   const queueKey=(id:string)=>JSON.stringify([id,destination?.store||target?.store_id||""]);
-  const receiptKey=queueKey(product.id);
+  const pendingStores=receipts.pendingStores(product.id);
+  const chosenStore=destination?.store||target?.store_id||"";
+  // The batch may have removed every currently approved target (e.g. all
+  // successful). Keep recovery reachable even when the target select is empty.
+  const [recoveryStore,setRecoveryStore]=useState("");
+  const recoverStore=chosenStore|| (pendingStores.includes(recoveryStore)?recoveryStore:pendingStores[0])||"";
+  const receiptKey=JSON.stringify([product.id,recoverStore]);
   const receipt=receipts.get(receiptKey);
+  const [allowSeal,setAllowSeal]=useState("");
   const rulesBlocked=(!batch&&(!!invalidChart||!!chartState.draft||tooLong))||!draft||draft.dirty||!!ruleMessage||!!overrideError||(batch?batch.items.every(i=>!!receipts.get(queueKey(i.id))):!!receipt);
   const targetKey=target?key(target):"";
   const result=results[targetKey]??null;
@@ -633,7 +643,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       // Historical records never unlock a locally uncertain request.
       setSelection(current=>next.some(t=>key(t)===current)?current:next[0]&&(!complete||retry)?key(next[0]):"");
     }).catch(e=>{
-      if(!controller.signal.aborted){if(complete){setTargets([]);setSelection("");}setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");}
+      if(!controller.signal.aborted){setTargets([]);setSelection("");setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");}
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,open,refresh]);
@@ -666,7 +676,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         }
         let keys:string[];
         try{keys=await receipts.reserve(planned.map(row=>queueKey(row.product_id)),batch_id,chartSites);}
-        catch{setLoadMessage("无法安全保存本机批次标记，本次没有提交。请检查客户端存储后再试。");return;}
+        catch(e){setLoadMessage("本次没有提交："+(e instanceof Error?e.message:"无法安全保存本机批次标记"));return;}
         if(life.aborted){
           for(const k of keys)receipts.drop(k,batch_id); // No POST has been started.
           return;
@@ -676,8 +686,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         const settings={...createInput,expected_revision:undefined,store_id:target.store_id,site_ids:chartSites};
         const report=(message:string,track=true)=>{
           for(const k of keys){
-            if(track)receipts.note(k,{id:batch_id,sites:[...chartSites],message});
-            else receipts.drop(k,batch_id);
+            receipts.note(k,{id:batch_id,sites:[...chartSites],message});
           }
           if(batch)batch.report(message,planned.filter(r=>!keys.includes(queueKey(r.product_id))).map(r=>r.product_id));
           else if(complete&&track)complete(message);
@@ -688,17 +697,12 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         };
         try{
           const result=await queuePublication({batch_id,items,settings},AbortSignal.any([life,AbortSignal.timeout(15000)]));
-          // A partial-busy ACK names no skipped products. All acknowledged active jobs
-          // are protected by the database. Do not strand skipped products on a batch
-          // that has no row for them.
-          if(batch&&result.busy&&!result.all_busy)for(const k of keys)receipts.drop(k,batch_id);
-          if(result.all_busy){report("已有商品正在刊登或待核实，本次未新建任务，请查看原刊登记录",false);return;}
-          report(result.all_skipped?"全部目标已刊登成功，已跳过":"已提交后台 · "+batch_id.slice(0,8)+(result.busy?"，已跳过 "+result.busy+" 件正在刊登或待处理的商品，请查看原刊登记录":""),!result.all_skipped);
+          if(result.all_busy)report("已有商品正在刊登或待核实，本次未新建任务，请核实原批次",false);
+          else report(result.all_skipped?"全部目标已刊登成功，已跳过；请核实原批次":"已提交后台 · "+batch_id.slice(0,8)+(result.busy?"，已跳过 "+result.busy+" 件正在刊登或待处理的商品，请查看原刊登记录":""));
         }catch(e){
-          if(e instanceof ProductRequestError&&[400,403,415,422].includes(e.status)&&e.code!=="OPERATION_OUTCOME_UNKNOWN"){
-            for(const k of keys)receipts.drop(k,batch_id);
-            setMessages(old=>({...old,[selectedKey]:"刊登失败："+e.message.replace("missing required attribute ","缺少必填属性 ")}));
-          }else report("批次 "+batch_id+" 待核实，请勿重发");
+          // HTTP status alone never proves a durable no-send receipt.
+          const detail=e instanceof ProductRequestError?e.message.replace("missing required attribute ","缺少必填属性 "):"原请求未确认";
+          report(detail+" · 批次 "+batch_id+" 待核实，请勿重发",false);
         }
         return;
       }
@@ -722,23 +726,51 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       setMessages(old=>({...old,[selectedKey]:marketplaceSiteLabel(target.site_id)+" · 核实失败，请重试查询："+detail}));
     }finally{setBusy(false);onMutation?.(false);}
   };
-  const refreshTarget=async()=>{
+  const verifyReceipt=async(seal=false,signal?:AbortSignal)=>{
+    if(!receipt?.id)return;
+    const life=authLifetime();
+    if(seal&&!window.confirm("确认封存原批次 "+receipt.id+"？仅当服务器确认未登记才会阻止迟到的原请求；已有登记不会撤销或重新刊登。"))return;
+    const current=await publicationBatchReceipt(receipt.id,AbortSignal.any([life,...(signal?[signal]:[]),AbortSignal.timeout(15000)]),seal);
+    if(life.aborted||signal?.aborted||receipts.get(receiptKey)?.id!==receipt.id)return;
+    const storeId=recoverStore;
+    if(canReleasePublicationReceipt(current,receipt.id,storeId,product.id,receipt.sites,product.revision)){
+      // Remain fail-closed until we can read the exact current product and
+      // current authorization again. The new explicit approval is separate.
+      const fresh=await getOwnProduct(product.id,AbortSignal.any([life,...(signal?[signal]:[]),AbortSignal.timeout(15000)]));
+      const freshTargets=await getPublicationTargets(product.id,AbortSignal.any([life,...(signal?[signal]:[]),AbortSignal.timeout(15000)]));
+      if(life.aborted||signal?.aborted||receipts.get(receiptKey)?.id!==receipt.id||fresh.id!==product.id||fresh.archived||fresh.revision!==product.revision){
+        if(!signal?.aborted)setLoadMessage("商品版本或授权已变化，请重新读取后核实原批次。");return;
+      }
+      if(!Array.isArray(freshTargets.targets))return;
+      setTargets(freshTargets.targets);
+      receipts.drop(receiptKey,receipt.id);
+      scope?.clearReceipt(receipt.sites.length?receipt.sites:(destination?.sites??[]));
+      setAllowSeal("");
+      setMessages({});
+      setLoadMessage("原批次已核实；请重新核对当前站点和授权，不会自动重提。");
+      if(batch)batch.refresh();else setRefresh(n=>n+1);
+    }else if(current.status==="not_registered"){
+      setAllowSeal(receipt.id);setLoadMessage("尚未登记不能证明未发送。可显式封存原批次，阻止迟到请求。");
+    }else{
+      setAllowSeal("");setLoadMessage("原批次尚未确认可结束，请查看原刊登记录；不会重复提交。");
+    }
+  };
+  // One read-only check on selecting/opening an existing receipt, including
+  // success after restart. No automatic seal or POST; no retry loop.
+  useEffect(()=>{
+    if(!open||!receipt?.id)return;
+    const controller=new AbortController();
+    void verifyReceipt(false,controller.signal).catch(()=>{});
+    return ()=>controller.abort();
+  },[open,receiptKey,receipt?.id,product.revision]);
+  const refreshTarget=async(seal=false)=>{
     if(suspended||busy||loading)return;
     setLoadMessage("");
     if(receipt){
-      const life=authLifetime();
       setBusy(true);
-      try{
-        const {jobs}=await publicationJobs(0,AbortSignal.any([life,AbortSignal.timeout(15000)]));
-        if(life.aborted||receipts.get(receiptKey)?.id!==receipt.id)return;
-        if(canReleasePublicationReceipt(jobs,receipt.id,product.id,receipt.sites,product.revision)){
-          receipts.drop(receiptKey,receipt.id);
-          scope?.clearReceipt(receipt.sites);
-          setMessages({});
-          setLoadMessage("原批次已核实；请重新核对当前站点和授权，不会自动重提。");
-        }else setLoadMessage("原批次尚未确认可结束，请查看原刊登记录；不会重复提交。");
-      }catch{if(!life.aborted)setLoadMessage("未能核实原批次，请查看刊登记录；不会重复提交。");}
-      finally{if(!life.aborted)setBusy(false);}
+      try{await verifyReceipt(seal);}
+      catch{setLoadMessage("未能核实原批次，请查看刊登记录；不会重复提交。");}
+      finally{setBusy(false);}
     }
     if(batch)batch.refresh();else setRefresh(n=>n+1);
   };
@@ -852,8 +884,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         {{en:"英文 Family 名",pt:"葡语站点标题",es:"西语站点标题"}[c.lang]} · {c.title||"待填写"}（{c.titleCount}/60） ·
         {c.lang!=="en"&&!c.description.trim()?"沿用英文描述":"描述 "+c.descriptionCount+"/20000"}
       </p>)}
-      {tooLong&&<p role="alert">应用规则后文案超长，请缩短标题或描述。{batch&&"后台逐件校验，超限目标不会发送。"}</p>}
-      <p>{!batch&&"后台接收后可关闭页面或客户端，在刊登记录查看进度。"}以上为 ERP 上限，后台还会校验类目限制。自动翻译超过 60 字符可能被截断。</p>
+      {tooLong&&<p role="alert">应用规则后文案超过 ERP 预检上限，请缩短标题或描述。{batch&&"后台逐件校验，超限目标不会发送。"}</p>}
+      <p>{!batch&&"后台接收后可关闭页面或客户端，在刊登记录查看进度。"}以上为 ERP 上限，后台还会校验类目限制。自动翻译超过 60 字符可能被截断。批量预览仅代表当前商品；后台逐件校验。</p>
     </>}
     {target?.state&&chartSites.length>1&&<p>本次只核实{marketplaceSiteLabel(target.site_id)}，请切换站点查看其他结果。</p>}
     {target?.state&&target.state!=="rejected"&&<p role="status">{target.state==="success"?"官方商品身份已确认":target.state==="submitting"?"正在提交":"刊登结果待核实"}</p>}
@@ -862,11 +894,17 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     {result&&<ul>{result.variants.map(v=><li key={v.Key}>{v.Listing.SKU} · {v.Listing.ItemID}{!v.TitleVerified&&" · 站点标题待核实"}</li>)}
       {result.pending.length>0&&<li>{result.pending.length} 个规格待核实</li>}</ul>}
     {result&&result.state!=="rejected"&&publicationRejectionReason(result)&&<p role="alert">平台返回拒绝：{publicationRejectionReason(result)}。尚无未创建的可靠证据，请联系管理员核实原尝试；确认未创建并取得新修订授权后可重新刊登，不自动重发。</p>}
+    {!chosenStore&&pendingStores.length>0&&<label>待核实原批次店铺
+      <select aria-label="待核实原批次店铺" value={recoverStore} disabled={busy||loading} onChange={e=>setRecoveryStore(e.target.value)}>
+        {pendingStores.map(id=><option key={id} value={id}>{stores.get(id)||id}</option>)}
+      </select>
+    </label>}
     {message&&<p role="alert">{message}</p>}
-    {!scope&&receipt&&message!==receipt.message&&<p role="status">{receipt.message}。请刷新原批次或查看刊登记录。</p>}
+    {receipt&&message!==receipt.message&&<p role="status">{receipt.message}。请刷新原批次或查看刊登记录。</p>}
     {siblingReserved&&<p>该店铺已有刊登尝试，请切换到对应站点读取结果，不可重复创建。</p>}
     <div className="own-editor-actions">
       <Button size="compact" variant="secondary" disabled={suspended||busy||loading} onClick={()=>void refreshTarget()}>刷新目标</Button>
+      {receipt?.id&&allowSeal===receipt.id&&<Button size="compact" variant="secondary" disabled={suspended||busy||loading} onClick={()=>void refreshTarget(true)}>封存未登记批次</Button>}
       {target&&target.state!=="rejected"&&(!scope||!!target.state||!queueStatus)&&<button type="button" className="primary-button"
         disabled={suspended||busy||loading||(!target.state&&(disabled||siblingReserved||staleRevision||!mode||rulesBlocked))}
         onClick={()=>void submit()}>{busy?"处理中…":target.state?"读取官方结果":batch?"确认批量刊登":complete?"确认上传":"确认刊登"}</button>}

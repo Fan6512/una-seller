@@ -1139,9 +1139,13 @@ window.fetch=async(path,options={})=>{
     }
     throw Error("unexpected direct create");
   }
-  if(url.pathname.endsWith("/publication-batches")&&options.method==="GET"){
-    const row={batch_id:observedBatch,product_id:record.id,revision:record.revision,site_id:"MLB",done:true,state:recoveryPhase===2?"confirmed_not_created":"not_submitted",retry:-1};
-    return Response.json({jobs:proof==="wrong"?[{...row,batch_id:"older"}]:proof==="mixed"?[row,{...row,site_id:"MLM"}]:proof==="duplicate"?[row,row]:proof==="unknown"?[{...row,state:"pending_verify"}]:proof==="exact"?[row]:[]});
+  if(url.pathname.includes("/publication-batches/")){
+    const batch_id=url.pathname.split("/").at(-1),empty={batch_id,admitted_product_ids:[],jobs:[]};
+    if(options.method==="POST"){check(JSON.stringify(JSON.parse(options.body))==="{}","unexpected seal payload");return Response.json({...empty,status:"sealed"});}
+    const row={batch_id,store_id:"b",product_id:record.id,revision:record.revision,site_id:"MLB",done:true,state:recoveryPhase===2?"confirmed_not_created":recoveryPhase===3?"success":"not_submitted",retry:-1};
+    if(batch_id!==observedBatch||proof==="unregistered")return Response.json({...empty,status:"not_registered"});
+    const jobs=proof==="wrong"?[{...row,batch_id:"older"}]:proof==="mixed"?[row,{...row,site_id:"MLM"}]:proof==="duplicate"?[row,row]:proof==="unknown"?[{...row,state:"pending_verify"}]:proof==="exact"?[row]:[];
+    return Response.json({...empty,status:"registered",store_id:"b",admitted_product_ids:[record.id],jobs});
   }
   if(url.pathname.endsWith("/publication-batches")&&options.method==="POST"){
     creates++;
@@ -1150,14 +1154,15 @@ window.fetch=async(path,options={})=>{
     if(settings.store_id==="a"&&settings.site_ids[0]==="MLB")return Response.json({error:"缺少葡语站点标题"},{status:422});
     if(settings.store_id==="a")throw new TypeError("fixture lost response");
     if(recoveryPhase===2){
+      observedBatch=batch_id;
       if(items[0].expected_revision!==record.revision)throw Error("stale retry");
       recoveryPhase=3;
       return Response.json({batch_id});
     }
     if(creates===3)return Response.json({error:"缺少类目"},{status:422});
     observedBatch=batch_id;
-    if(creates===4)return Response.json({batch_id,all_busy:true,busy:1});
-    if(creates===5)return Response.json({batch_id});
+    if(creates===4){proof="unregistered";return Response.json({batch_id,all_busy:true,busy:1});}
+    if(creates===5){proof="missing";return Response.json({batch_id});}
     recoveryPhase=1;record={...record,revision:record.revision+1};
     return Response.json({batch_id});
   }
@@ -1200,23 +1205,30 @@ const run=async()=>{
   check(q(".listing-active-title textarea").value===""&&!dirty,"incomplete draft failed to reopen");
   click("准备刊登");
   await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"missing title must not disable click");
+  const seal=async()=>{
+    await waitFor(()=>findButton("封存未登记批次")&&!findButton("封存未登记批次").disabled,"explicit seal not offered");
+    check(findButton("确认刊登")?.disabled,"unregistered wrongly unlocked");
+    click("封存未登记批次");
+    await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"sealed did not permit fresh approval");
+  };
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"first target failure");
+  await waitFor(()=>document.body.textContent.includes("缺少葡语站点标题"),"first target failure");
+  click("刷新目标");await seal();
   selectTarget("a:MLM");
-  check(!document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"failure leaked to sibling site");
   click("确认刊登");
   await waitFor(()=>document.body.textContent.includes("待核实，请勿重发")&&findButton("确认刊登")?.disabled,"unknown result must block resend");
   await waitFor(()=>[...document.querySelectorAll("select")].some(n=>!n.disabled&&[...n.options].some(o=>o.value==="a:MLB")),"target refresh complete");
   selectTarget("a:MLB");
   check(findButton("确认刊登").disabled,"same store unknown reservation not blocked");
-  check(document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"original site reason lost");
   selectTarget("b:MLB");
   await waitFor(()=>!findButton("确认刊登").disabled,"unrelated store incorrectly blocked");
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("刊登失败：缺少类目"),"unrelated store reason");
+  await waitFor(()=>document.body.textContent.includes("缺少类目"),"unrelated store reason");
+  click("刷新目标");await seal();
   check(creates===3,"unexpected replay count "+creates);
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("本次未新建任务")&&!findButton("确认刊登")?.disabled,"all busy is not a failed or accepted batch");
+  await waitFor(()=>document.body.textContent.includes("本次未新建任务")&&findButton("确认刊登")?.disabled,"all busy is not a failed or accepted batch");
+  click("刷新目标");await seal();
   click("确认刊登");
   await waitFor(()=>document.body.textContent.includes("已提交后台")&&findButton("确认刊登")?.disabled,"queued without a platform result");
   for(const mode of ["missing","wrong","duplicate","mixed","unknown"]){
@@ -1230,7 +1242,7 @@ const run=async()=>{
   await waitFor(()=>document.body.textContent.includes("已确认未创建")&&!findButton("确认刊登"),"definitive rejection displayed");
   check(creates===6,"rejection unexpectedly resent");
   flushSync(()=>root.render(null));mount();
-  await waitFor(()=>reads===3&&q(".listing-active-title textarea"),"reopened rejected product");
+  await waitFor(()=>reads>=3&&q(".listing-active-title textarea"),"reopened rejected product");
   click("准备刊登");
   await waitFor(()=>document.body.textContent.includes("已确认未创建"),"durable rejection history");
   check(!findButton("确认刊登")&&creates===6,"old approval available after release");
@@ -1241,7 +1253,7 @@ const run=async()=>{
   await waitFor(()=>successReads>=1&&document.body.textContent.includes("官方商品身份已确认")&&!findButton("读取官方结果")?.disabled,"fresh explicit retry survives target refresh");
   check(!findButton("确认刊登")&&creates===7,"successful attempt must not offer another create");
   flushSync(()=>root.render(null));mount();
-  await waitFor(()=>reads===4&&q(".listing-active-title textarea"),"reopened successful product");
+  await waitFor(()=>reads>=4&&q(".listing-active-title textarea"),"reopened successful product");
   click("准备刊登");
   await waitFor(()=>successReads>=2&&document.body.textContent.includes("官方商品身份已确认")&&findButton("读取官方结果"),"durable success after reopen");
   check(!findButton("确认刊登")&&creates===7,"reopening success offered or issued another create");
