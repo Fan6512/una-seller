@@ -502,3 +502,54 @@ func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
 		}
 	}
 }
+
+func (a collectionAPI) publicationBatchReceipt(s *meli.Service) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		if s == nil {
+			writeError(w, 503, "刊登服务不可用")
+			return
+		}
+		batch := r.URL.Query().Get("batch_id")
+		if !collections.ValidUserID(batch) {
+			writeError(w, 400, "批次编号无效")
+			return
+		}
+		closeUnregistered := r.Method == http.MethodPost
+		switch r.Method {
+		case http.MethodGet:
+		case http.MethodPost:
+			if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
+				writeError(w, 403, "origin not allowed")
+				return
+			}
+			if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
+				writeError(w, 415, "expected application/json")
+				return
+			}
+			var confirmation *struct{}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 64))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&confirmation) != nil || confirmation == nil || dec.Decode(new(any)) != io.EOF {
+				writeError(w, 400, "批次核实参数无效")
+				return
+			}
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Second)
+		defer cancel()
+		receipt, err := s.PublicationBatchReceipt(ctx, owner, batch, closeUnregistered)
+		if err != nil {
+			writeError(w, 503, "无法确认原批次，请保留本机回执")
+			return
+		}
+		writeJSON(w, 200, receipt)
+	}
+}

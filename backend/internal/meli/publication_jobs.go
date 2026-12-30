@@ -12,8 +12,9 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// No new jobs were admitted; unlike a receipt conflict this is a
-// definitive non-submission outcome, so clients can clear this batch key.
+// No new jobs were admitted by this invocation. A client with a durable
+// batch UUID must still obtain the exact registered/sealed receipt before
+// clearing its marker: a delayed duplicate might otherwise arrive later.
 var ErrPublicationAllBusy = errors.New("no new jobs admitted: existing work is still active")
 
 var ErrPublicationAlreadyListed = errors.New("all selected destinations already published")
@@ -23,6 +24,9 @@ var ErrPublicationChartDraft = errors.New("unfinished size chart")
 func (s *Service) PublicationWorkerEnabled() bool { return s.cfg.PublicationWorkerEnabled }
 
 func (s *Service) CheckPublicationWorkerSchema(ctx context.Context) error {
+	if err := s.checkPublicationBatchSealSchema(ctx); err != nil {
+		return err
+	}
 	_, err := s.db.Exec(ctx, `SELECT j.targets,j.generation,j.settings,j.lease_until,j.reasons,
 	a.batch_id,a.site_errors,a.retry_version,a.verify_after,a.verify_count,a.category_retry_of,
 	k.prohibited_category,k.batch_id,l.checked_at,c.publication_rules_revision,c.publication_rules
@@ -57,18 +61,20 @@ type publicationJobSettings struct {
 }
 
 type PublicationJob struct {
-	ID         string    `json:"batch_id"`
-	Product    string    `json:"product_id"`
-	Title      string    `json:"title"`
-	Store      string    `json:"store_name"`
-	Site       string    `json:"site_id"`
-	State      string    `json:"state"`
-	Reason     string    `json:"reason"`
-	Generation int       `json:"generation"`
-	Revision   int64     `json:"revision"`
-	Retry      *int      `json:"retry"`
-	Created    time.Time `json:"created_at"`
-	Done       bool      `json:"done"`
+	ID             string    `json:"batch_id"`
+	Product        string    `json:"product_id"`
+	Title          string    `json:"title"`
+	Store          string    `json:"store_name"`
+	Site           string    `json:"site_id"`
+	State          string    `json:"state"`
+	Reason         string    `json:"reason"`
+	Generation     int       `json:"generation"`
+	Revision       int64     `json:"revision"`
+	Retry          *int      `json:"retry"`
+	Created        time.Time `json:"created_at"`
+	Done           bool      `json:"done"`
+	StoreID        string    `json:"store_id"`
+	RequestedSites []string  `json:"requested_site_ids"`
 }
 
 // Project from the same attempts used by manual verification and site retry.
@@ -97,11 +103,14 @@ const jobTargets = ` FROM app.cbt_publication_jobs j
  WHEN outcome='not_submitted' OR (outcome='confirmed_not_created' AND p.revision>a.product_revision) THEN -1
  END AS eligible) action `
 
-func (s *Service) PublicationJobs(ctx context.Context, owner string, offset int) ([]PublicationJob, error) {
-	rows, e := s.db.Query(ctx, `WITH recent AS (SELECT batch_id,created_at FROM app.cbt_publication_jobs WHERE owner_user_id=$1 GROUP BY batch_id,created_at ORDER BY created_at DESC,batch_id LIMIT 10 OFFSET $2)
- SELECT j.batch_id::text,p.id::text,p.product_number::text||' · '||p.title,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),d.site,
+// Shared projection, but only the UI history is allowed to hide superseded
+// rows or page by recent batches. Recovery needs every admitted destination.
+const publicationJobProjection = ` SELECT j.batch_id::text,p.id::text,p.product_number::text||' · '||p.title,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),d.site,
  CASE WHEN outcome='success' THEN outcome WHEN NOT j.done AND j.targets ? d.site THEN CASE WHEN j.lease IS NULL THEN 'queued' WHEN j.lease_until<now() THEN 'resuming' ELSE 'running' END ELSE outcome END,
- COALESCE(j.reasons->>d.site,''),j.generation,p.revision,CASE WHEN j.done THEN eligible END,j.created_at,j.done`+jobTargets+`
+ COALESCE(j.reasons->>d.site,''),j.generation,p.revision,CASE WHEN j.done THEN eligible END,j.created_at,j.done,j.store_id::text,ARRAY(SELECT jsonb_array_elements_text(j.settings->'site_ids'))` + jobTargets
+
+func (s *Service) PublicationJobs(ctx context.Context, owner string, offset int) ([]PublicationJob, error) {
+	rows, e := s.db.Query(ctx, `WITH recent AS (SELECT batch_id,created_at FROM app.cbt_publication_jobs WHERE owner_user_id=$1 GROUP BY batch_id,created_at ORDER BY created_at DESC,batch_id LIMIT 10 OFFSET $2)`+publicationJobProjection+`
  WHERE j.owner_user_id=$1 AND j.batch_id IN (SELECT batch_id FROM recent)
  AND (outcome='success' OR NOT (`+otherReservation+`))
  ORDER BY j.created_at DESC,j.batch_id,j.position,d.ord`, owner, offset)
@@ -137,6 +146,10 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b *Publica
 		return e
 	}
 	defer tx.Rollback(ctx)
+	// An RLS-filtered absence cannot prove that this batch is safe to admit.
+	if _, e = tx.Exec(ctx, "SET LOCAL row_security = off"); e != nil {
+		return e
+	}
 	if err := checkLockedStoreAction(ctx, tx, owner, store, storePublish, false); err != nil {
 		return err
 	}
@@ -162,10 +175,11 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b *Publica
 		return tx.Commit(ctx)
 	}
 	var used bool
-	if _, e = tx.Exec(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(($1::uuid)::text,0))`, b.ID); e != nil {
+	if e = lockPublicationBatch(ctx, tx, b.ID); e != nil {
 		return e
 	}
-	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2)`, owner, b.ID).Scan(&used); e != nil {
+	if e = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2)
+ OR EXISTS(SELECT FROM app.cbt_publication_batch_seals WHERE owner_user_id=$1 AND batch_id=$2)`, owner, b.ID).Scan(&used); e != nil {
 		return e
 	}
 	if used {
