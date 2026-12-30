@@ -35,6 +35,7 @@ type PublicationConfirmation struct {
 	frozenRules            *StorePublicationRules
 	AllowPartial           bool                  `json:"allow_partial,omitempty"`
 	Sites                  []string              `json:"site_ids,omitempty"`
+	Warranty               *publication.Warranty `json:"warranty,omitempty"`
 	Chart                  *ChartSelection       `json:"chart"`
 	RulesRevision          int64                 `json:"rules_revision"`
 	Stock                  *int                  `json:"stock_override"`
@@ -751,7 +752,7 @@ func publicationCode(code string) string {
 	switch code {
 	case "validation_error", "bad_request", "invalid_token", "forbidden", "user.quota_exceeded",
 		"item.price.invalid", "item.price.below_minimum", "item.max_limit_publish", "item.attribute.product_identifier.invalid_format",
-		"item.attribute.product_identifier.invalid", "item.attribute.product_identifier.invalid_by_domain_catalog", "item.pictures.max", "item.title.empty",
+		"item.attribute.product_identifier.invalid", "item.attribute.product_identifier.invalid_by_domain_catalog", "item.pictures.max", "item.title.empty", "item.title.length.invalid",
 		"item.category_id.invalid", "invalid.title.gender", "item.size_chart_resolution.domain_chart_mismatch", "item.size_chart_resolution.invalid_input", "body.required_fields", "body.invalid_fields":
 		return code
 	}
@@ -986,8 +987,23 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 	if !cbtCategoryID.MatchString(f.CategoryID) {
 		return publication.Prepared{}, PublicationInputError{ErrCategoryInvalid}
 	}
+	// The CBT category provides the published copy limits. The English family
+	// name is a separate UP field, while a supplied localized name becomes the site title.
+	var categoryInfo struct {
+		Settings struct {
+			Title       int `json:"max_title_length"`
+			Description int `json:"max_description_length"`
+		} `json:"settings"`
+	}
+	status, err := s.listingGET(ctx, token, "/categories/"+f.CategoryID, &categoryInfo, nil)
+	if err != nil || status != http.StatusOK {
+		return publication.Prepared{}, PublicationInputError{errors.New("无法读取平台类目的文案长度限制，请稍后重试")}
+	}
+	if err := copy.ValidateCategoryLimits(categoryInfo.Settings.Title, categoryInfo.Settings.Description); err != nil {
+		return publication.Prepared{}, PublicationInputError{err}
+	}
 	var metadata []publicationAttributeRule
-	status, err := s.listingGET(ctx, token, "/categories/"+f.CategoryID+"/attributes", &metadata, nil)
+	status, err = s.listingGET(ctx, token, "/categories/"+f.CategoryID+"/attributes", &metadata, nil)
 	if err != nil || status != http.StatusOK || len(metadata) == 0 {
 		return publication.Prepared{}, ErrPublicationNotReady
 	}
@@ -1008,7 +1024,7 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 	} else if category.chartRequired {
 		return publication.Prepared{}, chartError("当前类目需要手动选择尺码表和尺码行")
 	}
-	input := publication.Input{Copy: copy, Target: mode, CategoryID: f.CategoryID}
+	input := publication.Input{Copy: copy, Target: mode, CategoryID: f.CategoryID, Warranty: in.Warranty}
 	fields := make(map[string]publicationAttributeRule, len(metadata))
 	technical := make(map[string]bool, len(category.TechnicalRequirements))
 	for _, key := range category.TechnicalRequirements {

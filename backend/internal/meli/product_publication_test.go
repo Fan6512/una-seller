@@ -177,6 +177,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "multi_all_failed", mode: publication.PlatformAuto, family: true},
 		{name: "append_direct", mode: publication.PlatformAuto, family: true},
 		{name: "single_site_failed", mode: publication.PlatformAuto},
+		{name: "single_queue", mode: publication.PlatformAuto},
+		{name: "queue_copy_limit", mode: publication.Localized},
 		{name: "batch_failed", mode: publication.PlatformAuto, family: true},
 		{name: "batch", mode: publication.PlatformAuto, family: true},
 		{name: "job_corrected", mode: publication.PlatformAuto, family: true},
@@ -404,6 +406,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if err != nil {
 						t.Error(err)
 					}
+					if scenario.name == "single_queue" && !bytes.Contains(body, []byte(`"sale_terms":[{"value_id":"2230280","id":"WARRANTY_TYPE"},{"id":"WARRANTY_TIME","value_name":"90 days"}]`)) {
+						t.Errorf("queued warranty absent from create: %s", body)
+					}
 					if corrected && post == 2 {
 						if bytes.Contains(body, []byte("MLB")) || bytes.Count(body, []byte(`"site_id":"MLM"`)) != 2 || bytes.Count(body, []byte("CBT888")) != 2 {
 							t.Errorf("wrong corrected request %s", body)
@@ -577,6 +582,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					} else {
 						fmt.Fprintf(w, `{"category":{"id":%q},"restrictions":[{"business_model":"CBT CN International Drop Shipping","logistic_type":"remote","sites":[{"site_id":"MLB","status":%q},{"site_id":"MLM","status":"prohibited"}]}]}`, returnedCategory, state)
 					}
+				case "/categories/" + category:
+					limit := 60
+					if scenario.name == "queue_copy_limit" {
+						limit = 20
+					}
+					fmt.Fprintf(w, `{"settings":{"max_title_length":%d,"max_description_length":50000}}`, limit)
 				case "/categories/" + category + "/technical_specs/input":
 					fmt.Fprint(w, `{"groups":[{"components":[{"component":"TEXT","attributes":[{"id":"UNIT_VOLUME","tags":["required"]}]}]}]}`)
 				case "/categories/" + category + "/attributes":
@@ -789,6 +800,52 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if _, e = s.RetryPublicationSite(ctx, owner, p, store, "MLB", failed.RequestID, 0); e == nil || int(added.Load()) != len(pictures) {
 					t.Fatal("retry replayed")
 				}
+			}
+			if scenario.name == "single_queue" || scenario.name == "queue_copy_limit" {
+				close(release)
+				s.cfg.PublicationWorkerEnabled = true
+				var b PublicationBatch
+				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB"],"title_mode":%q,"warranty":{"type":"seller","days":90}},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, scenario.mode, product)), &b); err != nil {
+					t.Fatal(err)
+				}
+				if scenario.name == "queue_copy_limit" {
+					settings := StorePublicationRules{Rules: &PublicationCopyRules{Title: PublicationAffixes{PrefixOn: true, Prefix: "Summer"}}}
+					saved, e := s.PublicationRules(ctx, owner, store, &settings)
+					if e != nil {
+						t.Fatal(e)
+					}
+					b.Settings.RulesRevision = saved.Revision
+				}
+				request, cancelRequest := context.WithCancel(ctx)
+				err := s.QueuePublication(request, owner, b)
+				cancelRequest()
+				if err != nil || posts.Load() != 0 {
+					t.Fatalf("enqueue made a platform call or failed: %v", err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET lease=gen_random_uuid(),lease_until=now()-interval '1 minute' WHERE batch_id=$1`, b.ID); err != nil {
+					t.Fatal(err)
+				}
+				for range 2 {
+					ok, err := s.runPublicationJob(ctx)
+					if err != nil || !ok {
+						t.Fatalf("resume: %v %v", ok, err)
+					}
+					if scenario.name == "queue_copy_limit" {
+						rows, err := s.PublicationHistory(ctx, owner, "", "failed", 0)
+						if err != nil || len(rows) != 1 || !strings.Contains(rows[0].SkipReason, "站点标题已达 24 字，最多 20 字") || posts.Load() != 0 {
+							t.Fatalf("copy-limit history: %+v %v, posts=%d", rows, err, posts.Load())
+						}
+						return
+					}
+					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=false,lease_until=now()-interval '1 minute' WHERE batch_id=$1`, b.ID); err != nil {
+						t.Fatal(err)
+					}
+				}
+				jobs, err := s.PublicationJobs(ctx, owner, 0)
+				if err != nil || len(jobs) != 1 || jobs[0].State != "success" || posts.Load() != 1 {
+					t.Fatalf("resumed queue: %+v %v posts=%d", jobs, err, posts.Load())
+				}
+				return
 			}
 			if scenario.name == "single_site_failed" {
 				close(release)

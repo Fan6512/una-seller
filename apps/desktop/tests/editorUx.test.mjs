@@ -1137,17 +1137,22 @@ window.fetch=async(path,options={})=>{
       if(recoveryPhase===3){successReads++;return Response.json({targets:[{...targets[2],state:"success"}]});}
       return Response.json({targets:recoveryPhase===1?[{...targets[2],state:"rejected",platform_http_status:400,platform_error_code:"body.required_fields"}]:recoveryPhase===2?[targets[2]]:targets});
     }
-    creates++;const body=JSON.parse(options.body);
-    if(body.store_id==="a"&&body.site_id==="MLB")return Response.json({error:"缺少葡语站点标题"},{status:422});
-    if(body.store_id==="a")throw new TypeError("fixture lost response");
+    throw Error("unexpected direct create");
+  }
+  if(url.pathname.endsWith("/publication-batches")&&options.method==="POST"){
+    creates++;
+    const {batch_id,settings,items}=JSON.parse(options.body);
+    check(items.length===1&&items[0].product_id===record.id,"invalid queued item");
+    if(settings.store_id==="a"&&settings.site_ids[0]==="MLB")return Response.json({error:"缺少葡语站点标题"},{status:422});
+    if(settings.store_id==="a")throw new TypeError("fixture lost response");
     if(recoveryPhase===2){
-      if(body.expected_revision!==record.revision)throw Error("stale retry");
+      if(items[0].expected_revision!==record.revision)throw Error("stale retry");
       recoveryPhase=3;
-      return Response.json({request_id:"retry",site_id:"MLB",state:"success",variants:[],pending:[]});
+      return Response.json({batch_id});
     }
     if(creates===3)return Response.json({error:"缺少类目"},{status:422});
     recoveryPhase=1;record={...record,revision:record.revision+1};
-    return Response.json({request_id:"rejected",site_id:"MLB",state:"rejected",platform_http_status:400,platform_error_code:"body.required_fields",variants:[],pending:[]});
+    return Response.json({batch_id});
   }
   throw Error("unexpected fixture fetch "+url.pathname);
 };
@@ -1193,7 +1198,7 @@ const run=async()=>{
   selectTarget("a:MLM");
   check(!document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"failure leaked to sibling site");
   click("确认刊登");
-  await waitFor(()=>document.body.textContent.includes("刊登结果待核实：")&&findButton("确认刊登")?.disabled,"unknown result must block resend");
+  await waitFor(()=>document.body.textContent.includes("待核实，请勿重发")&&findButton("确认刊登")?.disabled,"unknown result must block resend");
   await waitFor(()=>[...document.querySelectorAll("select")].some(n=>!n.disabled&&[...n.options].some(o=>o.value==="a:MLB")),"target refresh complete");
   selectTarget("a:MLB");
   check(findButton("确认刊登").disabled,"same store unknown reservation not blocked");

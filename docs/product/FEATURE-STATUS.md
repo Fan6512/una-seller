@@ -242,6 +242,8 @@
 
 **PUB-05B · 第十一批（开发分支，未上线）** 单站或多站均明确拒绝、但已返回全球变体 ID 时，可在「刊登失败」按原获批版本仅补刊本站。没有已核实的其他站点时，须核实原响应全部全球变体的店铺归属、家族成员、SKU 一一对应和适用的尺码行。目标映射已存在、缺失或不明确、版本或授权已变化、有待核实发送时禁止重发。单商品上传可勾选同店已获批的新站点，复用原变体和现有后台补刊路径。按[官方 UP 追加站点规则](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt)仅发送目标销售条件。确认未创建、禁刊类目和结果未知仍分别沿用既有处理流程。隔离 PostgreSQL、模拟平台及浏览器验证，真实店铺待 CBT-02。
 
+**PUB-05B · 第十二批（开发分支，未上线）** 单商品上传、商品编辑器刊登和确认未创建后的重新刊登统一提交现有后台队列，按商品和站点自动刷新刊登记录。队列保存商品修订、店铺文案规则、手选尺码表和保修设置，沿用过期租约恢复及发送前防重。后台仍需启用 `MELI_PUBLICATION_WORKER_ENABLED=1`。新建 UP 可由平台决定保修，或明确选择无保修、卖家保修、厂家保修，后两种按天填写期限；保修随各变体的 [sale_terms](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt) 提交。追加站点使用原 UP 并沿用官方追加请求字段。后台对应用店铺规则后的标题和描述检查 ERP 上限及 [CBT 类目文案限制](https://global-selling.mercadolibre.com/devsite/en_us/validations-cbt/category-predictor)，按失败站点记录字段、字数和上限。隔离 PostgreSQL、模拟平台和桌面浏览器回归验证；真实店铺待 CBT-02。
+
 ### 4.5 订单、物流与财务（11）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |

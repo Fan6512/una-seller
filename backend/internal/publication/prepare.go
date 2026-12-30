@@ -56,7 +56,28 @@ type Variant struct {
 	Attributes  []Attribute
 }
 
+// Warranty is an explicit choice for new UPs. A nil selection preserves platform defaults.
+type Warranty struct {
+	Type string `json:"type"`
+	Days int    `json:"days,omitempty"`
+}
+
+func (w *Warranty) Valid() bool {
+	if w == nil {
+		return true
+	}
+	switch w.Type {
+	case "none":
+		return w.Days == 0
+	case "seller", "factory":
+		return w.Days > 0 && w.Days <= 2147483647
+	default:
+		return false
+	}
+}
+
 type Input struct {
+	Warranty   *Warranty
 	Copy       Copy
 	CategoryID string
 	Target     Target
@@ -155,6 +176,7 @@ type up struct {
 	Pictures    []picture   `json:"pictures"`
 	Attributes  []Attribute `json:"attributes"`
 	Sites       []site      `json:"sites_to_sell"`
+	SaleTerms   []Attribute `json:"sale_terms,omitempty"`
 }
 
 var (
@@ -174,6 +196,23 @@ func textOK(s string, max int) bool {
 // Prepare uses one normalized input for both create endpoints. It does not
 // read or mutate DB state, upload images, make HTTP calls, or invent defaults.
 func Prepare(in Input) (Prepared, error) {
+	if !in.Warranty.Valid() {
+		return Prepared{}, fmt.Errorf("请选择有效的保修类型和正整数保修天数")
+	}
+	var saleTerms []Attribute
+	if w := in.Warranty; w != nil {
+		id := "6150835"
+		switch w.Type {
+		case "seller":
+			id = "2230280"
+		case "factory":
+			id = "2230279"
+		}
+		saleTerms = []Attribute{{ID: "WARRANTY_TYPE", ValueID: id}}
+		if w.Days > 0 {
+			saleTerms = append(saleTerms, Attribute{ID: "WARRANTY_TIME", ValueName: fmt.Sprintf("%d days", w.Days)})
+		}
+	}
 	t := in.Target
 	if t.Mode != "standard_up" || t.Pricing != "net_proceeds" || t.Logistic != "remote" ||
 		!sitePattern.MatchString(t.Site) || (t.ListingType != "gold_pro" && t.ListingType != "gold_special") {
@@ -295,7 +334,7 @@ func Prepare(in Input) (Prepared, error) {
 			FamilyName: in.Copy.FamilyName, CategoryID: in.CategoryID, Currency: "USD",
 			NetProceeds: json.Number(v.NetProceeds), Quantity: *v.Quantity,
 			Description: description{PlainText: in.Copy.Description}, Pictures: pics, Attributes: ordered,
-			Sites: []site{destination},
+			Sites: []site{destination}, SaleTerms: saleTerms,
 		})
 		expected = append(expected, ExpectedVariant{Key: v.Key, SKU: v.SKU})
 	}
