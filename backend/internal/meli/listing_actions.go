@@ -309,7 +309,7 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 			task = inheritedTask
 		}
 		if msg := check(o); msg != "" {
-			if task != "" || (o.Success != nil && *o.Success) {
+			if task != "" || o.Success == nil || *o.Success {
 				return "", "", false
 			}
 			return "", msg, false
@@ -367,6 +367,7 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id string, a ListingAction) ListingActionResult {
 	fail := func(msg string) ListingActionResult { return ListingActionResult{State: "failed", Message: msg} }
 	unknown := ListingActionResult{State: "pending", Message: "平台结果待核实，请点击「核实结果」，不会重复提交"}
+	verifying := a.Kind == "verify"
 	if !s.cfg.ListingActionsEnabled {
 		return fail("服务端尚未开启商品修改")
 	}
@@ -428,6 +429,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	existing := e == nil
 	if existing {
 		if a.Kind != "verify" && request != a.Request {
+			unknown.Message = "已有原修改待核实，请使用原站点核实，不会再次提交。原请求编号：" + request
 			return unknown
 		}
 		var original ListingAction
@@ -459,12 +461,37 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		}
 		return d, nil
 	}
+	if existing && dispatchPhase == "prepared" && verifying {
+		// No dispatch permit has been consumed. This exact immutable receipt can
+		// be closed even if the initiating process is alive: its pre-PUT CAS
+		// must win the very same row. The verifier never revokes a granted permit.
+		msg := "原请求在派发许可前已关闭，未提交平台。原请求编号：" + request
+		tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_actions SET state='rejected',message=$1,
+ input=input||jsonb_build_object('dispatch_phase','not_dispatched','recovery_reason','pre_dispatch_cancelled','recovered_at',clock_timestamp(),'recovered_by',owner_user_id)
+ WHERE request_id=$2 AND owner_user_id=$3 AND store_id=$4 AND parent_seller=$5 AND seller=$6 AND site_id=$7 AND logistic_type=$8 AND listing_id=$9 AND up_id=$10
+ AND state='pending' AND input=$11::jsonb AND input->>'dispatch_phase'='prepared' AND task_id=''`,
+			msg, request, owner, store, row.sellerID, seller, a.Site, a.Logistic, id, up, saved)
+		if err == nil && tag.RowsAffected() == 1 {
+			return ListingActionResult{State: "rejected", Message: msg}
+		}
+		unknown.Message = "原请求状态已变化，尚不能确认未派发，保持待核实。原请求编号：" + request
+		return unknown
+	}
 	if existing && dispatchPhase != "acknowledged" {
 		// Neither a value that already matches nor elapsed time proves the original
 		// dispatcher has finished. Keep the reservation even if its process died.
-		unknown.Message = "尚无可核实的平台派发回执，保持待核实，不会再次提交"
+		reason := "尚无可核实的平台派发回执"
+		switch dispatchPhase {
+		case "prepared":
+			reason = "原请求尚未取得派发许可，可在原站点核实未派发状态"
+		case "registered":
+			reason = "原请求已取得派发许可，尚无可核实的平台派发回执"
+		case "unknown":
+			reason = "平台派发回执不明确，不能确认迟到请求已结束"
+		}
+		unknown.Message = reason + "，保持待核实，不会再次提交。原请求编号：" + request
 		if _, err := fetch(); err == nil {
-			unknown.Message = "已只读核对站点和变体，尚无可核实的平台派发回执，保持待核实，不会再次提交"
+			unknown.Message = "已只读核对站点和变体；" + unknown.Message
 		}
 		return unknown
 	}
@@ -567,8 +594,12 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if err != nil {
 			return fail("修改内容不可用")
 		}
+		phase := "prepared"
+		if a.Kind == "upload" {
+			phase = "registered"
+		}
 		tag, err := tx.Exec(ctx, `INSERT INTO app.meli_listing_actions(request_id,store_id,owner_user_id,parent_seller,seller,site_id,logistic_type,listing_id,up_id,input)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb||jsonb_build_object('site_up_id',$11::text,'dispatch_phase','registered')) ON CONFLICT DO NOTHING`, a.Request, store, owner, row.sellerID, seller, a.Site, a.Logistic, id, up, data, siteUPID)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb||jsonb_build_object('site_up_id',$11::text,'dispatch_phase',$12::text)) ON CONFLICT DO NOTHING`, a.Request, store, owner, row.sellerID, seller, a.Site, a.Logistic, id, up, data, siteUPID, phase)
 		if err != nil {
 			return fail("登记修改失败，未提交")
 		}
@@ -639,6 +670,17 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 				}
 			}
 		}
+		// Consume a one-time durable dispatch permit immediately before any PUT.
+		// A concurrent verifier may safely close only the still-prepared receipt.
+		tag, err = s.db.Exec(ctx, `UPDATE app.meli_listing_actions
+ SET input=jsonb_set(input,'{dispatch_phase}','"registered"'::jsonb)
+ WHERE request_id=$1 AND owner_user_id=$2 AND store_id=$3 AND parent_seller=$4 AND seller=$5 AND site_id=$6 AND logistic_type=$7 AND listing_id=$8 AND up_id=$9
+ AND state='pending' AND task_id='' AND input=($10::jsonb||jsonb_build_object('site_up_id',$11::text,'dispatch_phase','prepared'))`,
+			a.Request, owner, store, row.sellerID, seller, a.Site, a.Logistic, id, up, data, siteUPID)
+		if err != nil || tag.RowsAffected() != 1 {
+			unknown.Message = "未确认派发许可，停止提交，请核实原请求。原请求编号：" + a.Request
+			return unknown
+		}
 		var refusal string
 		var acknowledged bool
 		task, refusal, acknowledged = s.sendListingAction(ctx, token, up, id, a, payload)
@@ -648,7 +690,11 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if !acknowledged {
 			// The provider might still receive/apply the old PUT after a timeout or
 			// disconnected response. A matching local read-back is not completion.
-			unknown.Message = "平台派发回执不明确，保持待核实，不会再次提交"
+			unknown.Message = "平台派发回执不明确，保持待核实，不会再次提交。原请求编号：" + a.Request
+			receiptCtx, cancelReceipt := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+			_, _ = s.db.Exec(receiptCtx, `UPDATE app.meli_listing_actions SET message=$2,input=jsonb_set(input,'{dispatch_phase}','"unknown"'::jsonb)
+ WHERE request_id=$1 AND state='pending' AND input->>'dispatch_phase'='registered'`, a.Request, unknown.Message)
+			cancelReceipt()
 			return unknown
 		}
 		// Record the scoped platform receipt and task identity in the same CAS.

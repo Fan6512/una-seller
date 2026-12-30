@@ -524,7 +524,7 @@ func testListingActionDispatchFencePostgres(t *testing.T, disconnect bool) {
 		t.Fatalf("original write not resolved via read-back: %+v", got)
 	}
 	// Model an interrupted dispatcher/legacy pending receipt without an end marker.
-	for _, phase := range []string{"registered", "returned", ""} {
+	for _, phase := range []string{"registered", "unknown", "returned", ""} {
 		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_actions SET state='pending', created_at=now()-interval '1 day',
  input=CASE WHEN $2::text='' THEN input-'dispatch_phase' ELSE jsonb_set(input,'{dispatch_phase}',to_jsonb($2::text)) END
  WHERE request_id=$1`, a.Request, phase); err != nil {
@@ -547,6 +547,11 @@ func TestListingActionAuthoritativeReceipt(t *testing.T) {
 		{"timeout", "pause", 504, `{"id":"U1","success":true}`, false},
 		{"wrong UP", "pause", 200, `{"id":"U2","success":true}`, false},
 		{"empty outcome", "pause", 200, `{"id":"U1"}`, false},
+		{"error only is not a negative receipt", "pause", 200, `{"id":"U1","errors":[{"code":5014}]}`, false},
+		{"scoped error only is not a negative receipt", "pause", 206, `{"id":"U1","listing_sites":[{"id":"MLB1","errors":[{"code":5014}]}]}`, false},
+		{"task only partial response not site scoped", "pause", 206, `{"id":"U1","task_id":"task1"}`, false},
+		{"unverified shared gallery fanout", "pictures", 200, `{"id":"U1","success":true,"listing_sites":[{"id":"MLB1","success":true},{"id":"MLM2","success":true}]}`, false},
+		{"unverified multi-node stock response", "stock", 200, `{"id":"U1","success":true,"locations":[{"store_id":"W1","network_node_id":"N1","success":true},{"store_id":"W2","network_node_id":"N2","success":true}]}`, false},
 		{"invalid JSON", "pause", 200, `{"id":"U1","success":true`, false},
 		{"partial with no target", "pause", 206, `{"id":"U1","success":true}`, false},
 		{"partial wrong item", "pause", 206, `{"id":"U1","listing_sites":[{"id":"MLM2","success":true}]}`, false},
@@ -570,5 +575,110 @@ func TestListingActionAuthoritativeReceipt(t *testing.T) {
 				t.Fatalf("task=%q refusal=%q acknowledged=%v", task, refusal, ok)
 			}
 		})
+	}
+}
+
+func TestListingActionPreparedCancelPostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx := t.Context()
+	s.cfg.ListingActionsEnabled = true
+	var parent string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET read_only_protection=false,publication_enabled=true,access_token_expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+ VALUES($1,'MLB','remote','MLB1','{"id":"MLB1","site_id":"MLB","seller_id":987654,"status":"active","user_product_id":"MLBU1","siteless_user_product_id":"U1","pictures":[{"id":"one"}]}')`, store); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec(context.Background(), "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
+	entered, release := make(chan struct{}), make(chan struct{})
+	var gets, puts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/marketplace/items/MLB1":
+			if gets.Add(1) == 2 {
+				// The original caller reserved the row and is rechecking the
+				// gallery. It has not yet acquired permission to send the PUT.
+				close(entered)
+				<-release
+			}
+			pictures := `[{"id":"one"}]`
+			if puts.Load() == 1 {
+				pictures = `[{"id":"two"}]`
+			}
+			fmt.Fprintf(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"user_product_id":"MLBU1","siteless_user_product_id":"U1","user_logistic_type":"remote","status":"active","pictures":%s}`, pictures)
+		case "/marketplace/user-products/U1/mapping":
+			fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLB1","site_id":"MLB","logistic_type":"remote"}]}]`, parent)
+		case "/global/user-products/U1":
+			if r.Method != http.MethodPut || puts.Add(1) != 1 || r.Header.Get("X-Request-ID") != "bbbbbbbb-1234-4000-8000-000000000002" {
+				t.Error("canceled caller or repeated dispatch reached platform")
+				return
+			}
+			fmt.Fprint(w, `{"id":"U1","success":true}`)
+		default:
+			t.Errorf("unexpected fixture route %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	a := ListingAction{Site: "MLB", Logistic: "remote", Confirm: "shared", Kind: "pictures", Request: "bbbbbbbb-1234-4000-8000-000000000001", Original: []string{"one"}, Pictures: []string{"two"}}
+	verify := a
+	verify.Kind = "verify"
+	done := make(chan ListingActionResult, 1)
+	go func() { done <- s.ApplyListingAction(ctx, owner, store, "MLB1", a) }()
+	var released, doneRead bool
+	defer func() {
+		if !released {
+			close(release)
+		}
+		if !doneRead {
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
+	select {
+	case <-entered:
+	case early := <-done:
+		doneRead = true
+		t.Fatalf("failed before pre-dispatch read: %+v", early)
+	case <-time.After(8 * time.Second):
+		t.Fatal("pre-dispatch read did not reach fixture")
+	}
+	var phase, state, actor, reason string
+	var recovered bool
+	if err := db.QueryRow(ctx, `SELECT input->>'dispatch_phase' FROM app.meli_listing_actions WHERE request_id=$1`, a.Request).Scan(&phase); err != nil || phase != "prepared" {
+		t.Fatalf("unexpected permission before dispatch: phase=%s err=%v", phase, err)
+	}
+	if got := s.ApplyListingAction(ctx, "bbbbbbbb-1234-4000-8000-000000000099", store, "MLB1", verify); got.State != "failed" {
+		t.Fatalf("another owner recovered receipt: %+v", got)
+	}
+	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "rejected" || puts.Load() != 0 || gets.Load() != 2 {
+		t.Fatalf("proved unconsumed permit was not cancelled atomically: %+v", got)
+	}
+	if err := db.QueryRow(ctx, `SELECT state,input->>'dispatch_phase',input->>'recovered_by',input->>'recovery_reason',input ? 'recovered_at'
+ FROM app.meli_listing_actions WHERE request_id=$1`, a.Request).Scan(&state, &phase, &actor, &reason, &recovered); err != nil || state != "rejected" || phase != "not_dispatched" || actor != owner || reason != "pre_dispatch_cancelled" || !recovered {
+		t.Fatalf("missing exact owner-bound cancellation audit: state=%s phase=%s actor=%s reason=%s recovered=%v err=%v", state, phase, actor, reason, recovered, err)
+	}
+	close(release)
+	released = true
+	select {
+	case got := <-done:
+		doneRead = true
+		if got.State != "pending" || puts.Load() != 0 {
+			t.Fatalf("original caller escaped cancelled permit: %+v", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("original caller did not settle after cancellation")
+	}
+	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "rejected" || puts.Load() != 0 {
+		t.Fatalf("cancel audit not recoverable: %+v", got)
+	}
+	b := a
+	b.Request = "bbbbbbbb-1234-4000-8000-000000000002"
+	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", b); got.State != "verified" || puts.Load() != 1 {
+		t.Fatalf("new confirmed request did not proceed: %+v", got)
 	}
 }
