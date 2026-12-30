@@ -43,3 +43,12 @@
 4. **采购物流其他链路**：单单已验证仓库 SKU / available 预览继续走原隔离 `order_stock_read.go`，不能把订单读取的 6 页预算当作库存权限；库存选择/预留、采购费用确认、1688 买家历史订单与国内物流、货代签收/转运仍由各自证据门禁控制。
 
 候选测试只使用独立 localhost PG17 与合成六页应答；未执行发布构建、真实平台请求、生产迁移、合并或部署。
+
+
+
+## C · 已归档签名与受限 HTTP 边界（仍为 PRODUCTION_HOLD）
+
+- 证据来自 2026-12-17 用户提供的 [TMS OpenAPI、Markdown 与 A3 脱敏报告（固定归档 498a76d3）](https://github.com/Fan6512/una-seller/tree/498a76d53550528032e52a49f00a59b523368d6c/docs/reference/procurement/tms/2026-12-17)。订单搜索为 JSON POST，只读语义，必须有 `AppKey`、`Signature`、`RequestTimestamp`。导出缺少 servers 和签名算法；本轮核对同批实际只读取证脚本 A3 与 INV-R2 的固定租户和算法（未运行真实脚本、未读凭据）：`Signature = hex(MD5(hex(MD5(body)) + Unix秒十进制字符串 + AppSecret))`，两轮 hex 都为小写，body 是原始 UTF-8 JSON 字节。A3 合成自检 `{}`、时间 `1700000000`、密钥 `dummy` → `bfbd06fe8f4595fd72d32a6912a20c3f`。
+- 归档 OpenAPI 的 wait_submit schema 使用 `data.orderList/total/page/pageSize`，其他状态另有顶层 schema；实际 A3 六页的路径则 **6/6 为 data.orderList**（wait_process 唯一精确命中，其余五页为空）。A2 递归字段类型摘要不证明层级；部分状态的身份字段也可能缺失。故保持 #353 实证内嵌结构、拒绝顶层影子或双结构，不猜合法顶层变体；非已核实返回形态保持未知并停止整轮。
+- 隔离 `hxy_order_http.go` 仅允许原固定 HTTPS 租户、订单查询路径及既有六页 JSON 计划；同一串序列化字节签名并一次发送。必须等待 `reserveHXYPage` 已确认数据库提交后，消费绑定到精确页的一次性包内许可，独立内存轮次、重用、错页/错 scope 均无法发送。每个请求新直连 TLS（证书校验、TLS ≥1.2、HTTP1），不使用环境代理、重定向、可重播 body、自动重试或压缩。沿用单页 3 秒/128 KiB、整轮 15 秒、无部分结果、最终事务栅栏，只返回固定脱敏错误，不留原文或签名。
+- 本轮只使用合成凭据和 HTTP RoundTripper/隔离 PG17 模拟，不启用任何实际出口、密钥解密、路由、生产迁移、员工批准创建、库存或采购写入。实际商家身份绑定、在线凭据 AAD 及版本、真实 Core 代次/在途撤权栅栏、跨进程全局与账号预算、受控单笔授权取证和凭据保留策略均未签核；以上签名与本地许可不等同真实授权。正式联网及新增站点/响应形态仍 HOLD。

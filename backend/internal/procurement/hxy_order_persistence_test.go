@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 	"strings"
 	"sync/atomic"
@@ -180,6 +181,39 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 			t.Fatalf("unexpected read %#v %v", p, e)
 		}
 	}
+	t.Run("signed_transport_requires_durable_reservation", func(t *testing.T) {
+		v := setup(false)
+		stored, e := repo.withHXYRead(ctx, v.owner, v.approval, nil)
+		must(e)
+		scope := stored.evidence.approval.scope
+		plan, e := planHXYOrderReads(scope)
+		must(e)
+		transport, e := newHXYOrderHTTPReader(scope, hxySignedFixtureBase, "synthetic-app", "dummy")
+		must(e)
+		calls := 0
+		transport.client.Transport = hxyFixtureRoundTrip(func(request *http.Request) (*http.Response, error) {
+			if calls >= len(fixture) || db.Stat().AcquiredConns() != 0 {
+				t.Fatal("unreserved/extra request or SQL connection held")
+			}
+			state(v, "running", calls+1)
+			assertHXYSignedRequest(t, request, plan[calls])
+			body := fixture[calls].body
+			calls++
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(string(body))), ContentLength: int64(len(body))}, nil
+		})
+		if p, e := readHXYPilotPage(ctx, plan[0], transport.read); !errors.Is(e, errHXYOrderReadStopped) || len(p.body) != 0 || calls != 0 {
+			t.Fatal("transport used without stored-page permit")
+		}
+		p, e := repo.runStoredHXYOrder(ctx, v.owner, v.approval, transport.read)
+		must(e)
+		if calls != 6 || p.warehouseMeaning != "pending_processing" || p.domesticTracking != "match" || p.officialShipment != "not_provided" {
+			t.Fatal("signed round did not produce scoped evidence", calls, p)
+		}
+		state(v, "observed", 6)
+		if _, e := repo.runStoredHXYOrder(ctx, v.owner, v.approval, transport.read); e == nil || calls != 6 {
+			t.Fatal("stored signed round replayed")
+		}
+	})
 	t.Run("exact_receipt_manual_unchanged", func(t *testing.T) {
 		v := setup(false)
 		var calls atomic.Int32

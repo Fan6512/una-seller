@@ -185,7 +185,7 @@ func (r *Repository) stopHXYRead(ctx context.Context, owner, id string, expiredO
 
 // No generic HTTP client or request retry. This consumes a pre-existing
 // synthetic approval, reserves each of the six known pages before calling the
-// supplied offline reader, and returns only after final transactional fencing.
+// supplied reader (with isolated transport still restricted to synthetic tests), and returns only after final transactional fencing.
 func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, read hxyOrderReadOne) (hxyOrderProjection, error) {
 	var zero hxyOrderProjection
 	if read == nil || ctx == nil {
@@ -230,7 +230,9 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 		if ctx.Err() != nil {
 			return 0, nil, errHXYOrderReadStopped
 		}
-		return read(ctx, req)
+		// The signed reader must consume this exact one-shot permit. It is
+		// created only after the durable reservation has definitely committed.
+		return read(context.WithValue(ctx, hxyStoredPagePermitKey{}, &hxyStoredPagePermit{request: req}), req)
 	})
 	state := "observed"
 	if err != nil {
