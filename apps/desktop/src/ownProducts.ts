@@ -126,7 +126,7 @@ export type ProductPublicationRecord = {
   request_id:string; store_id:string; store_name:string; site_id:string; logistic_type:string;
   parent_seller_id:string; site_seller_id:string; product_revision:number; state:string; guidance:string;
   scope_current:boolean; platform_http_status?:number; platform_error_code?:string;
-  verification?:string; checks?:number; single_site_failure?:boolean; skip_reason?:string; submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
+  verification?:string; checks?:number; pending_ups?:string[]; single_site_failure?:boolean; skip_reason?:string; submitted_at:string; completed_at?:string; site_errors?:Record<string,string>; retry_version?:number;
 };
 type ProductPublicationResult = {
   request_id: string;

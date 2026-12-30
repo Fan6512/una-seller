@@ -80,13 +80,12 @@ const jobTargets = ` FROM app.cbt_publication_jobs j
  WHERE x.owner_user_id=j.owner_user_id AND x.batch_id=j.batch_id AND x.own_product_id=p.id AND x.store_id=j.store_id AND x.site_id=d.site
  ORDER BY x.submitted_at DESC LIMIT 1) a ON true
  CROSS JOIN LATERAL (SELECT CASE WHEN a.request_id IS NULL THEN 'not_submitted' ELSE ` + publicationState + ` END AS outcome,
- EXISTS (SELECT FROM app.cbt_publication_attempts b WHERE b.owner_user_id=j.owner_user_id
- AND b.own_product_id=p.id AND b.product_revision=p.revision AND b.store_id=j.store_id AND b.released_at IS NULL AND b.state='success') AS sibling) info
+ (` + retrySiteEligible + `) AS can_retry_site) info
  CROSS JOIN LATERAL (SELECT CASE
  WHEN (` + otherSuccess + `) THEN NULL
  WHEN p.archived_at IS NOT NULL OR c.unbound_at IS NOT NULL OR j.settings->>'draft'='true' THEN NULL
  WHEN outcome='failed_locked' AND a.released_at IS NULL THEN -2
- WHEN outcome='site_failed' AND sibling AND p.revision=a.product_revision THEN a.retry_version
+ WHEN outcome='site_failed' AND can_retry_site THEN a.retry_version
  WHEN outcome='not_submitted' OR (outcome='confirmed_not_created' AND p.revision>a.product_revision) THEN -1
  END AS eligible) action `
 

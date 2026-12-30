@@ -171,6 +171,10 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   flushSync(()=>button("确认上传").click());
   await wait(()=>document.querySelector(".up-page")?.textContent.includes("刊登成功"),"page receipt missing");
   assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&document.body.textContent.includes("站点失败")&&!button("确认上传"),"wrong destination or duplicate write enabled");
+  flushSync(()=>sites()[2].click());
+  assert(document.body.textContent.includes("刊登成功")&&!document.body.textContent.includes("站点失败"),"other site receipt leaked");
+  flushSync(()=>sites()[2].click());
+  assert(document.body.textContent.includes("站点失败")&&pageWrites.length===1,"receipt lost or resent");
   choose("second");
   assert(button("读取官方结果")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
   flushSync(()=>sites()[1].click());

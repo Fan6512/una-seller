@@ -173,7 +173,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  const originalFetch=window.fetch;
  const failure={...records[0],product_id:"p",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
  const historyRows=[failure,...["pending_verify","unknown","success","submitting","confirmed_not_created"].map((state,i)=>({...failure,state,request_id:"hold"+i,scope_current:i!==4}))];
- const rejectedSite={...failure,request_id:"mex",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
+ const rejectedSite={...failure,request_id:"mex",guidance:"retry_destination_only",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
  for(const verification of ["limited","timeout","candidate"])historyRows.push({...failure,request_id:verification,state:"failed_locked",verification,platform_http_status:0,platform_error_code:""});
  historyRows.push(rejectedSite,{...failure,request_id:"held",state:"failed_locked",verification:"missing",platform_http_status:400,platform_error_code:"item.size_chart_resolution.domain_chart_mismatch"});
  historyRows.push({...failure,request_id:"blocked",batch_id:"batch-block",generation:0,state:"not_submitted",scope_current:false,site_id:"MLM",skip_reason:"MLM · CBT416197 · 美客多禁止刊登，请修改类目后重新刊登"});
@@ -202,7 +202,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
        if(body.retry_request_id){
          siteCalls++;
          assert(body.retry_request_id==="mex"&&body.retry_version===2&&body.store_id==="one"&&body.site_id==="MLM"&&!body.expected_revision,"bad site retry");
-         rejectedSite.state="pending_verify";rejectedSite.site_errors={};
+         rejectedSite.state="pending_verify";rejectedSite.site_errors={};rejectedSite.pending_ups=["U1"];
          return Response.json({site_id:"MLM",request_id:"mex",state:"pending_verify"});
        }
        retryWrites++;
@@ -246,7 +246,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  assert(!siteCalls&&!retryWrites,"cancelled site retry wrote");
  accept=true;
  flushSync(()=>button("仅补刊本站").click());
- await wait(()=>siteCalls===1&&retryBoxes().length===1&&!button("仅补刊本站"),"unknown retry exposed another write");
+ await wait(()=>siteCalls===1&&retryBoxes().length===1&&!button("仅补刊本站")&&document.body.textContent.includes("U1 · 补刊待核实"),"unknown retry exposed another write");
  accept=false;
  const enter=()=>{flushSync(()=>retryBoxes()[0].click());flushSync(()=>button("重新上架（1）").click());};
  enter();

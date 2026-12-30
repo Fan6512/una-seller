@@ -31,6 +31,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
   const [progress,setProgress]=useState("");
   const [working,setWorking]=useState(false);
   const failures=Object.entries(r.site_errors??{});
+  const canRetrySite=r.guidance==="retry_destination_only"&&!r.pending_ups?.length;
   const retry=r.state==="site_failed"&&failures.length>0;
   async function reconcile(add:boolean){
     if(working||add&&!window.confirm("确认仅补刊 "+r.store_name+" · "+r.site_id+" 的 "+failures.length+" 个失败变体？将沿用原刊登条件。"))return;
@@ -94,12 +95,13 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
         {pending&&!r.verification&&(r.checks??0)>=5&&<small>已达到自动核实上限，请手动核实结果。</small>}
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
-        {retry&&<small>{r.single_site_failure?"请核实平台结果，缺少其他成功站点的身份凭据，不能直接补刊。":"仅可按原商品版本补刊。修改商品不会解除防重保护。"}</small>}
+        {r.pending_ups?.map(id=><small key={id}>{id} · 补刊待核实，请勿重发</small>)}
+        {retry&&<small>{!canRetrySite?"请先核实补刊结果、其他站点的变体身份及原商品版本和授权。":"仅可按原商品版本补刊。修改商品不会解除防重保护。"}</small>}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>
       <td>{r.scope_current&&r.logistic_type==="remote"&&(retry||pending)&&<>
-        {retry&&!r.single_site_failure&&<Button size="compact" disabled={working} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
+        {retry&&canRetrySite&&<Button size="compact" disabled={working} onClick={()=>void reconcile(true)}>仅补刊本站</Button>}
         <Button size="compact" variant="ghost" disabled={working} onClick={()=>void reconcile(false)}>{failed?"重新提交核实":"核实结果"}</Button>
       </>}<Button size="compact" variant="ghost" aria-expanded={expanded}
         aria-controls={expanded ? detailsId : undefined} aria-label={(expanded ? "收起" : "查看") + title + "的刊登明细"}

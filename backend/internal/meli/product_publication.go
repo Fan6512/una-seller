@@ -1630,6 +1630,16 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 		return empty, ErrPublicationConflict
 	}
 	for id := range a.failures {
+		current, err := s.publicationAttempt(ctx, owner, p.ID, store, site)
+		if err != nil {
+			return empty, err
+		}
+		if current.id != request || current.retryVersion != version {
+			return empty, ErrPublicationConflict
+		}
+		if _, failed := current.failures[id]; !failed {
+			continue
+		}
 		if !slices.ContainsFunc(a.hints.Candidates, func(h publication.CreateCandidate) bool {
 			return h.SitelessUPID == id && h.ItemID == "" && h.SiteUPID == ""
 		}) {
@@ -1704,7 +1714,7 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
  WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.store_id=$3 AND a.product_revision=p.revision AND p.revision=$4
  AND p.archived_at IS NULL AND c.seller_id=a.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified'
  AND c.marketplaces=$5::jsonb AND c.access_token_ciphertext=$6 AND c.access_token_expires_at>clock_timestamp()
- AND t.listing_type_id=$7 AND t.approved_until>clock_timestamp()
+ AND t.listing_type_id=$7 AND t.approved_until>clock_timestamp() AND (`+retrySiteEligible+`)
  AND NOT EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$2 AND product_id=p.id AND publication_blocked)
  AND NOT EXISTS(SELECT FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.seller_sku=$10 AND i.verified_listing IS NOT NULL)
  FOR UPDATE OF a,t,p)

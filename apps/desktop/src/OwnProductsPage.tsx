@@ -475,7 +475,7 @@ function PublicationOptions({draft,update,save,reload,locked,error,options}:{
   </div>;
 }
 
-export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
+export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string|Record<string,string>)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
   const [open,setOpen]=useState(Boolean(complete));
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
@@ -612,9 +612,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         const expected=target.state?[target.site_id]:chartSites;
         const receipts=expected.length>1?next.site_results:[next];
         if(!receipts||receipts.length!==expected.length||!expected.every(id=>receipts.some(r=>r.site_id===id)))throw Error("回执站点不完整");
-        return receipts.map(r=>marketplaceSiteLabel(r.site_id)+" · "+(r.state==="success"?"刊登成功":
+        return Object.fromEntries(receipts.map(r=>[r.site_id,marketplaceSiteLabel(r.site_id)+" · "+(r.state==="success"?"刊登成功":
           r.state==="not_submitted"?"刊登失败 · "+r.skip_reason:r.state==="site_failed"?"站点失败，请查看刊登记录":
-          r.state==="rejected"?"未创建，需修正后再申请":r.state==="submitting"?"正在提交":"结果待核实，请勿重发")).join(" / ");
+          r.state==="rejected"?"未创建，需修正后再申请":r.state==="submitting"?"正在提交":"结果待核实，请勿重发")]));
       };
       if(batch&&createInput){
         const batch_id=crypto.randomUUID();
@@ -642,7 +642,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       if(complete){
         if(next.state==="rejected")setStaleRevision(true);
         if(target.state){
-          const verified=receipt(next);
+          const verified=receipt(next)[target.site_id];
           setMessages(old=>({...old,[selectedKey]:verified}));
           setTargets(old=>old.map(t=>key(t)===selectedKey?{...t,state:next.state}:t));
           return;
@@ -651,7 +651,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
         return;
       }
       if(next.state==="not_submitted"){
-        setMessages(old=>({...old,[selectedKey]:receipt(next)}));
+        setMessages(old=>({...old,[selectedKey]:receipt(next)[target.site_id]}));
         setUncertainTargets(old=>({...old,[selectedKey]:false}));
         return;
       }
@@ -728,11 +728,11 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       {sites.length>1&&<Checkbox label="全选" disabled={busy||loading}
         indeterminate={sites.some(t=>scope.destination.sites.includes(t.site_id))&&sites.some(t=>!scope.destination.sites.includes(t.site_id))}
         checked={sites.every(t=>scope.destination.sites.includes(t.site_id))}
-        onChange={e=>scope.change({...scope.destination,sites:e.target.checked?sites.map(t=>t.site_id):[]})}/>}
+        onChange={e=>{setRemovedSites([]);scope.change({...scope.destination,sites:e.target.checked?sites.map(t=>t.site_id):[]})}}/>}
       {sites.map(t=><Checkbox key={key(t)} label={marketplaceSiteLabel(t.site_id)} disabled={busy||loading}
         checked={scope.destination.sites.includes(t.site_id)}
-        onChange={e=>scope.change({...scope.destination,sites:e.target.checked?
-          [...scope.destination.sites,t.site_id]:scope.destination.sites.filter(id=>id!==t.site_id)})}/>)}
+        onChange={e=>{setRemovedSites([]);scope.change({...scope.destination,sites:e.target.checked?
+          [...scope.destination.sites,t.site_id]:scope.destination.sites.filter(id=>id!==t.site_id)})}}/>)}
       {staleRevision&&!scope.outcome&&<p role="alert">商品版本已失效，请返回产品库重新读取。</p>}
       {scope.outcome ? <p role="status">{scope.outcome}，请查看刊登记录。</p>
         : !loading&&scope.destination.sites.some(id=>!sites.some(t=>t.site_id===id)) ?
@@ -853,7 +853,9 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
   const [outcomes, setOutcomes] = useState<Record<string, string>>({});
   const keys=(i:number)=>(items[i].retry?["retry"]:destination.sites).map(site=>JSON.stringify([i,destination.store,site]));
   const outcome=(i:number)=>[...new Set(keys(i).map(k=>outcomes[k]).filter(Boolean))].join(" / ");
-  const report=(indices:number[],message:string)=>setOutcomes(old=>({...old,...Object.fromEntries(indices.flatMap(i=>keys(i).map(k=>[k,message])))}));
+  const report=(indices:number[],message:string|Record<string,string>)=>setOutcomes(old=>({...old,...Object.fromEntries(
+    indices.flatMap(i=>keys(i).map((k,n)=>[k,typeof message==="string"?message:items[i].retry?Object.values(message).join(" / "):message[destination.sites[n]]]))
+  )}));
   const item = items[index];
   const batchMode=items.length>1&&!item.retry;
   const [batchTargets,setBatchTargets]=useState<ProductPublicationTarget[]>([]);
@@ -938,7 +940,7 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
 
 function QueueProduct({item,mutation,complete,scope}: {
   scope?: UploadScope;
-  item:QueueItem; mutation:(start:boolean)=>boolean; complete:(message:string)=>void;
+  item:QueueItem; mutation:(start:boolean)=>boolean; complete:(message:string|Record<string,string>)=>void;
 }) {
   const [product,setProduct] = useState<OwnProduct>();
   const [error,setError] = useState("");

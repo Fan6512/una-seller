@@ -1049,7 +1049,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal("duplicate multi request accepted")
 				}
 				failed, e := s.PublicationHistory(ctx, owner, "", "site_failed", 0)
-				if e != nil || len(failed) != 1 || failed[0].SingleSiteFailure || failed[0].Site != "MLM" || failed[0].SiteErrors["U1"] != "item.invalid" {
+				if e != nil || len(failed) != 1 || failed[0].Guidance != "retry_destination_only" || failed[0].SingleSiteFailure || failed[0].Site != "MLM" || failed[0].SiteErrors["U1"] != "item.invalid" {
 					t.Fatalf("failed site history %+v %v", failed, e)
 				}
 				records, e := s.PublicationRecords(ctx, owner, p.ID)
@@ -1065,9 +1065,26 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if e != nil || got.State != want || added.Load() != 1 {
 					t.Fatalf("retry %+v %v count=%d", got, e, added.Load())
 				}
+				if scenario.name == "multi_body_rejected" {
+					rows, e := s.PublicationHistory(ctx, owner, "", "failed", 0)
+					if e != nil || len(rows) != 1 || len(rows[0].PendingUPs) != 0 || rows[0].SiteErrors["U1"] != "body.invalid_fields" {
+						t.Fatalf("body rejection %+v %v", rows, e)
+					}
+					// Simulate another variant consumed immediately before a worker crash.
+					if _, e = db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET recovery_audit=recovery_audit||'[{"action":"add_site","up":"U2"},{"action":"add_site","up":"U3"}]'::jsonb WHERE request_id=$1`, id); e != nil {
+						t.Fatal(e)
+					}
+					rows, e = s.PublicationHistory(ctx, owner, "", "failed", 0)
+					if e != nil || len(rows) != 1 || rows[0].Guidance != "verify_only" || len(rows[0].PendingUPs) != 1 || rows[0].PendingUPs[0] != "U3" || rows[0].SiteErrors["U1"] != "body.invalid_fields" {
+						t.Fatalf("mixed results %+v %v", rows, e)
+					}
+					if _, e = s.RetryPublicationSite(ctx, owner, p, store, "MLM", id, rows[0].RetryVersion); !errors.Is(e, ErrPublicationConflict) || added.Load() != 1 {
+						t.Fatalf("pending variant did not block retry %v", e)
+					}
+				}
 				if scenario.name == "multi_unknown" {
 					rows, e := s.PublicationHistory(ctx, owner, "", "failed", 0)
-					if e != nil || len(rows) != 1 || rows[0].Verification != "candidate" {
+					if e != nil || len(rows) != 1 || len(rows[0].PendingUPs) != 1 || rows[0].PendingUPs[0] != "U1" || rows[0].Verification != "candidate" {
 						t.Fatalf("unverified match %+v %v", rows, e)
 					}
 				}
