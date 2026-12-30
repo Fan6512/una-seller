@@ -244,6 +244,8 @@
 
 **PUB-05B · 第十二批（开发分支，未上线）** 单商品上传、商品编辑器刊登和确认未创建后的重新刊登统一提交现有后台队列，按商品和站点自动刷新刊登记录。队列保存商品修订、店铺文案规则、手选尺码表和保修设置，沿用过期租约恢复及发送前防重。后台仍需启用 `MELI_PUBLICATION_WORKER_ENABLED=1`。新建 UP 可由平台决定保修，或明确选择无保修、卖家保修、厂家保修，后两种按天填写期限；保修随各变体的 [sale_terms](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt) 提交。追加站点使用原 UP 并沿用官方追加请求字段。后台对应用店铺规则后的标题和描述检查 ERP 上限及 [CBT 类目文案限制](https://global-selling.mercadolibre.com/devsite/en_us/validations-cbt/category-predictor)，按失败站点记录字段、字数和上限。隔离 PostgreSQL、模拟平台和桌面浏览器回归验证；真实店铺待 CBT-02。
 
+**PUB-05B · 第十三批（开发分支，未上线）** 手动同步和查看保留整组等效尺码。复制和新建按 [官方领域技术规格](https://global-selling.mercadolibre.com/devsite/api-docs/first-steps) 的 `multivalued` 标签编辑多个列表值，上传前校验官方选项、必填和重复值。刊登仍逐商品或变体手动选择尺码表和尺码行。后端按 [UP 尺码表关联规则](https://global-selling.mercadolibre.com/devsite/en_us/price-discount/user-products-with-a-size-chart) 核对站点、主尺码和所选行，商品的等效尺码可以匹配该行中的任一对应值。模拟平台和隔离 PostgreSQL 验证通过，真实店铺待 CBT-02。
+
 ### 4.5 订单、物流与财务（11）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |

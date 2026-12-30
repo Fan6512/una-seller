@@ -15,6 +15,9 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
   const focused=catalog?.charts.find(c=>c.id===(view||selection?.id));
   const selected=catalog?.charts.find(c=>c.id===selection?.id);
   const fields=catalog?.fields??[];
+  const multi=(field:ChartCatalog["fields"][number],main?:string)=>
+    field.value_type==="list"&&field.tags?.includes("multivalued")&&field.id!==main&&field.id!=="SIZE";
+  const valueText=(v:{id?:string;name:string})=>v.name||v.id;
   const title=(c:SizeChart)=>c.names?.CBT||Object.values(c.names??{})[0]||c.id;
   const variants=product.listing_fields.variants;
   const items=variants?.length?variants.map(v=>({key:v.variant_id??"",sku:v.seller_sku})):[{key:"single",sku:product.listing_fields.seller_sku}];
@@ -42,10 +45,19 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
   };
   const start=(source?:SizeChart)=>{
     const rows=source?.rows?.map(row=>{
-      const result:Record<string,string>={};
+      const result:ChartDraft["rows"][number]={};
       for(const field of fields){
-        const v=row.attributes?.find(a=>a.id===field.id)?.values?.[0];
-        if(!v)continue;
+        const values=row.attributes?.find(a=>a.id===field.id)?.values??[];
+        if(multi(field,source?.main_attribute_id)){
+          result[field.id]=values.map(v=>{
+            if(v.id)return v.id;
+            const options=field.values?.filter(option=>option.id&&option.name===v.name);
+            return options?.length===1?(options[0].id??v.name):v.name;
+          });
+          continue;
+        }
+        const [v]=values;
+        if(!v||values.length!==1)continue;
         result[field.id]=field.value_type==="list"?v.id??"":v.struct?
           v.struct.unit===field.default_unit_id?String(v.struct.number):"":v.name;
       }
@@ -74,10 +86,10 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
         {catalog.charts.map(c=><option key={c.id} value={c.id}>{title(c)} · {c.type==="SPECIFIC"?"店铺":"品牌"} · {c.id}</option>)}
       </select></label>
       {focused&&<>
-        <p>主尺码 {focused.main_attribute_id} · {focused.measure_type} · {focused.attributes?.map(a=>a.values?.map(v=>v.name).join("/")).join(" · ")}</p>
+        <p>主尺码 {focused.main_attribute_id} · {focused.measure_type} · {focused.attributes?.map(a=>a.values?.map(valueText).join(" / ")).join(" · ")}</p>
         <div className="up-chart-scroll"><table><thead><tr><th>尺码行</th><th>适用站点</th><th>属性与测量值</th></tr></thead>
           <tbody>{focused.rows?.map(row=><tr key={row.id}><td>{row.id}</td><td>{row.sites?.join("、")}</td>
-            <td>{row.attributes?.map(a=>a.id+" "+a.values?.map(v=>v.name).join("/")).join(" · ")}</td></tr>)}</tbody>
+            <td>{row.attributes?.map(a=>a.id+" "+a.values?.map(valueText).join(" / ")).join(" · ")}</td></tr>)}</tbody>
         </table></div>
         <div className="up-actions">
           <Button variant="secondary" disabled={!focused.main_attribute_id||!focused.rows?.length||focused===selected} onClick={()=>change({...state,selection:{id:focused.id,rows:{}},notice:""})}>使用此表</Button>
@@ -90,7 +102,13 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
           <select aria-label={"尺码行 "+sku} value={selection.rows[key]??""} disabled={!key}
             onChange={e=>change({...state,selection:{id:selected.id,rows:{...selection.rows,[key]:e.target.value}}})}>
             <option value="">手动选择尺码行</option>
-            {selected.rows.map(r=><option key={r.id} value={r.id} disabled={!!r.sites?.length&&sites.some(s=>!r.sites?.includes(s))}>{r.attributes?.find(a=>a.id==="SIZE")?.values[0]?.name} · {r.id}</option>)}
+            {selected.rows.map(r=>{
+              const size=r.attributes?.find(a=>a.id==="SIZE")?.values?.map(valueText).join(" / ");
+              const equivalents=r.attributes?.find(a=>a.id==="FILTRABLE_SIZE")?.values?.map(valueText).join(" / ");
+              return <option key={r.id} value={r.id} disabled={!!r.sites?.length&&sites.some(s=>!r.sites?.includes(s))}>
+                {size}{equivalents?"（"+equivalents+"）":""} · {r.id}
+              </option>;
+            })}
           </select>
         </label>)}
       </>}
@@ -109,9 +127,20 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
             {columns.filter(f=>f.tags?.includes("main_attribute_candidate")).map(f=><option key={f.id} value={f.id}>{f.name||f.id}</option>)}
           </select></label>
         </div>
-        <div className="up-chart-scroll"><table><thead><tr>{columns.map(f=><th key={f.id}>{f.name||f.id} {f.default_unit_id}{f.tags?.includes("required")||f.id===draft.main||f.id==="SIZE"?" *":""}</th>)}<th>操作</th></tr></thead>
+        <div className="up-chart-scroll"><table><thead><tr>{columns.map(f=><th key={f.id}>{f.name||f.id} {f.default_unit_id}{multi(f,draft.main)?"（可多选）":""}{f.tags?.includes("required")||f.id===draft.main||f.id==="SIZE"?" *":""}</th>)}<th>操作</th></tr></thead>
           <tbody>{draft.rows.map((row,i)=><tr key={i}>{columns.map(f=>{
-            const props={"aria-label":f.id+" "+(i+1),value:row[f.id]??"",onChange:(e:React.ChangeEvent<HTMLInputElement|HTMLSelectElement>)=>update({rows:draft.rows.map((r,j)=>j===i?{...r,[f.id]:e.target.value}:r)})};
+            const label=f.id+" "+(i+1);
+            const cell=row[f.id]??"";
+            const setCell=(value:string|string[])=>update({rows:draft.rows.map((r,j)=>j===i?{...r,[f.id]:value}:r)});
+            if(multi(f,draft.main)){
+              const values=Array.isArray(cell)?cell:cell?[cell]:[];
+              return <td key={f.id}><select multiple size={4} aria-label={label} value={values}
+                onChange={e=>setCell(Array.from(e.currentTarget.selectedOptions,o=>o.value))}>
+                {values.filter(id=>!f.values?.some(v=>v.id===id)).map(id=><option key={id} value={id}>{id}（已失效）</option>)}
+                {f.values?.map(v=><option key={v.id} value={v.id}>{valueText(v)}</option>)}
+              </select></td>;
+            }
+            const props={"aria-label":label,value:Array.isArray(cell)?cell.join(" / "):cell,onChange:(e:React.ChangeEvent<HTMLInputElement|HTMLSelectElement>)=>setCell(e.target.value)};
             return <td key={f.id}>{f.value_type==="list"?<select {...props}><option value="">请选择</option>
               {f.values?.map(v=><option key={v.id} value={v.id}>{v.name}</option>)}</select>:<input {...props}/>}</td>;
           })}<td><Button variant="ghost" disabled={draft.rows.length===1} onClick={()=>update({rows:draft.rows.filter((_,j)=>i!==j)})}>移除</Button></td></tr>)}</tbody>

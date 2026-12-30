@@ -16,7 +16,7 @@ import (
 
 func TestSizeChartNameAndDerivedSize(t *testing.T) {
 	c := ChartCatalog{Headers: []chartAttr{{"BRAND", []chartValue{{Name: "Test"}}}, {"GENDER", []chartValue{{ID: "3"}}}}, Fields: []chartField{{ID: "SIZE", Type: "string", Tags: []string{"required"}}, {ID: "LOCAL", Type: "string", Tags: []string{"main_attribute_candidate"}}}}
-	d := ChartDraft{Name: "Tabela 42", Main: "LOCAL", Measure: "BODY_MEASURE", Rows: []map[string]string{{"LOCAL": "42"}}}
+	d := ChartDraft{Name: "Tabela 42", Main: "LOCAL", Measure: "BODY_MEASURE", Rows: []map[string]chartDraftCell{{"LOCAL": {"42"}}}}
 	body, err := c.payload(d, []string{"MLB"})
 	if err != nil || chartCell(body["rows"].([]chartRow)[0].Attributes, "SIZE").Name != "42" {
 		t.Fatalf("derived size: %v", err)
@@ -60,12 +60,12 @@ func TestSizeCharts(t *testing.T) {
 			if r.URL.Query().Get("section") != "grids" || !strings.Contains(string(b), "GENDER") {
 				t.Error("missing filters")
 			}
-			fmt.Fprint(w, `{"input":{"groups":[{"components":[{"component":"GRID","ui_config":{"max_allowed":5},"components":[{"attributes":[{"id":"SIZE","value_type":"string","tags":["main_attribute_candidate"]},{"id":"WAIST","value_type":"number_unit","default_unit_id":"cm","tags":["required","BODY_MEASURE"]},{"id":"FIT","value_type":"list","tags":["required"],"values":[{"id":"67","name":"M"}]}]}]}]}]}}`)
+			fmt.Fprint(w, `{"input":{"groups":[{"components":[{"component":"GRID","ui_config":{"max_allowed":5},"components":[{"attributes":[{"id":"SIZE","value_type":"string","tags":["main_attribute_candidate"]},{"id":"WAIST","value_type":"number_unit","default_unit_id":"cm","tags":["required","BODY_MEASURE"]},{"id":"FIT","value_type":"list","tags":["required"],"values":[{"id":"67","name":"M"}]},{"id":"FILTRABLE_SIZE","value_type":"list","tags":["required","multivalued"],"values":[{"id":"10","name":"S"},{"id":"11","name":"M"}]}]}]}]}]}}`)
 		case "/catalog/charts/search":
 			if !strings.Contains(string(b), `"seller_id":`+seller) || !strings.Contains(string(b), `"domain_id":"PANTS"`) {
 				t.Error("invalid search")
 			}
-			fmt.Fprintf(w, `{"paging":{"total":2},"charts":[{"id":"67","main_attribute_id":"SIZE","site_id":"CBT","domain_id":"PANTS","seller_id":%s,"type":"SPECIFIC","attributes":[{"id":"GENDER","values":[{"id":"3","name":"Woman"}]}],"names":{"CBT":"Pants"},"rows":[{"id":"67:1","sites":["CBT","MLB"],"attributes":[{"id":"SIZE","values":[{"name":"M"}]}]},{"id":"67:2","sites":["MLB"],"attributes":[{"id":"SIZE","values":[{"name":"L"}]}]}]},{"id":"99","site_id":"CBT","domain_id":"PANTS","seller_id":999,"type":"SPECIFIC","attributes":[{"id":"GENDER","values":[{"id":"3"}]}]}]}`, seller)
+			fmt.Fprintf(w, `{"paging":{"total":2},"charts":[{"id":"67","main_attribute_id":"SIZE","site_id":"CBT","domain_id":"PANTS","seller_id":%s,"type":"SPECIFIC","attributes":[{"id":"GENDER","values":[{"id":"3","name":"Woman"}]}],"names":{"CBT":"Pants"},"rows":[{"id":"67:1","sites":["CBT","MLB"],"attributes":[{"id":"SIZE","values":[{"name":"M"}]},{"id":"FILTRABLE_SIZE","values":[{"id":"10","name":"S"},{"id":"11","name":"M"}]}]},{"id":"67:2","sites":["MLB"],"attributes":[{"id":"SIZE","values":[{"name":"L"}]},{"id":"FILTRABLE_SIZE","values":[{"id":"99","name":"L"}]}]}]},{"id":"99","site_id":"CBT","domain_id":"PANTS","seller_id":999,"type":"SPECIFIC","attributes":[{"id":"GENDER","values":[{"id":"3"}]}]}]}`, seller)
 		case "/catalog/charts":
 			creates.Add(1)
 			for _, status := range []int{401, 403, 429} {
@@ -78,7 +78,7 @@ func TestSizeCharts(t *testing.T) {
 				w.WriteHeader(503)
 				return
 			}
-			for _, want := range []string{`"MLB":"New"`, `"CBT":"New"`, `"name":"48 cm"`, `"struct":{"number":48,"unit":"cm"}`, `"id":"67","name":"M"`, `"id":"BRAND"`} {
+			for _, want := range []string{`"MLB":"New"`, `"CBT":"New"`, `"name":"48 cm"`, `"struct":{"number":48,"unit":"cm"}`, `"id":"67","name":"M"`, `"id":"FILTRABLE_SIZE","values":[{"id":"10","name":"S"},{"id":"11","name":"M"}]`, `"id":"BRAND"`} {
 				if !strings.Contains(string(b), want) {
 					t.Errorf("missing %s: %s", want, b)
 				}
@@ -89,7 +89,7 @@ func TestSizeCharts(t *testing.T) {
 			w.WriteHeader(201)
 			fmt.Fprint(w, `{"id":"123"}`)
 		case "/categories/CBT123/attributes":
-			fmt.Fprint(w, `[{"id":"SIZE_GRID_ID","tags":{"size_grid_required":true}},{"id":"SIZE","hierarchy":"CHILD_PK"},{"id":"BRAND","value_type":"string"},{"id":"ITEM_CONDITION","value_type":"list","values":[{"id":"2230284","name":"New"}]},{"id":"GENDER","value_type":"list","values":[{"id":"3","name":"Woman"}]}]`)
+			fmt.Fprint(w, `[{"id":"SIZE_GRID_ID","tags":{"size_grid_required":true}},{"id":"SIZE","hierarchy":"CHILD_PK"},{"id":"FILTRABLE_SIZE","value_type":"list","hierarchy":"CHILD_PK","values":[{"id":"10","name":"S"},{"id":"11","name":"M"},{"id":"99","name":"L"}]},{"id":"BRAND","value_type":"string"},{"id":"ITEM_CONDITION","value_type":"list","values":[{"id":"2230284","name":"New"}]},{"id":"GENDER","value_type":"list","values":[{"id":"3","name":"Woman"}]}]`)
 		case "/categories/CBT123/technical_specs/input":
 			fmt.Fprint(w, `{"groups":[{"components":[{"component":"SIZE_GRID","attributes":[{"id":"SIZE","tags":["variation_attribute"]}]}]}]}`)
 		default:
@@ -103,10 +103,23 @@ func TestSizeCharts(t *testing.T) {
 		{CategoryID: "CBT123", ID: "GENDER", ValueID: "3", Value: "Woman"}, {CategoryID: "CBT123", ID: "BRAND", Value: "Example"}, {CategoryID: "CBT123", ID: "ITEM_CONDITION", ValueID: "2230284", Value: "New"}}}
 	in := ChartRequest{Revision: p.Revision, Store: store, Sites: []string{"MLB"}}
 	c, e := s.ProductCharts(ctx, owner, p, in)
-	if e != nil || len(c.Charts) != 1 || len(c.Fields) != 3 || creates.Load() != 0 {
+	if e != nil || len(c.Charts) != 1 || len(c.Fields) != 4 || creates.Load() != 0 {
 		t.Fatalf("sync %+v %v", c, e)
 	}
+	values := chartCellValues(c.Charts[0].Rows[0].Attributes, "FILTRABLE_SIZE")
+	if len(values) != 2 || values[1].ID != "11" {
+		t.Fatalf("sync lost equivalent sizes: %+v", values)
+	}
 	sel := ChartSelection{ID: "67", Rows: map[string]string{"single": "67:1"}}
+	fields := p.ListingFields
+	fields.CategoryAttributes = &[]collections.ListingCategoryAttribute{{CategoryID: "CBT123", ID: "FILTRABLE_SIZE", ValueID: "11", Value: "M"}}
+	if sizes, err := c.bind(fields, "MLB", sel); err != nil || sizes["single"] != "M" {
+		t.Fatalf("second equivalent must validate without changing the row label: %v %v", sizes, err)
+	}
+	(*fields.CategoryAttributes)[0].ValueID = "99"
+	if _, err := c.bind(fields, "MLB", sel); err == nil || !strings.Contains(err.Error(), "FILTRABLE_SIZE") {
+		t.Fatalf("size outside the selected row: %v", err)
+	}
 	if _, e = c.bind(p.ListingFields, "MLM", sel); e == nil {
 		t.Fatal("wrong site")
 	}
@@ -117,8 +130,16 @@ func TestSizeCharts(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	prepared, e := s.prepareProductPublication(withStoreActionScope(ctx, owner, store, storePublish, false), auth, p.ListingFields, PublicationConfirmation{Chart: &sel, TitleMode: publication.PlatformAuto, Site: "MLB"}, publicationApproval{listingType: "gold_pro", pictures: publicationPictures{"single": {"picture"}}})
-	if e != nil || !strings.Contains(string(prepared.Body), `"value_id":"67:1"`) || !json.Valid(prepared.Body) {
+	*fields.CategoryAttributes = append(*fields.CategoryAttributes, (*p.ListingFields.CategoryAttributes)...)
+	scope := withStoreActionScope(ctx, owner, store, storePublish, false)
+	confirmation := PublicationConfirmation{Chart: &sel, TitleMode: publication.PlatformAuto, Site: "MLB"}
+	approval := publicationApproval{listingType: "gold_pro", pictures: publicationPictures{"single": {"picture"}}}
+	if _, err := s.prepareProductPublication(scope, auth, fields, confirmation, approval); err == nil || !strings.Contains(err.Error(), "FILTRABLE_SIZE") {
+		t.Fatalf("publication should reject an equivalence outside the selected row: %v", err)
+	}
+	(*fields.CategoryAttributes)[0].ValueID = "11"
+	prepared, e := s.prepareProductPublication(scope, auth, fields, confirmation, approval)
+	if e != nil || !strings.Contains(string(prepared.Body), `"value_id":"67:1"`) || !strings.Contains(string(prepared.Body), `"id":"FILTRABLE_SIZE"`) || !json.Valid(prepared.Body) {
 		t.Fatalf("missing wire row %v %s", e, prepared.Body)
 	}
 	bindings, err := requestedChartBindings(prepared.Body)
@@ -135,7 +156,13 @@ func TestSizeCharts(t *testing.T) {
 	}
 	family := p.ListingFields
 	family.VariantIdentityVersion = 1
-	family.Variants = &[]collections.ListingVariant{{VariantID: "red", SellerSKU: "R", AvailableQuantity: &q, TargetNetProceedsUSD: &net}, {VariantID: "blue", SellerSKU: "B", AvailableQuantity: &q, TargetNetProceedsUSD: &net}}
+	family.Variants = &[]collections.ListingVariant{{
+		VariantID: "red", SellerSKU: "R", AvailableQuantity: &q, TargetNetProceedsUSD: &net,
+		CategoryAttributes: &[]collections.ListingCategoryAttribute{{CategoryID: "CBT123", ID: "FILTRABLE_SIZE", ValueID: "11", Value: "M"}},
+	}, {
+		VariantID: "blue", SellerSKU: "B", AvailableQuantity: &q, TargetNetProceedsUSD: &net,
+		CategoryAttributes: &[]collections.ListingCategoryAttribute{{CategoryID: "CBT123", ID: "FILTRABLE_SIZE", ValueID: "99", Value: "L"}},
+	}}
 	mapping := ChartSelection{ID: "67", Rows: map[string]string{"red": "67:1"}}
 	if _, err := c.bind(family, "MLB", mapping); err == nil {
 		t.Fatal("guessed second variant")
@@ -149,11 +176,25 @@ func TestSizeCharts(t *testing.T) {
 	if err != nil || bindings["R"].row != "67:1" || bindings["B"].row != "67:2" {
 		t.Fatal("family", bindings, err)
 	}
-	in.Create = &ChartDraft{Name: "New", Main: "SIZE", Measure: "BODY_MEASURE", Rows: []map[string]string{{"SIZE": "M", "WAIST": "48", "FIT": "M"}}}
+	in.Create = &ChartDraft{}
+	if err := json.Unmarshal([]byte(`{"name":"New","main":"SIZE","measure":"BODY_MEASURE","rows":[{"SIZE":"M","WAIST":"48","FIT":"M","FILTRABLE_SIZE":["10","11"]}]}`), in.Create); err != nil {
+		t.Fatal(err)
+	}
 	if _, e = s.ProductCharts(ctx, owner, p, in); e == nil || creates.Load() != 0 {
 		t.Fatal("list name accepted")
 	}
-	in.Create.Rows[0]["FIT"] = "67"
+	in.Create.Rows[0]["FIT"] = chartDraftCell{"67", "67"}
+	if _, e = s.ProductCharts(ctx, owner, p, in); e == nil || creates.Load() != 0 {
+		t.Fatal("multiple values accepted for a single-value field")
+	}
+	in.Create.Rows[0]["FIT"] = chartDraftCell{"67"}
+	for _, invalid := range []chartDraftCell{{"10", "10"}, {"10", "99"}, {}} {
+		in.Create.Rows[0]["FILTRABLE_SIZE"] = invalid
+		if _, e = s.ProductCharts(ctx, owner, p, in); e == nil || creates.Load() != 0 {
+			t.Fatalf("invalid equivalences accepted: %v", invalid)
+		}
+	}
+	in.Create.Rows[0]["FILTRABLE_SIZE"] = chartDraftCell{"10", "11"}
 	c, e = s.ProductCharts(ctx, owner, p, in)
 	if e != nil || c.Created != "123" {
 		t.Fatalf("upload %+v %v", c, e)
