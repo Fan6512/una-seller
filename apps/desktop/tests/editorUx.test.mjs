@@ -266,7 +266,8 @@ test("dirty workbench navigation offers save, discard, cancel, and intercepts Ta
   assert.match(app,/workspaceTab === "groups" && state\.groupDirty/);
   const leaveFinish=app.slice(app.indexOf("const finishPendingLeave"),app.indexOf("const cancelPendingLeave"));
   assert.match(leaveFinish,/if \(workspaceTab === "inbox"\) updateDraftDirty\(false\)/);
-  assert.match(leaveFinish,/else if \(workspaceTab === "products"\) updateOwnDirty\(false\)/);
+  assert.match(app,/const editingOwn=section==="history"\|\|workspaceTab==="products"/);
+  assert.match(leaveFinish,/if \(editingOwn\) updateOwnDirty\(false\)/);
   assert.match(leaveFinish,/else updateGroupDirty\(false\)/);
   assert.ok(leaveFinish.indexOf("leaveGuard.take(saved)")<leaveFinish.indexOf("intent.run()"),
     "the synchronous leave gate must reset before running the pending close/navigation action");
@@ -1118,6 +1119,10 @@ let writes=0,creates=0,reads=0,dirty=false,lastBody=null,recoveryPhase=0,success
 window.fetch=async(path,options={})=>{
   const url=new URL(path,location.href);
   if(url.pathname==="/api/v1/products")return Response.json({items:[record]});
+  if(url.pathname==="/api/v1/account/publication-rules"&&options.method==="GET"){
+    const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
+    return Response.json({revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}});
+  }
   if(url.pathname==="/api/v1/products/own-incomplete"){
     if(options.method==="PUT"){
       writes++;lastBody=JSON.parse(options.body);
@@ -1194,7 +1199,7 @@ const run=async()=>{
   check(findButton("确认刊登").disabled,"same store unknown reservation not blocked");
   check(document.body.textContent.includes("刊登失败：缺少葡语站点标题"),"original site reason lost");
   selectTarget("b:MLB");
-  check(!findButton("确认刊登").disabled,"unrelated store incorrectly blocked");
+  await waitFor(()=>!findButton("确认刊登").disabled,"unrelated store incorrectly blocked");
   click("确认刊登");
   await waitFor(()=>document.body.textContent.includes("刊登失败：缺少类目"),"unrelated store reason");
   check(creates===3,"unexpected replay count "+creates);
