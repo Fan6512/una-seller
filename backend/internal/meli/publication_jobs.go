@@ -163,7 +163,7 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		return ErrPublicationConflict
 	}
 	in := b.Settings
-	if len(in.Sites) < 1 || len(in.Sites) > 5 || in.Site != "" || in.Chart != nil || in.Revision != 0 || in.AllowPartial || in.RulesRevision < 0 || (in.TitleMode != publication.PlatformAuto && in.TitleMode != publication.Localized) {
+	if len(in.Sites) < 1 || len(in.Sites) > 5 || in.Site != "" || in.Chart != nil || in.Revision != 0 || in.AllowPartial || !in.Warranty.Valid() || in.RulesRevision < 0 || (in.TitleMode != publication.PlatformAuto && in.TitleMode != publication.Localized) {
 		return ErrPublicationConflict
 	}
 	var frozen StorePublicationRules
@@ -368,11 +368,18 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 		}
 		if len(create) > 0 && source != "" {
 			for _, site := range create {
+				if in.Warranty != nil {
+					reasons[site] = "追加站点请将保修设为由平台决定，再重新提交"
+					continue
+				}
 				in.Site = site
 				in.Sites = []string{site}
 				in.source = source
-				if _, err = s.SubmitPublication(ctx, owner, p, in); err != nil {
+				result, err := s.SubmitPublication(ctx, owner, p, in)
+				if err != nil {
 					reasons[site] = explain(err)
+				} else if result.SkipReason != "" {
+					reasons[site] = result.SkipReason
 				}
 			}
 		} else if len(create) > 0 {

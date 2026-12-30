@@ -148,6 +148,7 @@ const publicationReasons:Record<string,string>={
     "item.attribute.product_identifier.invalid_by_domain_catalog":"条码与类目不匹配，请核对 GTIN 和商品分类",
     "item.pictures.max":"图片数量超过类目上限，请减少图片",
     "item.title.empty":"标题为空，请填写标题",
+    "item.title.length.invalid":"平台拒绝标题长度，请检查类目上限及店铺标题规则",
     "item.category_id.invalid":"类目无效，请重新选择目标站点类目",
     "invalid.title.gender":"标题与性别属性不一致，请核对标题和属性",
     "item.size_chart_resolution.domain_chart_mismatch":"尺码表与商品类目不匹配，请重新选择尺码表",

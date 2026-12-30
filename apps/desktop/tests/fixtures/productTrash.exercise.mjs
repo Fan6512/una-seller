@@ -19,6 +19,24 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
     created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z"});
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
+    if(u.pathname.endsWith("/publication-batches")&&options.method==="POST"){
+      const {batch_id,settings,items}=JSON.parse(options.body);
+      assert(items.length===1&&items[0].product_id===id&&items[0].expected_revision===revision,"single item not queued");
+      const reply=()=>Response.json({batch_id});
+      if(!document.querySelector(".up-page")){
+        publishRequests++;return new Promise(resolve=>{completePublish=()=>resolve(reply())});
+      }
+      if(settings.store_id==="extra"){
+        assert(settings.site_ids.join()==="MLM"&&!settings.warranty,"sent already published site or warranty");
+        additions.push(settings.site_ids[0]);
+      }else{
+        assert(settings.rules_revision===1&&settings.stock_override===0&&settings.brand_override==="TestBrand"&&!settings.rules,"wrong temporary overrides");
+        assert(settings.warranty?.type==="seller"&&settings.warranty.days===90,"warranty not queued");
+        assert(items[0].chart?.id==="67"&&items[0].chart.rows.single==="67:1","manual chart missing");
+        pageWrites.push([settings.store_id,...settings.site_ids]);
+      }
+      return reply();
+    }
     if(u.pathname.endsWith("/size-charts")){
       const data=JSON.parse(options.body);
       chartRequests.push(data);
@@ -65,23 +83,9 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
         {store_id:"second",store_name:"Other",site_id:"MLB",listing_type_id:"gold_pro",state:"pending_verify"},
         {store_id:"second",store_name:"Other",site_id:"MLC",listing_type_id:"gold_pro",state:"pending_verify"}
       ],records:[]});
-      if (document.querySelector(".up-page")) {
-        const body=JSON.parse(options.body);
-        if(body.store_id==="extra"){
-          assert(!body.verify&&body.site_id==="MLM"&&!body.site_ids,"sent already published site");
-          additions.push(body.site_id);
-          return Response.json({site_id:"MLM",state:"success",variants:[],pending:[]});
-        }
-        if(body.verify){
-          assert(body.store_id==="second"&&body.site_id==="MLC"&&!body.site_ids,"readback sent a create or wrong destination");
-          return Response.json({site_id:"MLC",state:"success",variants:[],pending:[]});
-        }
-        assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
-        assert(body.chart?.id==="67"&&body.chart.rows.single==="67:1","manual chart missing");
-        pageWrites.push([body.store_id,...body.site_ids]);
-        return Response.json({site_id:"MLB",state:"success",site_results:[{site_id:"MLB",state:"success"},{site_id:"MLM",state:"site_failed"}]});
-      }
-      publishRequests++;return new Promise(resolve=>{completePublish=()=>resolve(Response.json({site_id:"MLB",state:"success",variants:[],pending:[]}))});
+      const body=JSON.parse(options.body);
+      assert(body.verify&&body.store_id==="second"&&body.site_id==="MLC"&&!body.site_ids,"direct create sent or wrong readback destination");
+      return Response.json({site_id:"MLC",state:"success",variants:[],pending:[]});
     }
     throw Error("unexpected product test request: "+u.pathname);
   };
@@ -170,20 +174,26 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   flushSync(()=>button("使用此表").click());
   assert(!chartField("尺码行 SKU").value&&button("确认上传").disabled,"auto row");
   pick("尺码行 SKU","67:1");
+  const warranty=()=>[...document.querySelectorAll("select")].find(el=>el.options[0]?.text==="由平台决定");
+  const setWarranty=value=>flushSync(()=>{warranty().value=value;warranty().dispatchEvent(new Event("change",{bubbles:true}));});
+  setWarranty("seller");
+  assert(button("确认上传").disabled,"missing warranty duration accepted");
+  const days=[...document.querySelectorAll("label")].find(el=>el.textContent==="保修天数").querySelector("input");
+  flushSync(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(days,"90");days.dispatchEvent(new Event("input",{bubbles:true}));});
   choose("second");
   assert(!chartField("查看尺码表"),"cross-store selection");
   choose("fixture");
   assert(chartField("尺码行 SKU").value==="67:1"&&chartRequests.length===4,"lost selection");
   flushSync(()=>sites()[2].click());
   flushSync(()=>button("确认上传").click());
-  await wait(()=>document.querySelector(".up-page")?.textContent.includes("刊登成功"),"page receipt missing");
-  assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&document.body.textContent.includes("站点失败")&&!button("确认上传"),"wrong destination or duplicate write enabled");
+  await wait(()=>document.querySelector(".up-page")?.textContent.includes("已提交后台"),"queue receipt missing");
+  assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&!button("确认上传"),"wrong destination or duplicate write enabled");
   flushSync(()=>sites()[2].click());
-  assert(document.body.textContent.includes("刊登成功")&&!document.body.textContent.includes("站点失败"),"other site receipt leaked");
+  assert(document.body.textContent.includes("已提交后台")&&!button("确认上传"),"queued destination lost");
   flushSync(()=>sites()[2].click());
-  assert(document.body.textContent.includes("站点失败")&&pageWrites.length===1,"receipt lost or resent");
+  assert(document.body.textContent.includes("已提交后台")&&pageWrites.length===1,"receipt lost or resent");
   choose("second");
-  assert(button("读取官方结果")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
+  assert(button("读取官方结果")&&!document.querySelector(".up-page").textContent.includes("已提交后台"),"receipt leaked across stores");
   flushSync(()=>sites()[1].click());
   flushSync(()=>sites()[2].click());
   flushSync(()=>sites()[1].click());
@@ -193,6 +203,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   choose("fixture");
   assert(!button("确认上传")&&pageWrites.length===1,"same-store retry enabled");
   choose("extra");
+  setWarranty("");
   assert(sites().length===1&&!sites()[0].checked,"already listed site selected");
   flushSync(()=>sites()[0].click());
   await wait(()=>button("确认上传")&&!button("确认上传").disabled,"new destination blocked");

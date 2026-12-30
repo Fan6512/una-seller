@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type TitleMode string
@@ -52,8 +53,14 @@ func titleOK(s string, max int) bool {
 
 // ValidateEnglishCopy is the target-independent publication copy requirement.
 func ValidateEnglishCopy(title, description string) error {
+	if n := utf8.RuneCountInString(title); n > 500 {
+		return fmt.Errorf("英文家族名称已达 %d 字，最多 500 字", n)
+	}
+	if n := utf8.RuneCountInString(description); n > 20000 {
+		return fmt.Errorf("英文描述已达 %d 字，最多 20000 字", n)
+	}
 	if !titleOK(title, 500) || !textOK(description, 20000) {
-		return fmt.Errorf("English family name and description are required")
+		return fmt.Errorf("请填写有效的英文家族名称和描述")
 	}
 	return nil
 }
@@ -68,14 +75,32 @@ func (c Copy) validate() error {
 			return fmt.Errorf("automatic copy must not include site overrides")
 		}
 	case Localized:
+		if err := c.ValidateCategoryLimits(60, 20000); err != nil {
+			return err
+		}
 		if !titleOK(c.SiteFamilyName, 60) {
-			return fmt.Errorf("localized family name is required and must not exceed 60 characters")
+			return fmt.Errorf("请填写有效的站点标题")
 		}
 		if c.SiteDescription != "" && !textOK(c.SiteDescription, 20000) {
-			return fmt.Errorf("invalid localized description")
+			return fmt.Errorf("站点描述包含无效字符")
 		}
 	default:
 		return fmt.Errorf("publication title mode must be explicitly selected")
+	}
+	return nil
+}
+
+func (c Copy) ValidateCategoryLimits(title, description int) error {
+	if n := utf8.RuneCountInString(c.SiteFamilyName); title > 0 && n > title {
+		return fmt.Errorf("站点标题已达 %d 字，最多 %d 字", n, title)
+	}
+	if description > 0 {
+		if n := utf8.RuneCountInString(c.Description); n > description {
+			return fmt.Errorf("英文描述已达 %d 字，类目最多允许 %d 字", n, description)
+		}
+		if n := utf8.RuneCountInString(c.SiteDescription); n > description {
+			return fmt.Errorf("站点描述已达 %d 字，类目最多允许 %d 字", n, description)
+		}
 	}
 	return nil
 }
