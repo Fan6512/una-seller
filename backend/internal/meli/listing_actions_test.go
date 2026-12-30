@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestListingActionScope(t *testing.T) {
@@ -397,5 +398,95 @@ func TestListingActionScopedReceipt(t *testing.T) {
 				t.Fatalf("refusal=%q requests=%d", refusal, count.Load())
 			}
 		})
+	}
+}
+
+func TestListingActionDispatchFencePostgres(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx := t.Context()
+	s.cfg.ListingActionsEnabled = true
+	var parent string
+	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET read_only_protection=false,publication_enabled=true,access_token_expires_at=now()+interval '1 hour' WHERE id=$1 RETURNING seller_id`, store).Scan(&parent); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+ VALUES($1,'MLB','remote','MLB1','{"id":"MLB1","site_id":"MLB","seller_id":987654,"status":"paused","user_product_id":"MLBU1","siteless_user_product_id":"U1"}')`, store); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec(context.Background(), "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
+
+	entered, release := make(chan struct{}), make(chan struct{})
+	var puts, gets atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/marketplace/items/MLB1":
+			gets.Add(1)
+			fmt.Fprint(w, `{"id":"MLB1","site_id":"MLB","seller_id":987654,"user_product_id":"MLBU1","siteless_user_product_id":"U1","user_logistic_type":"remote","status":"paused"}`)
+		case "/marketplace/user-products/U1/mapping":
+			fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U1","site_items":[{"item_id":"MLB1","site_id":"MLB","logistic_type":"remote"}]}]`, parent)
+		case "/global/user-products/U1":
+			if r.Method != http.MethodPut || puts.Add(1) != 1 {
+				t.Error("unexpected or repeated dispatch")
+				return
+			}
+			close(entered)
+			<-release
+			fmt.Fprint(w, `{"id":"U1","success":true}`)
+		default:
+			t.Errorf("unexpected fixture route %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	s.apiURL = server.URL
+	a := ListingAction{Site: "MLB", Logistic: "remote", Confirm: "item", Kind: "pause", Request: "aaaaaaaa-1234-4000-8000-000000000001"}
+	verify := a
+	verify.Kind = "verify"
+	b := a
+	b.Kind, b.Request = "resume", "aaaaaaaa-1234-4000-8000-000000000002"
+	done := make(chan ListingActionResult, 1)
+	go func() { done <- s.ApplyListingAction(ctx, owner, store, "MLB1", a) }()
+	var released bool
+	defer func() {
+		if !released {
+			close(release)
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}()
+	select {
+	case <-entered:
+	case early := <-done:
+		released = true
+		close(release)
+		t.Fatalf("failed before PUT: %+v", early)
+	case <-time.After(8 * time.Second):
+		t.Fatal("original dispatch did not reach fixture")
+	}
+	before := gets.Load()
+	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "pending" || gets.Load() <= before {
+		t.Fatalf("verification finalized before original PUT returned or skipped read-only check: %+v", got)
+	}
+	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", b); got.State != "pending" || puts.Load() != 1 {
+		t.Fatalf("competing write entered before original PUT returned: %+v", got)
+	}
+	close(release)
+	released = true
+	if got := <-done; got.State != "verified" || puts.Load() != 1 {
+		t.Fatalf("original write not resolved via read-back: %+v", got)
+	}
+	// Model an interrupted dispatcher/legacy pending receipt without an end marker.
+	for _, phase := range []string{"registered", ""} {
+		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_actions SET state='pending', created_at=now()-interval '1 day',
+ input=CASE WHEN $2::text='' THEN input-'dispatch_phase' ELSE jsonb_set(input,'{dispatch_phase}',to_jsonb($2::text)) END
+ WHERE request_id=$1`, a.Request, phase); err != nil {
+			t.Fatal(err)
+		}
+		before = gets.Load()
+		if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "pending" || gets.Load() <= before || puts.Load() != 1 {
+			t.Fatalf("interrupted/legacy %q replayed or was falsely resolved: %+v", phase, got)
+		}
 	}
 }

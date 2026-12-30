@@ -382,11 +382,11 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	} else if a.Image != nil {
 		return fail("仅上传图片时允许提交文件")
 	}
-	var task, up, siteUPID, state, message, request string
+	var task, up, siteUPID, state, message, request, dispatchPhase string
 	var saved []byte
-	e = s.db.QueryRow(ctx, `SELECT request_id::text,input,up_id,COALESCE(input->>'site_up_id',''),task_id,state,message FROM app.meli_listing_actions
+	e = s.db.QueryRow(ctx, `SELECT request_id::text,input,up_id,COALESCE(input->>'site_up_id',''),task_id,state,message,COALESCE(input->>'dispatch_phase','') FROM app.meli_listing_actions
  WHERE store_id=$1 AND owner_user_id=$2 AND site_id=$3 AND logistic_type=$4 AND listing_id=$5 AND parent_seller=$6 AND seller=$7
- AND (request_id=$8 OR ($9 NOT IN ('stock_nodes','upload') AND state='pending' AND input->>'kind'<>'upload')) ORDER BY request_id=$8 DESC LIMIT 1`, store, owner, a.Site, a.Logistic, id, row.sellerID, seller, a.Request, a.Kind).Scan(&request, &saved, &up, &siteUPID, &task, &state, &message)
+ AND (request_id=$8 OR ($9 NOT IN ('stock_nodes','upload') AND state='pending' AND input->>'kind'<>'upload')) ORDER BY request_id=$8 DESC LIMIT 1`, store, owner, a.Site, a.Logistic, id, row.sellerID, seller, a.Request, a.Kind).Scan(&request, &saved, &up, &siteUPID, &task, &state, &message, &dispatchPhase)
 	existing := e == nil
 	if existing {
 		if a.Kind != "verify" && request != a.Request {
@@ -420,6 +420,15 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			return d, ErrListingIdentity
 		}
 		return d, nil
+	}
+	if existing && dispatchPhase != "returned" {
+		// Neither a value that already matches nor elapsed time proves the original
+		// dispatcher has finished. Keep the reservation even if its process died.
+		unknown.Message = "尚无原请求派发结束凭据，保持待核实，不会再次提交"
+		if _, err := fetch(); err == nil {
+			unknown.Message = "已只读核对站点和变体，尚无原请求派发结束凭据，保持待核实，不会再次提交"
+		}
+		return unknown
 	}
 	reject := func(msg string) ListingActionResult {
 		tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_actions SET state='rejected',message=$2 WHERE request_id=$1 AND state='pending'`, a.Request, msg)
@@ -521,7 +530,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			return fail("修改内容不可用")
 		}
 		tag, err := tx.Exec(ctx, `INSERT INTO app.meli_listing_actions(request_id,store_id,owner_user_id,parent_seller,seller,site_id,logistic_type,listing_id,up_id,input)
-  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,jsonb_set($10::jsonb,'{site_up_id}',to_jsonb($11::text))) ON CONFLICT DO NOTHING`, a.Request, store, owner, row.sellerID, seller, a.Site, a.Logistic, id, up, data, siteUPID)
+  VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10::jsonb||jsonb_build_object('site_up_id',$11::text,'dispatch_phase','registered')) ON CONFLICT DO NOTHING`, a.Request, store, owner, row.sellerID, seller, a.Site, a.Logistic, id, up, data, siteUPID)
 		if err != nil {
 			return fail("登记修改失败，未提交")
 		}
@@ -597,10 +606,15 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		if refusal != "" {
 			return reject(refusal)
 		}
-		if task != "" {
-			if _, err = s.db.Exec(ctx, `UPDATE app.meli_listing_actions SET task_id=$2 WHERE request_id=$1 AND state='pending'`, a.Request, task); err != nil {
-				return unknown
-			}
+		// This receipt certifies only that this dispatcher has returned from PUT,
+		// not that the platform applied it. Record task identity in the same CAS.
+		receiptCtx, cancelReceipt := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		tag, err = s.db.Exec(receiptCtx, `UPDATE app.meli_listing_actions
+ SET task_id=$2,input=jsonb_set(input,'{dispatch_phase}','"returned"'::jsonb)
+ WHERE request_id=$1 AND state='pending' AND input->>'dispatch_phase'='registered'`, a.Request, task)
+		cancelReceipt()
+		if err != nil || tag.RowsAffected() != 1 {
+			return unknown
 		}
 	}
 	var warning string
