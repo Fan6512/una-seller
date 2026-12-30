@@ -24,6 +24,15 @@ type hxyCoreTokenStamp struct {
 	expires         time.Time
 }
 
+// Token validity can end sooner than the separately approved read window.
+// Do not extend either deadline, even though the stable grant may survive.
+func (s hxyCoreTokenStamp) deadline(approvalExpiry time.Time) time.Time {
+	if s.expires.Before(approvalExpiry) {
+		return s.expires
+	}
+	return approvalExpiry
+}
+
 type hxyStoredRead struct {
 	evidence   hxyOrderEvidence
 	coreToken  hxyCoreTokenStamp
@@ -231,7 +240,7 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 	if err != nil {
 		return zero, err
 	} // unknown commit never dispatches
-	ctx, expire := context.WithDeadline(ctx, round.approved.validThrough)
+	ctx, expire := context.WithDeadline(ctx, token.deadline(round.approved.validThrough))
 	defer expire()
 	pages := 0
 	p, err := round.run(ctx, func(ctx context.Context) (hxyOrderEvidence, error) {
@@ -289,7 +298,7 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 	if err := ctx.Err(); err != nil {
 		return zero, err
 	}
-	if !time.Now().Before(round.approved.validThrough) {
+	if !time.Now().Before(token.deadline(round.approved.validThrough)) {
 		return zero, ErrConflict
 	}
 	if state == "not_observed" {
@@ -309,17 +318,24 @@ func (r *Repository) readStoredHXYOrderReceipt(ctx context.Context, owner, id st
 	if err != nil {
 		return zero, err
 	}
-	if err := ctx.Err(); err != nil {
-		return zero, err
+	var p hxyOrderProjection
+	if v.state == "observed" {
+		p, err = decodeStoredHXYProjection(v.projection)
 	}
-	if !time.Now().Before(v.evidence.approval.validThrough) {
+	// The current token bounds recovered receipts, but its stamp need not
+	// equal the earlier completed round's. Recheck as close to return as
+	// possible, including time spent decoding a bounded stored projection.
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return zero, ctxErr
+	}
+	if !time.Now().Before(v.coreToken.deadline(v.evidence.approval.validThrough)) {
 		return zero, ErrConflict
 	}
 	switch v.state {
 	case "not_observed":
 		return zero, errHXYOrderNotObserved
 	case "observed":
-		return decodeStoredHXYProjection(v.projection)
+		return p, err
 	default:
 		return zero, ErrCommitUnknown
 	}

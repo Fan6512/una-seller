@@ -21,6 +21,26 @@ import (
 //go:embed testdata/hxy_order_read_b1_schema.sql
 var storedHXYSchema string
 
+func TestHXYCoreTokenDeadline(t *testing.T) {
+	now := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name                  string
+		token, approval, want time.Time
+	}{
+		{"token earlier", now, now.Add(time.Minute), now},
+		{"approval earlier", now.Add(time.Minute), now, now},
+		{"equal", now, now, now},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stamp := hxyCoreTokenStamp{expires: tc.token}
+			deadline := stamp.deadline(tc.approval)
+			if !deadline.Equal(tc.want) || !tc.want.Add(-time.Nanosecond).Before(deadline) || tc.want.Before(deadline) || tc.want.Add(time.Nanosecond).Before(deadline) {
+				t.Fatal("expiry boundary must be strict and cannot extend token or approval")
+			}
+		})
+	}
+}
+
 func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 	dsn := os.Getenv("TEST_DATABASE_URL")
 	if dsn == "" {
@@ -255,35 +275,60 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 			t.Fatal("stale readback", e)
 		}
 	})
+	// Perform exactly the complete refresh-lease CAS with a synthetic token
+	// and a database-assigned expiry, preserving the original grant.
+	renewCore := func(t *testing.T, v sample, ttl time.Duration) time.Time {
+		t.Helper()
+		var generation, lease, current string
+		var expiry time.Time
+		err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET refresh_lock=gen_random_uuid(),refresh_lease_until=clock_timestamp()+interval '30 seconds'
+ WHERE id=$1 AND owner_user_id=$2 AND refresh_lock IS NULL RETURNING procurement_generation::text,refresh_lock::text`,
+			v.store, v.owner).Scan(&generation, &lease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET access_token_ciphertext=$1,refresh_token_ciphertext=$2,access_token_expires_at=clock_timestamp()+make_interval(secs=>$6::double precision),
+ refresh_lock=NULL,refresh_lease_until=NULL,procurement_generation=NULL
+ WHERE id=$3 AND owner_user_id=$4 AND refresh_lock=$5 AND status='connected' RETURNING procurement_generation::text,access_token_expires_at`,
+			[]byte("synthetic-access-"+lease), []byte("synthetic-refresh-"+lease), v.store, v.owner, lease, ttl.Seconds()).Scan(&current, &expiry)
+		if err != nil || current != generation {
+			t.Fatal("complete ordinary refresh revoked its stable grant", err)
+		}
+		return expiry
+	}
+	t.Run("core_expiry_bounds_in_flight_read", func(t *testing.T) {
+		v := setup(false)
+		// The DB token expires at (and therefore before the end of) the
+		// usual per-page budget. Wait for cancellation, not a guessed sleep.
+		expiry := renewCore(t, v, hxyPilotPageTimeout)
+		calls := 0
+		p, e := repo.runStoredHXYOrder(ctx, v.owner, v.approval, func(c context.Context, q hxyOrderRequest) (int, io.ReadCloser, error) {
+			calls++
+			state(v, "running", 1)
+			deadline, ok := c.Deadline()
+			if !ok || !deadline.Equal(expiry) {
+				t.Fatal("page did not inherit the exact earlier Core expiry", deadline, expiry)
+			}
+			<-c.Done()
+			return 200, io.NopCloser(strings.NewReader(hxyEmpty)), nil
+		})
+		if e == nil || p != (hxyOrderProjection{}) || calls != 1 {
+			t.Fatalf("expired token exposed projection or extra page: calls=%d error=%v", calls, e)
+		}
+		state(v, "stopped", 1)
+	})
 	// A complete ordinary renewal is deliberately NOT a new grant. It seals
 	// an executing round only, and must not destroy the reusable merchant
 	// binding, an unused approval, or a completed, still-authorized receipt.
 	for _, cut := range []int{1, 6} {
 		t.Run(fmt.Sprintf("ordinary_core_refresh_after_page_%d", cut), func(t *testing.T) {
 			v := setup(false)
-			renew := func() {
-				t.Helper()
-				var generation, lease, current string
-				err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
- SET refresh_lock=gen_random_uuid(),refresh_lease_until=clock_timestamp()+interval '30 seconds'
- WHERE id=$1 AND owner_user_id=$2 AND refresh_lock IS NULL RETURNING procurement_generation::text,refresh_lock::text`,
-					v.store, v.owner).Scan(&generation, &lease)
-				if err != nil {
-					t.Fatal(err)
-				}
-				err = db.QueryRow(ctx, `UPDATE app.meli_store_connections
- SET access_token_ciphertext=$1,refresh_token_ciphertext=$2,access_token_expires_at=clock_timestamp()+interval '1 hour',
- refresh_lock=NULL,refresh_lease_until=NULL,procurement_generation=NULL
- WHERE id=$3 AND owner_user_id=$4 AND refresh_lock=$5 AND status='connected' RETURNING procurement_generation::text`,
-					[]byte("synthetic-access-"+lease), []byte("synthetic-refresh-"+lease), v.store, v.owner, lease).Scan(&current)
-				if err != nil || current != generation {
-					t.Fatal("complete ordinary refresh revoked its stable grant", err)
-				}
-			}
 			var calls atomic.Int32
 			p, e := repo.runStoredHXYOrder(ctx, v.owner, v.approval, read(v, &calls, func(i int) {
 				if i == cut {
-					renew()
+					renewCore(t, v, time.Hour)
 				}
 			}, false, false))
 			if e == nil || p != (hxyOrderProjection{}) || int(calls.Load()) != cut {
@@ -303,14 +348,14 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 				t.Fatal(err)
 			}
 			v.approval = fresh
-			renew() // unused approval is bound to grant, not the old token
+			renewCore(t, v, time.Hour) // unused approval is bound to grant, not the old token
 			calls.Store(0)
 			p, e = repo.runStoredHXYOrder(ctx, v.owner, v.approval, read(v, &calls, nil, false, false))
 			if e != nil || calls.Load() != 6 || p.warehouseMeaning != "pending_processing" {
 				t.Fatal("fresh approval under unchanged grant failed", e)
 			}
 			state(v, "observed", 6)
-			renew() // completed receipt likewise belongs to the stable grant
+			renewCore(t, v, time.Hour) // completed receipt likewise belongs to the stable grant
 			if recovered, e := repo.readStoredHXYOrderReceipt(ctx, v.owner, v.approval); e != nil || recovered != p {
 				t.Fatal("ordinary renewal discarded completed receipt", e)
 			}
