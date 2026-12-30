@@ -79,16 +79,23 @@ func TestProcurementGenerationRealCorePathsPG17(t *testing.T) {
 	exec := func(q string, args ...any) { t.Helper(); _, e := db.Exec(ctx, q, args...); must(e) }
 	must(s.CheckProcurementGenerationSchema(ctx))
 	// A legitimately missing trigger must be diagnosed before OAuth starts.
-	tx, e := db.Begin(ctx)
-	must(e)
-	defer tx.Rollback(ctx)
-	if _, e = tx.Exec(ctx, "ALTER TABLE app.meli_store_connections DISABLE TRIGGER rotate_procurement_generation"); e != nil {
-		t.Fatal(e)
+	for _, bad := range []string{
+		"ALTER TABLE app.meli_store_connections DISABLE TRIGGER rotate_procurement_generation",
+		"DROP TRIGGER rotate_procurement_generation ON app.meli_store_connections; CREATE TRIGGER rotate_procurement_generation BEFORE INSERT OR UPDATE ON app.meli_store_connections FOR EACH ROW WHEN (false) EXECUTE FUNCTION app.rotate_procurement_generation()",
+		"ALTER TABLE app.meli_store_connections DROP CONSTRAINT procurement_generation_nonzero; ALTER TABLE app.meli_store_connections ADD CONSTRAINT procurement_generation_nonzero CHECK (true)",
+	} {
+		tx, e := db.Begin(ctx)
+		must(e)
+		defer tx.Rollback(ctx)
+		if _, e = tx.Exec(ctx, bad); e != nil {
+			t.Fatal(e)
+		}
+		if e = checkProcurementGenerationSchema(ctx, tx); !errors.Is(e, errProcurementGenerationSchema) {
+			t.Fatalf("invalid schema passed preflight: %v", e)
+		}
+		must(tx.Rollback(ctx))
 	}
-	if e = checkProcurementGenerationSchema(ctx, tx); !errors.Is(e, errProcurementGenerationSchema) {
-		t.Fatalf("missing trigger passed preflight: %v", e)
-	}
-	must(tx.Rollback(ctx))
+	var e error
 
 	// Start from a usable token and retain the generation across the actual
 	// refresh path, while changing the exact token checkpoint.

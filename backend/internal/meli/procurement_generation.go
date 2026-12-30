@@ -16,9 +16,11 @@ const procurementGenerationSchemaSQL = `SELECT
  WHERE a.attrelid=to_regclass('app.meli_store_connections') AND a.attname='procurement_generation'
  AND a.atttypid='uuid'::regtype AND a.attnotnull AND NOT a.attisdropped AND pg_get_expr(d.adbin,d.adrelid)='gen_random_uuid()')
  AND EXISTS(SELECT FROM pg_constraint WHERE conrelid=to_regclass('app.meli_store_connections')
- AND conname='procurement_generation_nonzero' AND contype='c' AND convalidated)
+ AND conname='procurement_generation_nonzero' AND contype='c' AND convalidated
+ AND pg_get_expr(conbin,conrelid)='(procurement_generation <> ''00000000-0000-0000-0000-000000000000''::uuid)')
  AND EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('app.meli_store_connections')
  AND tgname='rotate_procurement_generation' AND tgtype=23 AND tgenabled IN ('O','A')
+ AND tgqual IS NULL AND NOT tgisinternal
  AND tgfoid=to_regprocedure('app.rotate_procurement_generation()'))
  AND NOT EXISTS(SELECT FROM pg_trigger WHERE tgrelid=to_regclass('app.meli_store_connections') AND tgname='rotate_test_procurement_generation')
  AND EXISTS(SELECT FROM pg_proc WHERE oid=to_regprocedure('app.rotate_procurement_generation()') AND NOT prosecdef AND has_function_privilege(oid,'EXECUTE'))

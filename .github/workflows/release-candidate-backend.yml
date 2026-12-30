@@ -239,8 +239,11 @@ jobs:
               AND table_name='meli_store_connections' AND column_name='procurement_generation'
               AND data_type='uuid' AND is_nullable='NO' AND column_default='gen_random_uuid()')
             AND (SELECT count(*)=1 FROM pg_trigger WHERE tgrelid='app.meli_store_connections'::regclass
-              AND tgname='rotate_procurement_generation' AND tgtype=23 AND tgenabled IN ('O','A')
+              AND tgname='rotate_procurement_generation' AND tgtype=23 AND tgenabled IN ('O','A') AND tgqual IS NULL AND NOT tgisinternal
               AND tgfoid=to_regprocedure('app.rotate_procurement_generation()'))
+            AND (SELECT count(*)=1 FROM pg_constraint WHERE conrelid='app.meli_store_connections'::regclass
+              AND conname='procurement_generation_nonzero' AND contype='c' AND convalidated
+              AND pg_get_expr(conbin,conrelid)='(procurement_generation <> ''00000000-0000-0000-0000-000000000000''::uuid)')
             AND to_regclass('app.procurement_accounts') IS NULL AND to_regclass('app.procurement_hxy_order_read_approvals') IS NULL;
           SQL
             verify_batch_seals_schema "$1"
