@@ -12,4 +12,5 @@ CREATE TABLE IF NOT EXISTS app.meli_listing_actions (
 CREATE UNIQUE INDEX IF NOT EXISTS listing_actions_pending ON app.meli_listing_actions(store_id,up_id) WHERE state='pending' AND input->>'kind'<>'upload';
 CREATE UNIQUE INDEX IF NOT EXISTS listing_actions_family_pending ON app.meli_listing_actions(store_id,site_id,(input->>'confirm')) WHERE state='pending' AND input->>'kind'='title';
 ALTER TABLE app.meli_listing_actions ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.meli_listing_actions FROM PUBLIC;
 COMMIT;

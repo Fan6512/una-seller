@@ -9,3 +9,4 @@ CREATE TABLE IF NOT EXISTS app.size_chart_uploads (
         REFERENCES app.meli_store_connections(id, owner_user_id) ON DELETE CASCADE
 );
 ALTER TABLE app.size_chart_uploads ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.size_chart_uploads FROM PUBLIC;

@@ -1,5 +1,8 @@
 BEGIN;
 
+-- Abort on lock contention rather than queueing all live catalog readers.
+SET LOCAL lock_timeout = '5s';
+
 -- Missing seller evidence stays archived under an empty key.
 ALTER TABLE app.meli_published_listings ADD COLUMN IF NOT EXISTS seller_id text
     GENERATED ALWAYS AS (COALESCE(details->>'seller_id','')) STORED;
@@ -30,6 +33,7 @@ CREATE TABLE IF NOT EXISTS app.meli_listing_variant_archive (
 );
 CREATE INDEX IF NOT EXISTS meli_listing_variant_archive_store_idx ON app.meli_listing_variant_archive(store_id);
 ALTER TABLE app.meli_listing_variant_archive ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.meli_listing_variant_archive FROM PUBLIC;
 
 CREATE OR REPLACE FUNCTION app.archive_reassigned_listing_variant() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $$

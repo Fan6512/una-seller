@@ -220,7 +220,7 @@ func TestListingNotificationRefreshPostgres(t *testing.T) {
 	defer tx.Rollback(ctx)
 	older := "2026-11-20T00:00:00Z"
 	stale := listingDetail{ID: "MLB123", Seller: "987654", Site: "MLB", Logistic: "remote", LastUpdated: &older}
-	if err = saveListingDetail(ctx, tx, c.store, ListingScope{Site: "MLB", Logistic: "remote"}, &stale); err != nil {
+	if err = saveListingDetail(ctx, tx, c.store, ListingScope{Site: "MLB", Logistic: "remote"}, &stale); !errors.Is(err, errListingSnapshotNotApplied) {
 		t.Fatal(err)
 	}
 	if err = tx.Commit(ctx); err != nil {

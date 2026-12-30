@@ -426,7 +426,8 @@ func listingRetryDelay(failures int, retryAfter string) time.Duration {
 // handled by the normal restart guard when the store is resumed.
 func (s *Service) releaseListingTaskBeforeSend(ctx context.Context, c listingTaskClaim, code string) error {
 	tag, err := s.db.Exec(ctx, `UPDATE app.meli_listing_tasks SET state='retry_wait',
- next_due_at=clock_timestamp(),error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
+ next_due_at=clock_timestamp()+CASE WHEN $3='authorization_changed' THEN interval '30 seconds' ELSE interval '0' END,
+ error_code=$3,lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
  WHERE id=$1::uuid AND state='running' AND lease_token=$2::uuid`, c.ID, c.LeaseToken, code)
 	if err != nil {
 		return err

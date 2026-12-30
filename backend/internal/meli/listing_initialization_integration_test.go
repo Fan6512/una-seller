@@ -417,7 +417,7 @@ func TestListingBindingArchivePostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	save := func(child, up, title, updated string, partial bool) {
+	save := func(child, up, title, updated string, partial bool, wantErr error) {
 		t.Helper()
 		tx, err := db.Begin(ctx)
 		if err != nil {
@@ -426,8 +426,8 @@ func TestListingBindingArchivePostgres(t *testing.T) {
 		defer tx.Rollback(ctx)
 		detail := listingDetail{ID: "MLB777", Site: scope.Site, Seller: json.Number(child),
 			UserProduct: &up, Title: &title, LastUpdated: &updated, Partial: partial}
-		if err := saveListingDetail(ctx, tx, store, scope, &detail); err != nil {
-			t.Fatal(err)
+		if err := saveListingDetail(ctx, tx, store, scope, &detail); !errors.Is(err, wantErr) {
+			t.Fatalf("save %s: got %v, want %v", title, err, wantErr)
 		}
 		if err := tx.Commit(ctx); err != nil {
 			t.Fatal(err)
@@ -456,7 +456,7 @@ func TestListingBindingArchivePostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	save(original, "MLBU77", "Original", firstDate, false)
+	save(original, "MLBU77", "Original", firstDate, false, nil)
 	checkTitle("Original")
 
 	bind(replacement)
@@ -473,7 +473,7 @@ func TestListingBindingArchivePostgres(t *testing.T) {
 	if err != nil || current.Seller != replacement || current.ID == old.ID {
 		t.Fatalf("claim replacement: %+v %v", current, err)
 	}
-	save(replacement, "MLBU99", "Replacement", newDate, false)
+	save(replacement, "MLBU99", "Replacement", newDate, false, nil)
 	checkTitle("Replacement")
 
 	bind(original)
@@ -491,12 +491,12 @@ func TestListingBindingArchivePostgres(t *testing.T) {
 		t.Fatalf("late resume restarted completed scope: %s %v", resumed, err)
 	}
 	checkTitle("Original")
-	save(original, "MLBU79", "Partial", newDate, true)
-	save(original, "MLBU79", "Same timestamp", firstDate, false)
+	save(original, "MLBU79", "Partial", newDate, true, errListingSnapshotNotApplied)
+	save(original, "MLBU79", "Same timestamp", firstDate, false, errListingSnapshotNotApplied)
 	checkTitle("Original")
-	save(original, "MLBU79", "Verified reassignment", newDate, false)
-	save(original, "MLBU77", "Late original", firstDate, false)
-	save(original, "", "Missing UP", "2025-02-03T12:00:00Z", false)
+	save(original, "MLBU79", "Verified reassignment", newDate, false, nil)
+	save(original, "MLBU77", "Late original", firstDate, false, errListingSnapshotNotApplied)
+	save(original, "", "Missing UP", "2025-02-03T12:00:00Z", false, errListingSnapshotNotApplied)
 	checkTitle("Verified reassignment")
 	t.Cleanup(func() {
 		if _, err := db.Exec(context.Background(), `DELETE FROM app.meli_listing_variant_archive WHERE store_id=$1`, store); err != nil {

@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var errListingSnapshotNotApplied = errors.New("listing snapshot not applied")
 var errListingTaskLease = errors.New("listing task lease changed")
 var ErrListingTaskNotFound = errors.New("listing sync task not found")
 
@@ -32,7 +33,22 @@ const listingTaskCurrentMapping = `c.unbound_at IS NULL
 
 const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_tasks') IS NOT NULL
  AND to_regclass('app.meli_listing_variant_archive') IS NOT NULL
- AND to_regclass('app.meli_published_listings_binding_pk') IS NOT NULL
+ AND EXISTS(SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('app.meli_published_listings')
+ AND tgname='meli_listing_variant_archive' AND tgenabled IN ('O','A')
+ AND tgfoid=to_regprocedure('app.archive_reassigned_listing_variant()'))
+ AND EXISTS(SELECT FROM pg_catalog.pg_class WHERE oid=to_regclass('app.meli_listing_variant_archive')
+ AND relrowsecurity AND has_table_privilege(oid,'INSERT'))
+ AND NOT EXISTS (
+   SELECT FROM (VALUES
+    ('app.meli_published_listings', 'p', ARRAY['store_id','site_id','logistic_type','seller_id','listing_id']),
+    ('app.meli_listing_syncs', 'p', ARRAY['store_id','site_id','logistic_type','seller_id']),
+    ('app.meli_listing_tasks', 'u', ARRAY['store_id','site_id','logistic_type','seller_id'])
+   ) AS required(rel, kind, cols)
+   WHERE NOT EXISTS (SELECT FROM pg_catalog.pg_constraint k
+    WHERE k.conrelid=to_regclass(required.rel) AND k.contype::text=required.kind
+    AND k.convalidated AND NOT k.condeferrable
+    AND required.cols=ARRAY(SELECT a.attname::text FROM unnest(k.conkey) WITH ORDINALITY col(attnum,pos)
+     JOIN pg_catalog.pg_attribute a ON a.attrelid=k.conrelid AND a.attnum=col.attnum ORDER BY col.pos)))
 	AND to_regclass('app.meli_listing_task_items') IS NOT NULL
  AND 3=(SELECT count(*) FROM information_schema.columns WHERE table_schema='app' AND (table_name,column_name,data_type) IN (
  ('meli_listing_tasks','incremental','boolean'),('meli_order_listing_backfills','refresh_after','timestamp with time zone'),
@@ -562,7 +578,7 @@ func saveListingDetail(ctx context.Context, tx pgx.Tx, store string, scope Listi
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, `INSERT INTO app.meli_published_listings AS existing
+	tag, err := tx.Exec(ctx, `INSERT INTO app.meli_published_listings AS existing
 			(store_id,site_id,logistic_type,listing_id,details,checked_at) VALUES ($1::uuid,$2,$3,$4,$5,clock_timestamp())
 			ON CONFLICT (store_id,site_id,logistic_type,seller_id,listing_id)
 			DO UPDATE SET details=CASE
@@ -576,6 +592,11 @@ func saveListingDetail(ctx context.Context, tx pgx.Tx, store string, scope Listi
 		store, scope.Site, scope.Logistic, id, raw, detail.LastUpdated)
 	if err != nil {
 		return err
+	}
+	// Both the snapshot clock and the reassignment trigger can reject a write.
+	// Successful SQL alone is not a receipt for these details.
+	if tag.RowsAffected() != 1 {
+		return errListingSnapshotNotApplied
 	}
 	return nil
 }
@@ -604,12 +625,15 @@ func (s *Service) saveListingTaskItem(ctx context.Context, c listingTaskClaim, r
 			return err
 		}
 	} else {
-		if err = saveListingDetail(ctx, tx, c.Store, c.Scope, detail); err != nil {
+		switch err = saveListingDetail(ctx, tx, c.Store, c.Scope, detail); {
+		case errors.Is(err, errListingSnapshotNotApplied):
+			nextState = "skipped"
+		case err != nil:
 			return err
-		}
-		nextState = "saved"
-		if detail.Partial {
+		case detail.Partial:
 			nextState = "partial"
+		default:
+			nextState = "saved"
 		}
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_listing_task_items SET state=$3

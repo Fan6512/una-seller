@@ -298,8 +298,11 @@ func (s *Service) persistOrderListingBackfill(ctx context.Context, c orderListin
 	if err != nil {
 		return err
 	}
+	snapshotRejected := false
 	if detail != nil && c.RefreshAfter != nil {
-		if err = saveListingDetail(ctx, tx, c.Store, c.Scope, detail); err != nil {
+		err = saveListingDetail(ctx, tx, c.Store, c.Scope, detail)
+		snapshotRejected = errors.Is(err, errListingSnapshotNotApplied)
+		if err != nil && !snapshotRejected {
 			return err
 		}
 	} else if detail != nil {
@@ -323,6 +326,9 @@ func (s *Service) persistOrderListingBackfill(ctx context.Context, c orderListin
 	state, code := "completed", ""
 	if !exists {
 		state, code = "failed", "listing_cache_scope_conflict"
+	} else if snapshotRejected {
+		// An older cached row does not acknowledge this refresh.
+		state, code = "failed", "listing_snapshot_not_applied"
 	}
 	tag, err := tx.Exec(ctx, `UPDATE app.meli_order_listing_backfills SET state=$3,error_code=$4,
  finished_at=clock_timestamp(),lease_token=NULL,lease_until=NULL,updated_at=clock_timestamp()
