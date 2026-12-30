@@ -139,7 +139,8 @@ func TestListingActionPostgres(t *testing.T) {
 				w.WriteHeader(206)
 				fmt.Fprint(w, `{"id":"U1","success":true,"listing_sites":[{"id":"MLB1","success":false,"errors":[{"code":5014}]}]}`)
 			case 2:
-				w.WriteHeader(504)
+				// Accepted, but exact field read-back has not caught up yet.
+				fmt.Fprint(w, `{"id":"U1","success":true}`)
 			case 3:
 				w.WriteHeader(206)
 				fmt.Fprint(w, `{"id":"U1","success":true,"listing_sites":[{"listing_id":"MLB1","success":false,"errors":{"cause":[{"cause_id":5120}]}}]}`)
@@ -151,7 +152,7 @@ func TestListingActionPostgres(t *testing.T) {
 					t.Errorf("unexpected stock write: %s", payload)
 				}
 				// The success receipt alone and the item total of 8 do not prove node N1 changed.
-				fmt.Fprint(w, `{"id":"U1","success":true,"locations":[{"success":true}]}`)
+				fmt.Fprint(w, `{"id":"U1","success":true,"locations":[{"store_id":"W1","network_node_id":"N1","success":true}]}`)
 			case 6, 7:
 				var payload json.RawMessage
 				if json.NewDecoder(r.Body).Decode(&payload) != nil || string(payload) != `{"pictures":[{"id":"two"},{"id":"one"}]}` {
@@ -160,7 +161,8 @@ func TestListingActionPostgres(t *testing.T) {
 				if puts.Load() == 6 {
 					w.WriteHeader(400)
 				} else {
-					w.WriteHeader(504)
+					// Terminal receipt is present; exact gallery read-back is delayed.
+					fmt.Fprint(w, `{"id":"U1","success":true}`)
 				}
 			default:
 				t.Error("unexpected replay")
@@ -393,8 +395,8 @@ func TestListingActionScopedReceipt(t *testing.T) {
 			defer server.Close()
 			s := &Service{apiURL: server.URL, client: server.Client()}
 			a := ListingAction{Kind: tc.kind, Logistic: "remote", Warehouse: "W1", Node: "N1"}
-			_, refusal := s.sendListingAction(t.Context(), "fixture", "U1", "MLB1", a, map[string]any{})
-			if (refusal != "") != tc.reject || count.Load() != 1 {
+			_, refusal, acknowledged := s.sendListingAction(t.Context(), "fixture", "U1", "MLB1", a, map[string]any{})
+			if (refusal != "") != tc.reject || acknowledged || count.Load() != 1 {
 				t.Fatalf("refusal=%q requests=%d", refusal, count.Load())
 			}
 		})
@@ -402,6 +404,11 @@ func TestListingActionScopedReceipt(t *testing.T) {
 }
 
 func TestListingActionDispatchFencePostgres(t *testing.T) {
+	t.Run("active PUT", func(t *testing.T) { testListingActionDispatchFencePostgres(t, false) })
+	t.Run("disconnected response and delayed PUT", func(t *testing.T) { testListingActionDispatchFencePostgres(t, true) })
+}
+
+func testListingActionDispatchFencePostgres(t *testing.T, disconnect bool) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx := t.Context()
 	s.cfg.ListingActionsEnabled = true
@@ -415,7 +422,7 @@ func TestListingActionDispatchFencePostgres(t *testing.T) {
 	}
 	defer db.Exec(context.Background(), "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
 
-	entered, release := make(chan struct{}), make(chan struct{})
+	entered, release, applied := make(chan struct{}), make(chan struct{}), make(chan struct{})
 	var puts, gets atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -429,9 +436,21 @@ func TestListingActionDispatchFencePostgres(t *testing.T) {
 				t.Error("unexpected or repeated dispatch")
 				return
 			}
+			if disconnect {
+				conn, _, err := w.(http.Hijacker).Hijack()
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				conn.Close()
+			}
 			close(entered)
 			<-release
-			fmt.Fprint(w, `{"id":"U1","success":true}`)
+			// Platform-side processing can outlive the client's socket.
+			close(applied)
+			if !disconnect {
+				fmt.Fprint(w, `{"id":"U1","success":true}`)
+			}
 		default:
 			t.Errorf("unexpected fixture route %q", r.URL.Path)
 			http.NotFound(w, r)
@@ -446,10 +465,12 @@ func TestListingActionDispatchFencePostgres(t *testing.T) {
 	b.Kind, b.Request = "resume", "aaaaaaaa-1234-4000-8000-000000000002"
 	done := make(chan ListingActionResult, 1)
 	go func() { done <- s.ApplyListingAction(ctx, owner, store, "MLB1", a) }()
-	var released bool
+	var released, doneRead bool
 	defer func() {
 		if !released {
 			close(release)
+		}
+		if !doneRead {
 			select {
 			case <-done:
 			case <-time.After(5 * time.Second):
@@ -459,11 +480,23 @@ func TestListingActionDispatchFencePostgres(t *testing.T) {
 	select {
 	case <-entered:
 	case early := <-done:
+		doneRead = true
 		released = true
 		close(release)
 		t.Fatalf("failed before PUT: %+v", early)
 	case <-time.After(8 * time.Second):
 		t.Fatal("original dispatch did not reach fixture")
+	}
+	if disconnect {
+		select {
+		case got := <-done:
+			doneRead = true
+			if got.State != "pending" {
+				t.Fatalf("disconnected PUT incorrectly finalized: %+v", got)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("disconnected request did not return while platform still processing")
+		}
 	}
 	before := gets.Load()
 	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "pending" || gets.Load() <= before {
@@ -474,11 +507,24 @@ func TestListingActionDispatchFencePostgres(t *testing.T) {
 	}
 	close(release)
 	released = true
-	if got := <-done; got.State != "verified" || puts.Load() != 1 {
+	if disconnect {
+		select {
+		case <-applied:
+		case <-time.After(5 * time.Second):
+			t.Fatal("platform did not finish delayed processing")
+		}
+		if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "pending" || puts.Load() != 1 {
+			t.Fatalf("delayed platform write has no authoritative receipt: %+v", got)
+		}
+		return
+	}
+	got := <-done
+	doneRead = true
+	if got.State != "verified" || puts.Load() != 1 {
 		t.Fatalf("original write not resolved via read-back: %+v", got)
 	}
 	// Model an interrupted dispatcher/legacy pending receipt without an end marker.
-	for _, phase := range []string{"registered", ""} {
+	for _, phase := range []string{"registered", "returned", ""} {
 		if _, err := db.Exec(ctx, `UPDATE app.meli_listing_actions SET state='pending', created_at=now()-interval '1 day',
  input=CASE WHEN $2::text='' THEN input-'dispatch_phase' ELSE jsonb_set(input,'{dispatch_phase}',to_jsonb($2::text)) END
  WHERE request_id=$1`, a.Request, phase); err != nil {
@@ -488,5 +534,41 @@ func TestListingActionDispatchFencePostgres(t *testing.T) {
 		if got := s.ApplyListingAction(ctx, owner, store, "MLB1", verify); got.State != "pending" || gets.Load() <= before || puts.Load() != 1 {
 			t.Fatalf("interrupted/legacy %q replayed or was falsely resolved: %+v", phase, got)
 		}
+	}
+}
+
+func TestListingActionAuthoritativeReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind string
+		status     int
+		body       string
+		ok         bool
+	}{
+		{"timeout", "pause", 504, `{"id":"U1","success":true}`, false},
+		{"wrong UP", "pause", 200, `{"id":"U2","success":true}`, false},
+		{"empty outcome", "pause", 200, `{"id":"U1"}`, false},
+		{"invalid JSON", "pause", 200, `{"id":"U1","success":true`, false},
+		{"partial with no target", "pause", 206, `{"id":"U1","success":true}`, false},
+		{"partial wrong item", "pause", 206, `{"id":"U1","listing_sites":[{"id":"MLM2","success":true}]}`, false},
+		{"contradictory task", "pause", 200, `{"id":"U1","task_id":"t1","listing_sites":[{"id":"MLB1","task_id":"t2"}]}`, false},
+		{"anonymous stock node", "stock", 200, `{"id":"U1","success":true,"locations":[{"success":true}]}`, false},
+		{"wrong stock node", "stock", 200, `{"id":"U1","success":true,"locations":[{"store_id":"W1","network_node_id":"N9","success":true}]}`, false},
+		{"exact stock node", "stock", 200, `{"id":"U1","success":true,"locations":[{"store_id":"W1","network_node_id":"N1","success":true}]}`, true},
+		{"exact UP success", "pause", 200, `{"id":"U1","success":true}`, true},
+		{"exact target task", "pause", 200, `{"id":"U1","listing_sites":[{"id":"MLB1","task_id":"task1"}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			s := &Service{apiURL: server.URL, client: server.Client()}
+			a := ListingAction{Kind: tc.kind, Logistic: "remote", Warehouse: "W1", Node: "N1"}
+			task, refusal, ok := s.sendListingAction(t.Context(), "fixture", "U1", "MLB1", a, map[string]any{})
+			if refusal != "" || ok != tc.ok {
+				t.Fatalf("task=%q refusal=%q acknowledged=%v", task, refusal, ok)
+			}
+		})
 	}
 }

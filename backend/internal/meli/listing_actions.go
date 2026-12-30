@@ -213,6 +213,8 @@ func (a ListingAction) payload(d listingDetail) (map[string]any, error) {
 type actionOutcome struct {
 	ID        string
 	ListingID string `json:"listing_id"`
+	Warehouse string `json:"store_id"`
+	Node      string `json:"network_node_id"`
 	Success   *bool
 	Errors    json.RawMessage
 	Task      string          `json:"task_id"`
@@ -220,14 +222,14 @@ type actionOutcome struct {
 	Locations []actionOutcome `json:"locations"`
 }
 
-func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a ListingAction, payload map[string]any) (task, rejection string) {
+func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a ListingAction, payload map[string]any) (task, rejection string, acknowledged bool) {
 	raw, e := json.Marshal(payload)
 	if e != nil {
-		return "", "无法编码商品修改"
+		return "", "无法编码商品修改", false
 	}
 	req, e := http.NewRequestWithContext(ctx, http.MethodPut, s.apiURL+"/global/user-products/"+up, bytes.NewReader(raw))
 	if e != nil {
-		return "", "无法构造平台请求"
+		return "", "无法构造平台请求", false
 	}
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
@@ -237,20 +239,20 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	resp, e := client.Do(req)
 	if e != nil {
-		return "", ""
+		return "", "", false
 	}
 	defer resp.Body.Close()
 	var result actionOutcome
-	raw, e = io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	raw, e = io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
 	status := resp.StatusCode
 	if status >= 400 && status < 500 && status != 408 {
 		if status == 429 {
-			return "", "平台限频，本次未更新，请稍后重试"
+			return "", "平台限频，本次未更新，请稍后重试", false
 		}
-		return "", fmt.Sprintf("平台拒绝修改（HTTP %d），请检查权限、商品状态及字段限制", status)
+		return "", fmt.Sprintf("平台拒绝修改（HTTP %d），请检查权限、商品状态及字段限制", status), false
 	}
-	if (status != 200 && status != 206) || e != nil || json.Unmarshal(raw, &result) != nil || result.ID != up {
-		return "", ""
+	if (status != 200 && status != 206) || e != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &result) != nil || result.ID != up {
+		return "", "", false
 	}
 	check := func(o actionOutcome) string {
 		if len(o.Errors) > 0 && string(o.Errors) != "null" && string(o.Errors) != "[]" {
@@ -294,15 +296,56 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 		}
 		return ""
 	}
-	// A partial/global outcome cannot certify that a shared write was rejected.
-	// Read back the exact variant/gallery or seller warehouse + node instead.
-	shared := a.Kind == "pictures" || a.Kind == "stock" || a.Kind == "package"
-	scoped := status == http.StatusPartialContent || len(result.Sites) > 0 || len(result.Locations) > 0
-	if !scoped {
-		return result.Task, check(result)
+	// A matching HTTP response is not by itself a completed modification.
+	// Only an explicit, consistently scoped success/rejection or task receipt
+	// proves the platform answered for this request; ambiguous transport/206
+	// outcomes cannot safely release the variant reservation on matching reads.
+	receipt := func(o actionOutcome, inheritedTask string) (string, string, bool) {
+		if o.Task != "" && inheritedTask != "" && o.Task != inheritedTask {
+			return "", "", false
+		}
+		task := o.Task
+		if task == "" {
+			task = inheritedTask
+		}
+		if msg := check(o); msg != "" {
+			if task != "" || (o.Success != nil && *o.Success) {
+				return "", "", false
+			}
+			return "", msg, false
+		}
+		if task != "" {
+			return task, "", actionIdentifier.MatchString(task)
+		}
+		return "", "", o.Success != nil && *o.Success
 	}
-	if shared || check(result) != "" {
-		return result.Task, ""
+	if status == http.StatusOK && len(result.Sites) == 0 && len(result.Locations) == 0 {
+		return receipt(result, "")
+	}
+	if check(result) != "" {
+		return "", "", false
+	}
+	shared := a.Kind == "pictures" || a.Kind == "stock" || a.Kind == "package"
+	if shared {
+		// The only node-specific receipt we can bind is the exact warehouse/node
+		// that was sent. Other nodes and partial site fan-out are not authoritative.
+		if a.Kind != "stock" || a.Logistic == "cross_docking" || len(result.Sites) != 0 || len(result.Locations) != 1 {
+			return "", "", false
+		}
+		node := result.Locations[0]
+		if node.Warehouse != a.Warehouse || node.Node != a.Node {
+			return "", "", false
+		}
+		task, refusal, acknowledged := receipt(node, result.Task)
+		if refusal != "" {
+			// Keep mixed/shared rejection fail-closed; only a scoped success/task
+			// receipt makes subsequent exact node read-back terminal.
+			return "", "", false
+		}
+		return task, "", acknowledged
+	}
+	if len(result.Locations) != 0 {
+		return "", "", false
 	}
 	var target *actionOutcome
 	for i := range result.Sites {
@@ -311,19 +354,14 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 			continue
 		}
 		if target != nil || (entry.ID != "" && entry.ID != id) || (entry.ListingID != "" && entry.ListingID != id) {
-			return result.Task, ""
+			return "", "", false
 		}
 		target = entry
 	}
-	if target != nil {
-		if msg := check(*target); msg != "" {
-			return "", msg
-		}
-		if target.Task != "" {
-			return target.Task, ""
-		}
+	if target == nil {
+		return "", "", false
 	}
-	return result.Task, ""
+	return receipt(*target, result.Task)
 }
 
 func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id string, a ListingAction) ListingActionResult {
@@ -421,12 +459,12 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		}
 		return d, nil
 	}
-	if existing && dispatchPhase != "returned" {
+	if existing && dispatchPhase != "acknowledged" {
 		// Neither a value that already matches nor elapsed time proves the original
 		// dispatcher has finished. Keep the reservation even if its process died.
-		unknown.Message = "尚无原请求派发结束凭据，保持待核实，不会再次提交"
+		unknown.Message = "尚无可核实的平台派发回执，保持待核实，不会再次提交"
 		if _, err := fetch(); err == nil {
-			unknown.Message = "已只读核对站点和变体，尚无原请求派发结束凭据，保持待核实，不会再次提交"
+			unknown.Message = "已只读核对站点和变体，尚无可核实的平台派发回执，保持待核实，不会再次提交"
 		}
 		return unknown
 	}
@@ -602,15 +640,22 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			}
 		}
 		var refusal string
-		task, refusal = s.sendListingAction(ctx, token, up, id, a, payload)
+		var acknowledged bool
+		task, refusal, acknowledged = s.sendListingAction(ctx, token, up, id, a, payload)
 		if refusal != "" {
 			return reject(refusal)
 		}
-		// This receipt certifies only that this dispatcher has returned from PUT,
-		// not that the platform applied it. Record task identity in the same CAS.
+		if !acknowledged {
+			// The provider might still receive/apply the old PUT after a timeout or
+			// disconnected response. A matching local read-back is not completion.
+			unknown.Message = "平台派发回执不明确，保持待核实，不会再次提交"
+			return unknown
+		}
+		// Record the scoped platform receipt and task identity in the same CAS.
+		// This does not certify field changes; those still require read-back.
 		receiptCtx, cancelReceipt := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		tag, err = s.db.Exec(receiptCtx, `UPDATE app.meli_listing_actions
- SET task_id=$2,input=jsonb_set(input,'{dispatch_phase}','"returned"'::jsonb)
+ SET task_id=$2,input=jsonb_set(input,'{dispatch_phase}','"acknowledged"'::jsonb)
  WHERE request_id=$1 AND state='pending' AND input->>'dispatch_phase'='registered'`, a.Request, task)
 		cancelReceipt()
 		if err != nil || tag.RowsAffected() != 1 {
