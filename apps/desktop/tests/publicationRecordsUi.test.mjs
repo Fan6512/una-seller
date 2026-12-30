@@ -176,7 +176,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  // Both entry points require explicit final confirmation. Only a current, released failure
  // may preselect an exact approved remote target, regardless of other stores returned.
  const originalFetch=window.fetch;
- const failure={...records[0],product_id:"p",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
+ const failure={...records[0],product_id:"retry-fixture",product_title:"Retry item",parent_seller_id:"10",site_seller_id:"20",product_revision:2};
  const historyRows=[failure,...["pending_verify","unknown","success","submitting","confirmed_not_created"].map((state,i)=>({...failure,state,request_id:"hold"+i,scope_current:i!==4}))];
  const rejectedSite={...failure,request_id:"mex",guidance:"retry_destination_only",site_id:"MLM",state:"site_failed",site_errors:{U1:"item.invalid"},retry_version:2};
  for(const verification of ["limited","timeout","candidate"])historyRows.push({...failure,request_id:verification,state:"failed_locked",verification,platform_http_status:0,platform_error_code:""});
@@ -200,15 +200,15 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  if(String(url).includes("/account/publication-rules?")&&opt.method==="GET")return Response.json(emptyRules);
    const path=new URL(String(url),location.href).pathname;
    if(path.endsWith("/publication-records"))return Response.json({records:historyRows,more:false});
-   if(path.endsWith("/products/p")){
-     const item={...product,title:"Retry item",revision:3,description:"",notes:"",images:[],bullet_points:[],variants:[],source_title:"Sample",managed_copy_images:false};
+   if(path.endsWith("/products/retry-fixture")){
+     const item={...product,id:"retry-fixture",title:"Retry item",revision:3,description:"",notes:"",images:[],bullet_points:[],variants:[],source_title:"Sample",managed_copy_images:false};
      if(opt.method==="PUT"){
        edited=JSON.parse(opt.body);
        return Response.json({product:{...item,...edited,revision:4}});
      }
      return Response.json(item);
    }
-   if(path.endsWith("/products/p/publication")){
+   if(path.endsWith("/products/retry-fixture/publication")){
      if(opt.method==="POST"){
        const body=JSON.parse(opt.body);
        if(body.retry_request_id){
@@ -250,7 +250,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  accept=true;
  flushSync(()=>submit().click());
  await wait(()=>queued&&!submit()&&retryBoxes().length===1,"retry failed");
- assert(queued.batch_id==="batch-block"&&JSON.stringify(queued.retry)==='[{"product_id":"p","generation":0,"revision":4,"sites":{"MLM":-1}}]',"wrong retry");
+ assert(queued.batch_id==="batch-block"&&JSON.stringify(queued.retry)==='[{"product_id":"retry-fixture","generation":0,"revision":4,"sites":{"MLM":-1}}]',"wrong retry");
  accept=false;
  flushSync(()=>button("仅补刊本站").click());
  assert(!siteCalls&&!retryWrites,"cancelled site retry wrote");

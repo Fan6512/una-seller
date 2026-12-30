@@ -40,7 +40,7 @@ export type OwnProduct = OwnProductSummary & {
   };
 };
 export class ProductRequestError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(public readonly status: number, message: string, public readonly code?:string) {
     super(message);
   }
 }
@@ -74,7 +74,7 @@ async function request<T>(path:string,signal:AbortSignal,method:"GET"|"POST"|"PU
     const fallback=res.status===409?"数据已在另一窗口变化（409），请重新加载后操作"
       :res.status===404?"商品不存在或无法访问":"操作失败（HTTP "+res.status+"）";
     const details=await readAPIError(res,fallback);
-    throw new ProductRequestError(res.status,details.message);
+    throw new ProductRequestError(res.status,details.message,details.code);
   }
   return await res.json() as T;
 }
@@ -244,7 +244,7 @@ export function publicationJobs(offset:number,signal:AbortSignal){
   return request<{jobs:PublicationJob[]}>(batchPath+"?offset="+offset,signal);
 }
 export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){
-  const result=await request<{batch_id:string;all_skipped?:boolean;busy?:number}>(batchPath,signal,"POST",input);
+  const result=await request<{batch_id:string;all_skipped?:boolean;all_busy?:boolean;busy?:number}>(batchPath,signal,"POST",input);
   if(result.batch_id!==input.batch_id)throw Error("请核实刊登批次");
   return result;
 }

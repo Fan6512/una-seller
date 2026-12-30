@@ -1,17 +1,27 @@
 import React from "react";
-import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import OwnProductsPage,{publicationCopyPreview} from "/src/OwnProductsPage.tsx";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
 import { createFeedback } from "/src/operationFeedback.ts";
 
 // Same actual React/Vite/Chrome fixture as publication history. Never fetch a real API.
 export async function exerciseProductTrash({root,wait,assert,button,flushSync,emptyRules}) {
+  const es={...emptyRules.rules.es,prefix_on:true,prefix:"ES"};
+  const pt={...emptyRules.rules.pt,suffix_on:true,suffix:"PT"};
+  const pr={...emptyRules.rules,es,pt,replace:true,title_only:true,find:"foo",with:"🟢"};
+  const fieldSet={titles:{en:"foo",es:"foo vino",pt:"foo chá"},descriptions:{en:"foo",es:"foo",pt:"foo"}};
+  const multi=publicationCopyPreview(fieldSet,pr,"localized",["MLB","MLM","MLC"]);
+  assert(multi.length===3&&multi.find(x=>x.lang==="en").titleCount===1&&multi.find(x=>x.lang==="pt").description==="foo\nPT"&&multi.find(x=>x.lang==="es").description==="ES\nfoo","rules by language, separator, and Unicode units");
+  const solo=publicationCopyPreview(fieldSet,{...pr,title_only:false},"platform_auto",["MLB","MLM"]);
+  assert(solo.length===1&&solo[0].description==="🟢"&&solo[0].descriptionCount===1,"platform auto leaked localized copy");
+  const overflow=publicationCopyPreview({...fieldSet,descriptions:{en:"ok",pt:"🟢".repeat(19998)}},pr,"localized",["MLB"]);
+  assert(overflow.some(x=>x.lang==="pt"&&x.descriptionCount===20001),"localized description limit ignores affixes");
   const saved=new Map();
   window.addEventListener("error",e=>document.body.append(" fixture window error: "+(e.error?.stack??e.message)));
   let archived=false,revision=1;
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
   let deferNavigation=false,pendingNavigation;
-  const pageWrites=[],chartRequests=[],additions=[];
+  const pageWrites=[],chartRequests=[],additions=[];let firstBatch="";
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -19,6 +29,8 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
     created_at:"2026-01-01T00:00:00Z",updated_at:"2026-01-01T00:00:00Z"});
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
+    if(u.pathname.endsWith("/publication-batches")&&options.method==="GET")
+      return Response.json({jobs:["MLB","MLM"].map(site_id=>({batch_id:firstBatch,product_id:id,revision,site_id,generation:0,done:true,state:"not_submitted",retry:-1}))});
     if(u.pathname.endsWith("/publication-batches")&&options.method==="POST"){
       const {batch_id,settings,items}=JSON.parse(options.body);
       assert(items.length===1&&items[0].product_id===id&&items[0].expected_revision===revision,"single item not queued");
@@ -33,7 +45,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
         assert(settings.rules_revision===1&&settings.stock_override===0&&settings.brand_override==="TestBrand"&&!settings.rules,"wrong temporary overrides");
         assert(settings.warranty?.type==="seller"&&settings.warranty.days===90,"warranty not queued");
         assert(items[0].chart?.id==="67"&&items[0].chart.rows.single==="67:1","manual chart missing");
-        pageWrites.push([settings.store_id,...settings.site_ids]);
+        firstBatch=batch_id;pageWrites.push([settings.store_id,...settings.site_ids]);
       }
       return reply();
     }
@@ -128,7 +140,9 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   });
   await wait(()=>field("标题前缀"),"rules not read");
   for(const el of [...document.querySelectorAll(".up-rules input[type=checkbox]")].slice(0,3))flushSync(()=>el.click());
-  type("每个变体库存","0");type("替换品牌","TestBrand");type("标题前缀","Fresh");
+  type("每个变体库存","0");type("替换品牌","TestBrand");type("标题前缀","🟢".repeat(50));
+  assert(document.body.textContent.includes("64/60")&&document.body.textContent.includes("文案超长")&&button("确认上传").disabled,"Unicode cap not applied");
+  type("标题前缀","Fresh");
   assert(button("确认上传").disabled&&!button("保存店铺规则").disabled,"unsaved rules accepted");
   choose("second");
   await wait(()=>field("标题前缀")?.value==="","title leaked");
@@ -186,7 +200,10 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   setWarranty("seller");
   assert(button("确认上传").disabled,"missing warranty duration accepted");
   const days=[...document.querySelectorAll("label")].find(el=>el.textContent==="保修天数").querySelector("input");
-  flushSync(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(days,"90");days.dispatchEvent(new Event("input",{bubbles:true}));});
+  const setDays=value=>flushSync(()=>{Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(days,value);days.dispatchEvent(new Event("input",{bubbles:true}));});
+  setDays("36501");assert(button("确认上传").disabled,"over-limit warranty accepted");
+  setDays("36500");assert(!button("确认上传").disabled,"upper-bound warranty rejected");
+  setDays("90");
   choose("second");
   assert(!chartField("查看尺码表"),"cross-store selection");
   choose("fixture");
@@ -230,7 +247,9 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   await wait(()=>button("确认刊登"),"publish dialog missing");
   const strategy=[...document.querySelectorAll("select")].find(s=>Array.from(s.options).some(o=>o.value==="localized"));
   flushSync(()=>{strategy.value="platform_auto";strategy.dispatchEvent(new Event("change",{bubbles:true}))});
-  await wait(()=>!button("确认刊登").disabled,"explicit strategy did not open fixture action");
+  assert(button("确认刊登").disabled,"reopening the editor dropped the unverified batch");
+  flushSync(()=>button("刷新目标").click());
+  await wait(()=>button("确认刊登")&&!button("确认刊登").disabled,"exact not-sent receipt did not open fixture action");
   flushSync(()=>button("确认刊登").click());
   await wait(()=>completePublish,"mock publish request not dispatched");
   assert(button("移入回收站（1）").disabled,"archive open while publish pending");

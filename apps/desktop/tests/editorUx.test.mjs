@@ -1115,7 +1115,7 @@ const targets=[
   {store_id:"a",store_name:"A",site_id:"MLM"},
   {store_id:"b",store_name:"B",site_id:"MLB"}
 ];
-let writes=0,creates=0,reads=0,dirty=false,lastBody=null,recoveryPhase=0,successReads=0;
+let writes=0,creates=0,reads=0,dirty=false,lastBody=null,recoveryPhase=0,successReads=0,observedBatch="",proof="";
 window.fetch=async(path,options={})=>{
   const url=new URL(path,location.href);
   if(url.pathname==="/api/v1/products")return Response.json({items:[record]});
@@ -1139,6 +1139,10 @@ window.fetch=async(path,options={})=>{
     }
     throw Error("unexpected direct create");
   }
+  if(url.pathname.endsWith("/publication-batches")&&options.method==="GET"){
+    const row={batch_id:observedBatch,product_id:record.id,revision:record.revision,site_id:"MLB",done:true,state:recoveryPhase===2?"confirmed_not_created":"not_submitted",retry:-1};
+    return Response.json({jobs:proof==="wrong"?[{...row,batch_id:"older"}]:proof==="mixed"?[row,{...row,site_id:"MLM"}]:proof==="duplicate"?[row,row]:proof==="unknown"?[{...row,state:"pending_verify"}]:proof==="exact"?[row]:[]});
+  }
   if(url.pathname.endsWith("/publication-batches")&&options.method==="POST"){
     creates++;
     const {batch_id,settings,items}=JSON.parse(options.body);
@@ -1151,6 +1155,9 @@ window.fetch=async(path,options={})=>{
       return Response.json({batch_id});
     }
     if(creates===3)return Response.json({error:"缺少类目"},{status:422});
+    observedBatch=batch_id;
+    if(creates===4)return Response.json({batch_id,all_busy:true,busy:1});
+    if(creates===5)return Response.json({batch_id});
     recoveryPhase=1;record={...record,revision:record.revision+1};
     return Response.json({batch_id});
   }
@@ -1209,24 +1216,35 @@ const run=async()=>{
   await waitFor(()=>document.body.textContent.includes("刊登失败：缺少类目"),"unrelated store reason");
   check(creates===3,"unexpected replay count "+creates);
   click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("本次未新建任务")&&!findButton("确认刊登")?.disabled,"all busy is not a failed or accepted batch");
+  click("确认刊登");
+  await waitFor(()=>document.body.textContent.includes("已提交后台")&&findButton("确认刊登")?.disabled,"queued without a platform result");
+  for(const mode of ["missing","wrong","duplicate","mixed","unknown"]){
+    proof=mode;click("刷新目标");
+    await waitFor(()=>!findButton("刷新目标").disabled,"receipt refresh did not finish "+mode);
+    check(findButton("确认刊登").disabled&&creates===5,"unsafe readback unlocked "+mode);
+  }
+  proof="exact";click("刷新目标");
+  await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"verified not-sent did not release");
+  click("确认刊登");
   await waitFor(()=>document.body.textContent.includes("已确认未创建")&&!findButton("确认刊登"),"definitive rejection displayed");
-  check(creates===4,"rejection unexpectedly resent");
+  check(creates===6,"rejection unexpectedly resent");
   flushSync(()=>root.render(null));mount();
   await waitFor(()=>reads===3&&q(".listing-active-title textarea"),"reopened rejected product");
   click("准备刊登");
   await waitFor(()=>document.body.textContent.includes("已确认未创建"),"durable rejection history");
-  check(!findButton("确认刊登")&&creates===4,"old approval available after release");
-  recoveryPhase=2;
+  check(!findButton("确认刊登")&&creates===6,"old approval available after release");
+  recoveryPhase=2;proof="exact";
   click("刷新目标");
   await waitFor(()=>findButton("确认刊登")&&!findButton("确认刊登").disabled,"new approval available");
   click("确认刊登");
   await waitFor(()=>successReads>=1&&document.body.textContent.includes("官方商品身份已确认")&&!findButton("读取官方结果")?.disabled,"fresh explicit retry survives target refresh");
-  check(!findButton("确认刊登")&&creates===5,"successful attempt must not offer another create");
+  check(!findButton("确认刊登")&&creates===7,"successful attempt must not offer another create");
   flushSync(()=>root.render(null));mount();
   await waitFor(()=>reads===4&&q(".listing-active-title textarea"),"reopened successful product");
   click("准备刊登");
   await waitFor(()=>successReads>=2&&document.body.textContent.includes("官方商品身份已确认")&&findButton("读取官方结果"),"durable success after reopen");
-  check(!findButton("确认刊登")&&creates===5,"reopening success offered or issued another create");
+  check(!findButton("确认刊登")&&creates===7,"reopening success offered or issued another create");
   document.body.dataset.result="pass";
 };
 void run().catch(error=>{document.body.dataset.result="fail";const el=document.createElement("pre");el.textContent=error.stack||String(error);document.body.append(el);});
