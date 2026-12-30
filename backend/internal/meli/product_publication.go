@@ -31,6 +31,7 @@ var (
 type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
+	Warranty               *publication.Warranty `json:"warranty,omitempty"`
 	batchID, lease, source string
 	frozenRules            *StorePublicationRules
 	AllowPartial           bool                  `json:"allow_partial,omitempty"`
@@ -1008,7 +1009,7 @@ func (s *Service) prepareProductPublication(ctx context.Context, auth Authorized
 	} else if category.chartRequired {
 		return publication.Prepared{}, chartError("当前类目需要手动选择尺码表和尺码行")
 	}
-	input := publication.Input{Copy: copy, Target: mode, CategoryID: f.CategoryID}
+	input := publication.Input{Warranty: in.Warranty, Copy: copy, Target: mode, CategoryID: f.CategoryID}
 	fields := make(map[string]publicationAttributeRule, len(metadata))
 	technical := make(map[string]bool, len(category.TechnicalRequirements))
 	for _, key := range category.TechnicalRequirements {

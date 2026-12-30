@@ -56,7 +56,28 @@ type Variant struct {
 	Attributes  []Attribute
 }
 
+type Warranty struct {
+	Type string `json:"type"`
+	Days int    `json:"days"`
+}
+
+func (w *Warranty) Terms() ([]Attribute, error) {
+	if w == nil {
+		return nil, nil
+	}
+	id := map[string]string{"none": "6150835", "seller": "2230280", "factory": "2230279"}[w.Type]
+	if id == "" || (w.Type == "none" && w.Days != 0) || (w.Type != "none" && (w.Days < 1 || w.Days > 36500)) {
+		return nil, fmt.Errorf("请核对保修类型和期限（1 至 36500 天，无保修不填期限）")
+	}
+	terms := []Attribute{{ID: "WARRANTY_TYPE", ValueID: id}}
+	if w.Days > 0 {
+		terms = append(terms, Attribute{ID: "WARRANTY_TIME", ValueName: fmt.Sprintf("%d days", w.Days)})
+	}
+	return terms, nil
+}
+
 type Input struct {
+	Warranty   *Warranty
 	Copy       Copy
 	CategoryID string
 	Target     Target
@@ -146,6 +167,7 @@ type description struct {
 }
 
 type up struct {
+	SaleTerms   []Attribute `json:"sale_terms,omitempty"`
 	FamilyName  string      `json:"family_name"`
 	CategoryID  string      `json:"category_id"`
 	Currency    string      `json:"currency_id"`
@@ -178,6 +200,10 @@ func Prepare(in Input) (Prepared, error) {
 	if t.Mode != "standard_up" || t.Pricing != "net_proceeds" || t.Logistic != "remote" ||
 		!sitePattern.MatchString(t.Site) || (t.ListingType != "gold_pro" && t.ListingType != "gold_special") {
 		return Prepared{}, fmt.Errorf("unsupported publication target")
+	}
+	terms, err := in.Warranty.Terms()
+	if err != nil {
+		return Prepared{}, err
 	}
 	if err := in.Copy.validate(); err != nil {
 		return Prepared{}, err
@@ -292,6 +318,7 @@ func Prepare(in Input) (Prepared, error) {
 		}
 		sort.Slice(ordered, func(i, j int) bool { return ordered[i].ID < ordered[j].ID })
 		items = append(items, up{
+			SaleTerms:  terms,
 			FamilyName: in.Copy.FamilyName, CategoryID: in.CategoryID, Currency: "USD",
 			NetProceeds: json.Number(v.NetProceeds), Quantity: *v.Quantity,
 			Description: description{PlainText: in.Copy.Description}, Pictures: pics, Attributes: ordered,

@@ -65,23 +65,27 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
         {store_id:"second",store_name:"Other",site_id:"MLB",listing_type_id:"gold_pro",state:"pending_verify"},
         {store_id:"second",store_name:"Other",site_id:"MLC",listing_type_id:"gold_pro",state:"pending_verify"}
       ],records:[]});
-      if (document.querySelector(".up-page")) {
-        const body=JSON.parse(options.body);
-        if(body.store_id==="extra"){
-          assert(!body.verify&&body.site_id==="MLM"&&!body.site_ids,"sent already published site");
-          additions.push(body.site_id);
-          return Response.json({site_id:"MLM",state:"success",variants:[],pending:[]});
-        }
-        if(body.verify){
-          assert(body.store_id==="second"&&body.site_id==="MLC"&&!body.site_ids,"readback sent a create or wrong destination");
-          return Response.json({site_id:"MLC",state:"success",variants:[],pending:[]});
-        }
-        assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
-        assert(body.chart?.id==="67"&&body.chart.rows.single==="67:1","manual chart missing");
-        pageWrites.push([body.store_id,...body.site_ids]);
-        return Response.json({site_id:"MLB",state:"success",site_results:[{site_id:"MLB",state:"success"},{site_id:"MLM",state:"site_failed"}]});
+      const body=JSON.parse(options.body);
+      assert(body.verify&&body.store_id==="second"&&body.site_id==="MLC"&&!body.site_ids,"wrong verification");
+      return Response.json({site_id:"MLC",state:"success",variants:[],pending:[]});
+    }
+    if(u.pathname.endsWith("/publication-batches")){
+      const {settings:body,items,batch_id}=JSON.parse(options.body);
+      assert(items.length===1&&items[0].product_id===id&&items[0].expected_revision===revision,"wrong product");
+      if(!document.querySelector(".up-page")){
+        publishRequests++;
+        return new Promise(resolve=>{completePublish=()=>resolve(Response.json({batch_id}))});
       }
-      publishRequests++;return new Promise(resolve=>{completePublish=()=>resolve(Response.json({site_id:"MLB",state:"success",variants:[],pending:[]}))});
+      if(body.store_id==="extra"){
+        assert(body.site_ids.join()==="MLM","sent already published site");
+        additions.push(body.site_ids[0]);
+      }else{
+        assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
+        assert(body.warranty.type==="seller"&&body.warranty.days===90,"missing warranty");
+        assert(items[0].chart?.id==="67"&&items[0].chart.rows.single==="67:1","manual chart missing");
+        pageWrites.push([body.store_id,...body.site_ids]);
+      }
+      return Response.json({batch_id},{status:201});
     }
     throw Error("unexpected product test request: "+u.pathname);
   };
@@ -124,7 +128,9 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   });
   await wait(()=>field("标题前缀"),"rules not read");
   for(const el of [...document.querySelectorAll(".up-rules input[type=checkbox]")].slice(0,3))flushSync(()=>el.click());
-  type("每个变体库存","0");type("替换品牌","TestBrand");type("标题前缀","Fresh");
+  type("每个变体库存","0");type("替换品牌","TestBrand");type("标题前缀","界".repeat(50));
+  assert(document.body.textContent.includes("64/60")&&document.body.textContent.includes("文案超长"),"rule length missed");
+  type("标题前缀","Fresh");
   assert(button("确认上传").disabled&&!button("保存店铺规则").disabled,"unsaved rules accepted");
   choose("second");
   await wait(()=>field("标题前缀")?.value==="","title leaked");
@@ -175,13 +181,18 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   choose("fixture");
   assert(chartField("尺码行 SKU").value==="67:1"&&chartRequests.length===4,"lost selection");
   flushSync(()=>sites()[2].click());
+  const warranty=document.querySelector('select[aria-label="保修类型"]');
+  flushSync(()=>{warranty.value="seller";warranty.dispatchEvent(new Event("change",{bubbles:true}));});
+  type("保修天数","0");
+  assert(button("确认上传").disabled,"invalid warranty");
+  type("保修天数","90");
   flushSync(()=>button("确认上传").click());
-  await wait(()=>document.querySelector(".up-page")?.textContent.includes("刊登成功"),"page receipt missing");
-  assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&document.body.textContent.includes("站点失败")&&!button("确认上传"),"wrong destination or duplicate write enabled");
+  await wait(()=>document.querySelector(".up-page")?.textContent.includes("已提交后台"),"queue receipt missing");
+  assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&!button("确认上传"),"wrong destination or duplicate write enabled");
   flushSync(()=>sites()[2].click());
-  assert(document.body.textContent.includes("刊登成功")&&!document.body.textContent.includes("站点失败"),"other site receipt leaked");
+  assert(document.body.textContent.includes("已提交后台")&&!button("确认上传"),"queued site unlocked");
   flushSync(()=>sites()[2].click());
-  assert(document.body.textContent.includes("站点失败")&&pageWrites.length===1,"receipt lost or resent");
+  assert(pageWrites.length===1,"resent");
   choose("second");
   assert(button("读取官方结果")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
   flushSync(()=>sites()[1].click());

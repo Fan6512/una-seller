@@ -164,6 +164,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		globalRejected          bool
 		transient               int
 	}{
+		{name: "single_job_long", mode: publication.PlatformAuto},
+		{name: "single_job", mode: publication.PlatformAuto},
 		{name: "single_auto", mode: publication.PlatformAuto},
 		{name: "night_429", mode: publication.PlatformAuto, lost: true, rejectedRetry: true, transient: 429},
 		{name: "night_500", mode: publication.PlatformAuto, lost: true, rejectedRetry: true, transient: 500},
@@ -403,6 +405,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					body, err := io.ReadAll(r.Body)
 					if err != nil {
 						t.Error(err)
+					}
+					if scenario.name == "single_job" && (!bytes.Contains(body, []byte(`"sale_terms":[{"value_id":"2230280","id":"WARRANTY_TYPE"},{"id":"WARRANTY_TIME","value_name":"90 days"}]`))) {
+						t.Errorf("missing seller warranty %s", body)
 					}
 					if corrected && post == 2 {
 						if bytes.Contains(body, []byte("MLB")) || bytes.Count(body, []byte(`"site_id":"MLM"`)) != 2 || bytes.Count(body, []byte("CBT888")) != 2 {
@@ -720,6 +725,44 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal(err)
 				}
 				in.Revision = p.Revision
+			}
+			if scenario.name == "single_job" || scenario.name == "single_job_long" {
+				s.cfg.PublicationWorkerEnabled = true
+				var b PublicationBatch
+				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB"],"title_mode":"platform_auto","warranty":{"type":"seller","days":90}},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, product)), &b); err != nil {
+					t.Fatal(err)
+				}
+				b.Settings.Warranty.Days = 0
+				if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationConflict) {
+					t.Fatal(err)
+				}
+				if scenario.name == "single_job_long" {
+					rules, err := s.PublicationRules(ctx, owner, store, &StorePublicationRules{Rules: &PublicationCopyRules{Title: PublicationAffixes{PrefixOn: true, Prefix: strings.Repeat("界", 50)}}})
+					if err != nil {
+						t.Fatal(err)
+					}
+					b.Settings.RulesRevision = rules.Revision
+				}
+				b.Settings.Warranty.Days = 90
+				if err := s.QueuePublication(ctx, owner, b); err != nil || posts.Load() != 0 {
+					t.Fatalf("enqueue %v", err)
+				}
+				b.Settings.Warranty.Days = 30
+				close(release)
+				if ok, err := s.runPublicationJob(ctx); !ok || err != nil {
+					t.Fatalf("run %v %v", ok, err)
+				}
+				jobs, err := s.PublicationJobs(ctx, owner, 0)
+				if scenario.name == "single_job_long" {
+					if err != nil || len(jobs) != 1 || posts.Load() != 0 || jobs[0].State != "not_submitted" || !strings.Contains(jobs[0].Reason, "63 字符") {
+						t.Fatalf("overlong job %+v %v", jobs, err)
+					}
+					return
+				}
+				if err != nil || len(jobs) != 1 || posts.Load() != 1 || jobs[0].State != "success" {
+					t.Fatalf("single job %+v %v", jobs, err)
+				}
+				return
 			}
 			if scenario.name == "single_auto" {
 				for _, gate := range []struct {

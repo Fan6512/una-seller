@@ -163,6 +163,9 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		return ErrPublicationConflict
 	}
 	in := b.Settings
+	if _, err := in.Warranty.Terms(); err != nil {
+		return ErrPublicationConflict
+	}
 	if len(in.Sites) < 1 || len(in.Sites) > 5 || in.Site != "" || in.Chart != nil || in.Revision != 0 || in.AllowPartial || in.RulesRevision < 0 || (in.TitleMode != publication.PlatformAuto && in.TitleMode != publication.Localized) {
 		return ErrPublicationConflict
 	}
