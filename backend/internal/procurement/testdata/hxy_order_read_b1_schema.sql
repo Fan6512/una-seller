@@ -74,8 +74,8 @@ CREATE OR REPLACE FUNCTION app.guard_test_hxy_order_read() RETURNS trigger
  LANGUAGE plpgsql SET search_path=pg_catalog AS $$
 BEGIN
  IF TG_OP='INSERT' THEN
-    IF NEW.state<>'approved' OR NEW.pages_reserved<>0 OR NEW.projection IS NOT NULL THEN
-      RAISE EXCEPTION 'new HXY approval must be unconsumed' USING ERRCODE='23514';
+    IF NEW.state<>'approved' OR NEW.pages_reserved<>0 OR NEW.projection IS NOT NULL OR NEW.approved_at>clock_timestamp() THEN
+      RAISE EXCEPTION 'new HXY approval must be current and unconsumed' USING ERRCODE='23514';
     END IF;
     RETURN NEW;
  ELSIF TG_OP='DELETE' THEN

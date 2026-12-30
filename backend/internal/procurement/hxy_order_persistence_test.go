@@ -195,6 +195,12 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 		if recovered != p {
 			t.Fatal("receipt changed")
 		}
+		dead, stop := context.WithCancel(ctx)
+		stop()
+		if p, e := repo.readStoredHXYOrderReceipt(dead, v.owner, v.approval); e == nil || p != (hxyOrderProjection{}) {
+			t.Fatal("canceled receipt exposed")
+		}
+
 		deny(v, v.owner)
 		var cost, purchase, tracking, shipment, raw string
 		must(db.QueryRow(ctx, `SELECT p.cost_cny::text,p.purchase_order_id,p.purchase_tracking_number,o.shipment_id,q.projection::text
@@ -323,6 +329,25 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 		deny(v, v.owner)
 		state(v, "approved", 0)
 	})
+	t.Run("future_approval_refused_even_if_corrupt", func(t *testing.T) {
+		v := setup(true)
+		must(repo.stopHXYRead(ctx, v.owner, v.approval, true))
+		insert := `INSERT INTO app.procurement_hxy_order_read_approvals(owner_user_id,binding_id,order_id,binding_revision,order_updated_at,purchase_updated_at,approved_at,valid_through)
+       SELECT owner_user_id,binding_id,order_id,binding_revision,order_updated_at,purchase_updated_at,
+        clock_timestamp()+interval '1 day',clock_timestamp()+interval '1 day 2 minutes'
+       FROM app.procurement_hxy_order_read_approvals WHERE id=$1 RETURNING id::text`
+		var id string
+		if err := db.QueryRow(ctx, insert, v.approval).Scan(&id); err == nil || !strings.Contains(err.Error(), "current and unconsumed") {
+			t.Fatalf("future approval INSERT accepted/unexpected error %v", err)
+		}
+		// Corrupt historical fixture only: exercise the independent read fence.
+		exec("ALTER TABLE app.procurement_hxy_order_read_approvals DISABLE TRIGGER guard_test_hxy_order_read")
+		must(db.QueryRow(ctx, insert, v.approval).Scan(&id))
+		exec("ALTER TABLE app.procurement_hxy_order_read_approvals ENABLE TRIGGER guard_test_hxy_order_read")
+		v.approval = id
+		deny(v, v.owner)
+		state(v, "approved", 0)
+	})
 	t.Run("expired_and_stranded_approval_no_replay", func(t *testing.T) {
 		v := setup(true)
 		deny(v, v.owner)
@@ -333,7 +358,9 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 		exec(`UPDATE app.procurement_hxy_order_read_approvals SET pages_reserved=1 WHERE id=$1`, x.approval)
 		deny(x, x.owner)
 		state(x, "running", 1)
-		must(repo.stopHXYRead(ctx, x.owner, x.approval, true))
+		if err := repo.stopHXYRead(ctx, x.owner, x.approval, true); !errors.Is(err, ErrConflict) {
+			t.Fatalf("unexpired closure falsely acknowledged: %v", err)
+		}
 		state(x, "running", 1)
 		if _, e = db.Exec(ctx, `UPDATE app.procurement_hxy_order_read_approvals SET pages_reserved=0 WHERE id=$1`, x.approval); e == nil {
 			t.Fatal("rewound dispatched-page receipt")

@@ -75,7 +75,7 @@ func lockHXYRead(ctx context.Context, tx pgx.Tx, owner, approval string) (hxySto
  WHERE q.id=$1::uuid AND q.owner_user_id=$2::uuid AND b.id=$3::uuid
  AND (b.store_id,b.account_id,b.site_id,b.logistic_type,b.child_seller_id,q.order_id)=($4::uuid,$5::uuid,$6,$7,$8,$9)
  AND EXISTS (SELECT FROM app.users WHERE id=q.owner_user_id)
- AND b.active AND b.binding_revision=q.binding_revision AND q.valid_through>clock_timestamp()
+ AND b.active AND b.binding_revision=q.binding_revision AND q.approved_at<=clock_timestamp() AND q.valid_through>clock_timestamp()
  AND c.unbound_at IS NULL AND c.status='connected' AND c.operations_enabled AND c.marketplaces_status='verified'
  AND c.seller_id=b.parent_seller_id AND c.procurement_generation=b.store_generation
  AND c.access_token_expires_at>clock_timestamp() AND c.refresh_lock IS NULL AND octet_length(c.access_token_ciphertext)>0
@@ -170,12 +170,15 @@ func (r *Repository) stopHXYRead(ctx context.Context, owner, id string, expiredO
 		return err
 	}
 	defer release()
-	_, err = tx.Exec(txCtx, `UPDATE app.procurement_hxy_order_read_approvals SET state='stopped'
+	tag, err := tx.Exec(txCtx, `UPDATE app.procurement_hxy_order_read_approvals SET state='stopped'
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND
  ((state='running' AND (NOT $3::boolean OR valid_through<=clock_timestamp()))
  OR (state='approved' AND $3::boolean AND valid_through<=clock_timestamp()))`, id, owner, expiredOnly)
 	if err != nil {
 		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrConflict
 	}
 	return commitBounded(txCtx, tx)
 }
@@ -263,6 +266,12 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 	if err != nil {
 		return zero, err
 	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if !time.Now().Before(round.approved.validThrough) {
+		return zero, ErrConflict
+	}
 	if state == "not_observed" {
 		return zero, errHXYOrderNotObserved
 	}
@@ -273,9 +282,18 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 // No re-dispatch, and expired/revoked/changed approvals yield no result.
 func (r *Repository) readStoredHXYOrderReceipt(ctx context.Context, owner, id string) (hxyOrderProjection, error) {
 	var zero hxyOrderProjection
+	if ctx == nil {
+		return zero, ErrInvalid
+	}
 	v, err := r.withHXYRead(ctx, owner, id, nil)
 	if err != nil {
 		return zero, err
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if !time.Now().Before(v.evidence.approval.validThrough) {
+		return zero, ErrConflict
 	}
 	switch v.state {
 	case "not_observed":
