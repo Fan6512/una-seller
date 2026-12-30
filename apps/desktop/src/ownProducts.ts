@@ -243,6 +243,7 @@ export function publicationJobs(offset:number,signal:AbortSignal){
   return request<{jobs:PublicationJob[]}>(batchPath+"?offset="+offset,signal);
 }
 export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){
-  const result=await request<{batch_id:string}>(batchPath,signal,"POST",input);
+  const result=await request<{batch_id:string;all_skipped?:boolean}>(batchPath,signal,"POST",input);
   if(result.batch_id!==input.batch_id)throw Error("请核实刊登批次");
+  return result;
 }

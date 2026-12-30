@@ -694,7 +694,11 @@ func (s *Service) createProductPublication(ctx context.Context, token string, a 
 	if err != nil || len(body) > maxBody {
 		return resp.StatusCode, "", incomplete, nil
 	}
-	proof := classifyGlobalPublicationRejection(a.prepared.Path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
+	classify := classifyGlobalPublicationRejection
+	if strings.HasPrefix(a.prepared.Path, "/global/user-products/U") {
+		classify = classifyPublicationBodyRejection
+	}
+	proof := classify(a.prepared.Path, resp.StatusCode, resp.Header.Get("Content-Type"), body)
 	var rejected struct {
 		Cause []struct {
 			Code string `json:"code"`
@@ -1721,15 +1725,28 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 		}
 		version++
 		send := publicationAttempt{id: sendID, prepared: publication.Prepared{Path: "/global/user-products/" + id, Body: body}}
-		status, _, response, _ := s.createProductPublication(ctx, auth.AccessToken, send)
-		if status == 200 || status == 201 {
-			failed := publication.SiteFailures(publication.Prepared{Path: publication.SinglePath, Variants: []publication.ExpectedVariant{{SKU: sku}}}, a.scope, response)
-			if code := failed[id]; code != "" {
-				if _, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET site_errors=site_errors||jsonb_build_object($2::text,$3::text)
- WHERE request_id=$1 AND retry_version=$4 AND state='pending_verify' AND released_at IS NULL`, request, id, code, version); err != nil {
-					return empty, ErrPublicationReadback
+		status, _, response, proof := s.createProductPublication(ctx, auth.AccessToken, send)
+		code := ""
+		if proof != nil {
+			code = proof.code
+		} else if status == 200 || status == 201 {
+			prepared := publication.Prepared{Path: publication.SinglePath, Variants: []publication.ExpectedVariant{{SKU: sku}}}
+			code = publication.SiteFailures(prepared, a.scope, response)[id]
+			if code == "" {
+				if len(a.failures) > 1 {
+					checked, err := s.VerifyPublication(ctx, owner, p.ID, store, site)
+					if err != nil || !slices.ContainsFunc(checked.Variants, func(v publication.MatchedVariant) bool { return v.Listing.SitelessUPID == id }) {
+						return checked, err
+					}
 				}
+				continue
 			}
+		} else {
+			break
+		}
+		if _, err = s.db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET site_errors=site_errors||jsonb_build_object($2::text,$3::text)
+ WHERE request_id=$1 AND retry_version=$4 AND state='pending_verify' AND released_at IS NULL`, request, id, code, version); err != nil {
+			return empty, ErrPublicationReadback
 		}
 	}
 	return s.VerifyPublication(ctx, owner, p.ID, store, site)

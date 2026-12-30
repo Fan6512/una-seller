@@ -30,7 +30,7 @@ func TestPublicationHistoryHTTP(t *testing.T) {
 	if err = migrations.Apply(ctx, cs.DB); err != nil {
 		t.Fatal(err)
 	}
-	svc, err := meli.NewService(cs.DB, meli.Config{ClientID: "test", ClientSecret: "test", RedirectURI: "https://example.invalid" + meli.CallbackPath, TokenEncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32))})
+	svc, err := meli.NewService(cs.DB, meli.Config{PublicationWorkerEnabled: true, ClientID: "test", ClientSecret: "test", RedirectURI: "https://example.invalid" + meli.CallbackPath, TokenEncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32))})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,21 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var ErrPublicationAlreadyListed = errors.New("all selected destinations already published")
+var ErrPublicationWorkerDisabled = errors.New("publication worker disabled")
+var ErrPublicationChartDraft = errors.New("unfinished size chart")
+
+func (s *Service) PublicationWorkerEnabled() bool { return s.cfg.PublicationWorkerEnabled }
+
+func (s *Service) CheckPublicationWorkerSchema(ctx context.Context) error {
+	_, err := s.db.Exec(ctx, `SELECT j.targets,j.generation,j.settings,j.lease_until,j.reasons,
+	a.batch_id,a.site_errors,a.retry_version,a.verify_after,a.verify_count,a.category_retry_of,
+	k.prohibited_category,k.batch_id,l.checked_at,c.publication_rules_revision,c.publication_rules
+	FROM app.cbt_publication_jobs j,app.cbt_publication_attempts a,app.cbt_publication_skips k,
+	app.meli_published_listings l,app.meli_store_connections c LIMIT 0`)
+	return err
+}
+
 type PublicationBatch struct {
 	ID       string                  `json:"batch_id"`
 	Settings PublicationConfirmation `json:"settings"`
@@ -90,6 +105,9 @@ func (s *Service) PublicationJobs(ctx context.Context, owner string, offset int)
 }
 
 func (s *Service) QueuePublication(ctx context.Context, owner string, b PublicationBatch) error {
+	if !s.PublicationWorkerEnabled() {
+		return ErrPublicationWorkerDisabled
+	}
 	if !validUUID(b.ID) || len(b.Items)+len(b.Retry) > 100 || (len(b.Items) == 0) == (len(b.Retry) == 0) {
 		return ErrPublicationConflict
 	}
@@ -186,6 +204,9 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		if len(in.Sites) == 0 {
 			continue
 		}
+		if item.Draft {
+			return ErrPublicationChartDraft
+		}
 		if frozen.Rules == nil {
 			e = tx.QueryRow(ctx, `SELECT publication_rules_revision,publication_rules FROM app.meli_store_connections
  WHERE id=$1 AND owner_user_id=$2 AND status='connected' AND marketplaces_status='verified' AND unbound_at IS NULL
@@ -213,6 +234,9 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		if tag.RowsAffected() != 1 {
 			return ErrPublicationConflict
 		}
+	}
+	if frozen.Rules == nil {
+		return ErrPublicationAlreadyListed
 	}
 	return tx.Commit(ctx)
 }

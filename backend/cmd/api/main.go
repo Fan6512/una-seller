@@ -150,6 +150,7 @@ func main() {
 			ClientSecret:                      secret,
 			RedirectURI:                       redirect,
 			TokenEncryptionKey:                key,
+			PublicationWorkerEnabled:          os.Getenv("MELI_PUBLICATION_WORKER_ENABLED") == "1",
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
 			ListingActionsEnabled:             os.Getenv("MELI_LISTING_ACTIONS_ENABLED") == "1",
 			ListingContinuityEnabled:          os.Getenv("MELI_LISTING_CONTINUITY_ENABLED") == "1",
@@ -298,7 +299,13 @@ func main() {
 	workerCtx, stopWorker := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopWorker()
 	var workers []func(context.Context)
-	if meliService != nil {
+	if meliService != nil && meliService.PublicationWorkerEnabled() {
+		ctx, cancel := context.WithTimeout(workerCtx, 5*time.Second)
+		err := meliService.CheckPublicationWorkerSchema(ctx)
+		cancel()
+		if err != nil {
+			log.Fatal("publication worker enabled but required publication and listing schema is unavailable")
+		}
 		workers = append(workers, meliService.RunPublicationJobs)
 	}
 	if meliService != nil && meliService.ListingTasksEnabled() {

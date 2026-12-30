@@ -24,7 +24,14 @@ type globalPublicationRejection struct {
 }
 
 func classifyGlobalPublicationRejection(path string, status int, contentType string, body []byte) *globalPublicationRejection {
-	if (path != publication.SinglePath && path != publication.FamilyPath) || status != http.StatusBadRequest {
+	if path != publication.SinglePath && path != publication.FamilyPath {
+		return nil
+	}
+	return classifyPublicationBodyRejection(path, status, contentType, body)
+}
+
+func classifyPublicationBodyRejection(path string, status int, contentType string, body []byte) *globalPublicationRejection {
+	if status != http.StatusBadRequest {
 		return nil
 	}
 	media, _, err := mime.ParseMediaType(contentType)

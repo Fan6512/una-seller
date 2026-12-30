@@ -38,6 +38,7 @@ type Config struct {
 	RedirectURI                       string
 	PKCE                              bool
 	TokenEncryptionKey                string
+	PublicationWorkerEnabled          bool
 	ListingTasksEnabled               bool
 	ListingActionsEnabled             bool
 	ListingContinuityEnabled          bool

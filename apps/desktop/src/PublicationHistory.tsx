@@ -46,7 +46,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
     }finally{setWorking(false);}
   }
   const detailsId = useId();
-  const show = () => edit&&["site_failed","confirmed_not_created","not_submitted","failed_locked"].includes(r.state)?edit(r):open(r.product_id, () => true);
+  const show = () => edit&&["confirmed_not_created","not_submitted"].includes(r.state)?edit(r):open(r.product_id, () => true);
   const status=r.platform_http_status??0;
   const checks:Record<string,string>={
     empty:"按本站卖家和变体 SKU 查询无结果，需再次核实",
@@ -94,6 +94,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
         {pending&&!r.verification&&(r.checks??0)>=5&&<small>已达到自动核实上限，请手动核实结果。</small>}
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
+        {retry&&<small>{r.single_site_failure?"请核实平台结果，缺少其他成功站点的身份凭据，不能直接补刊。":"仅可按原商品版本补刊。修改商品不会解除防重保护。"}</small>}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>

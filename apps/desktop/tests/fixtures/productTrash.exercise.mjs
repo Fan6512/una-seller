@@ -60,11 +60,15 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
       if(options.method==="GET")return Response.json({targets:[
         {store_id:"fixture",store_name:"Test",site_id:"MLB",listing_type_id:"gold_pro"},
         {store_id:"fixture",store_name:"Test",site_id:"MLM",listing_type_id:"gold_pro"},
-        {store_id:"second",store_name:"Other",site_id:"MLB",listing_type_id:"gold_pro"},
-        {store_id:"second",store_name:"Other",site_id:"MLC",listing_type_id:"gold_pro"}
+        {store_id:"second",store_name:"Other",site_id:"MLB",listing_type_id:"gold_pro",state:"pending_verify"},
+        {store_id:"second",store_name:"Other",site_id:"MLC",listing_type_id:"gold_pro",state:"pending_verify"}
       ],records:[]});
       if (document.querySelector(".up-page")) {
         const body=JSON.parse(options.body);
+        if(body.verify){
+          assert(body.store_id==="second"&&body.site_id==="MLC"&&!body.site_ids,"readback sent a create or wrong destination");
+          return Response.json({site_id:"MLC",state:"success",variants:[],pending:[]});
+        }
         assert(body.rules_revision===1&&body.stock_override===0&&body.brand_override==="TestBrand"&&!body.rules,"wrong temporary overrides");
         assert(body.chart?.id==="67"&&body.chart.rows.single==="67:1","manual chart missing");
         pageWrites.push([body.store_id,...body.site_ids]);
@@ -99,8 +103,9 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   flushSync(()=>sites()[0].click());
   assert(sites().every(s=>s.checked)&&button("确认上传")&&!publishRequests,"multi-site allowed a partial write");
   choose("second");
+  assert(document.body.textContent.includes("已取消新店铺不可用的站点"),"incompatible destination not reported");
   assert(sites()[1].checked&&!sites()[2].checked,"shared site was lost or extra site silently added");
-  await wait(()=>button("确认上传"),"UP did not show confirmation");
+  await wait(()=>button("读取官方结果"),"UP did not show verification");
   choose("fixture");
   assert(sites()[1].checked&&!sites()[2].checked&&!publishRequests,"unexpected restored selection or write");
   assert(!pageWrites.length,"selection dispatched a create");
@@ -164,13 +169,16 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(chartField("尺码行 SKU").value==="67:1"&&chartRequests.length===4,"lost selection");
   flushSync(()=>sites()[2].click());
   flushSync(()=>button("确认上传").click());
-  assert(!pageWrites.length,"cancelled confirmation wrote");
-  confirm=true;
-  flushSync(()=>button("确认上传").click());
   await wait(()=>document.querySelector(".up-page")?.textContent.includes("刊登成功"),"page receipt missing");
   assert(JSON.stringify(pageWrites)==='[["fixture","MLB","MLM"]]'&&document.body.textContent.includes("站点失败")&&!button("确认上传"),"wrong destination or duplicate write enabled");
   choose("second");
-  assert(button("确认上传")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
+  assert(button("读取官方结果")&&!document.querySelector(".up-page").textContent.includes("刊登成功"),"receipt leaked across stores");
+  flushSync(()=>sites()[1].click());
+  flushSync(()=>sites()[2].click());
+  flushSync(()=>sites()[1].click());
+  await wait(()=>button("读取官方结果")&&!button("读取官方结果").disabled,"verify action missing");
+  flushSync(()=>button("读取官方结果").click());
+  await wait(()=>document.querySelector(".up-page")?.textContent.includes("智利 · 刊登成功"),"single-site verification was rejected for a multi-site selection");
   choose("fixture");
   assert(!button("确认上传")&&pageWrites.length===1,"same-store retry enabled");
   confirm=false;
@@ -281,14 +289,13 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   flushSync(()=>document.querySelector('.up-queue input[value="platform_auto"]').click());
   confirm=false;
   flushSync(()=>button("确认批量刊登").click());
-  assert(!sent.length,"cancel wrote batch");
-  confirm=true;
-  flushSync(()=>button("确认批量刊登").click());
   await wait(()=>releaseFirst,"missing first request");
   assert(storeSelect().disabled&&button("返回产品库").disabled&&sent.length===1,"batch not locked");
   releaseFirst();
   await wait(()=>document.body.textContent.includes("已提交后台"),"batch not accepted");
   assert(sent.length===1&&sent[0].settings.store_id==="fixture"&&sent[0].settings.site_ids.join()==="MLB,MLM"&&sent[0].items.length===3&&products.every((p,i)=>sent[0].items[i].product_id===p.id&&sent[0].items[i].expected_revision===p.revision),"wrong batch "+JSON.stringify(sent));
   assert(!button("确认批量刊登")&&!button("返回产品库").disabled,"batch still locked");
+  flushSync(()=>sites()[2].click());
+  assert(!button("确认批量刊登"),"submitted destination became writable after changing selection");
 
 }

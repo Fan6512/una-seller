@@ -236,6 +236,7 @@
 - **PUB-05B 第九批（开发分支，未上线）** 从失败行打开原商品详情，沿用保存、版本校验与离开保护。未提交且允许重试的后台任务可按原批次、原站点和新保存版本确认重提。已成功站点不随保存更新。已有平台回执按原记录补刊或核实。自动核实达到 5 次仍未确认的记录转入失败，只允许核实。SKU 空查不能单独解除防重锁，需有未创建证据并按原审批流程恢复。保留未选站点的失败原因。
 - **PUB-04 / PUB-05B / PUB-06B 第十批（统一模拟验收）** 已刊登操作部分失败时只核实未知项，明确拒绝保留原原因。隔离 PostgreSQL 验证禁刊修正、分站重试、回读入库、包装回写、通知与断点，并单独停库重启验证租约。浏览器模拟验证原商品保存和单站重提、混合结果核实，Windows WebView2 本机模拟验证打开失败详情与重提入口。未做真实平台写入、全量 DPI/IME、macOS 或生产验收。依赖 #370 → #372 至 #379，#371 为独立原则台账。上线前先复核合并顺序、权限、迁移与各独立开关，回退时停止新提交和相关后台任务，保留回执、任务与防重记录。参考 [类目校验](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/validations-cbt)、[尺码表](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/first-steps)、[限频](https://global-selling.mercadolibre.com/devsite/en_us/pricing-reference/question-3)、[商品查询](https://global-selling.mercadolibre.com/devsite/items-and-searches-global-selling)。
 - **PUB-05B 联合审查（开发分支）** 新任务入队时保存店铺文案规则快照，已有成功目标先跳过。重试重新校验店铺刊登权限，排队期间不重复显示同批次同目标的旧失败。旧任务无快照时仍校验原规则版本。
+- **PUB-05B / PUB-06B 复审修正（未上线）** V2 刊登原则以 [#371](https://github.com/Fan6512/una-seller/pull/371) 为准。后台刊登与自动核实需在迁移 0065–0069 和前置迁移完成后配置 `MELI_PUBLICATION_WORKER_ENABLED=1`，默认关闭。关闭后拒绝新批次及批次重试，保留旧任务，单商品同步请求和手动回读仍独立。启用时检查队列、回执与商品库关键列。批次全跳过不创建任务，未完成的尺码表草稿需完成或取消。增量核对会补取部分详情。站点补刊遇到异常停止后续发送，已有 UP 的失败站点仍依赖原版本、有效审批及成功站点身份，不能仅凭修改资料或 SKU 空查重建。未做真实店铺写入。
 
 ### 4.5 订单、物流与财务（11）
 

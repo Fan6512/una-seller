@@ -333,8 +333,8 @@ func (c ChartCatalog) payload(d ChartDraft, sites []string) (map[string]any, err
 		return nil, chartError("%s", c.CreationIssue)
 	}
 	name := strings.TrimSpace(d.Name)
-	if name == "" || utf8.RuneCountInString(name) > 60 || strings.IndexFunc(name, unicode.IsControl) >= 0 {
-		return nil, chartError("请填写不超过 60 字的尺码表名称")
+	if name == "" || utf8.RuneCountInString(name) > 60 || strings.IndexFunc(name, func(r rune) bool { return r != ' ' && !unicode.IsLetter(r) && !unicode.IsDigit(r) }) >= 0 {
+		return nil, chartError("尺码表名称仅允许字母、数字和空格，最多 60 个字符")
 	}
 	for _, t := range c.Charts {
 		for _, n := range t.Names {
@@ -399,7 +399,10 @@ func (c ChartCatalog) payload(d ChartDraft, sites []string) (map[string]any, err
 			}
 			val := strings.TrimSpace(raw[a.ID])
 			if val == "" {
-				if a.ID == d.Main || a.ID == "SIZE" || slices.Contains(a.Tags, "required") {
+				if a.ID == "SIZE" && d.Main != "SIZE" {
+					continue
+				}
+				if a.ID == d.Main || slices.Contains(a.Tags, "required") {
 					return nil, chartError("第 %d 行缺少 %s", i+1, a.ID)
 				}
 				continue
@@ -521,9 +524,15 @@ func (s *Service) ProductCharts(ctx context.Context, owner string, p collections
 	}
 	status, err := s.chartPost(ctx, auth.AccessToken, "/catalog/charts", payload, &created)
 	if err != nil || !publicationNumericID.MatchString(created.ID) {
-		if status == 400 || status == 422 {
+		if status == 400 || status == 422 || status == 401 || status == 403 || status == 429 {
 			if _, e := s.db.Exec(ctx, "DELETE FROM app.size_chart_uploads WHERE owner_user_id=$1 AND store_id=$2 AND name=lower($3)", owner, in.Store, name); e != nil {
 				return empty, e
+			}
+			if status == 429 {
+				return empty, chartError("平台限频（HTTP 429），请稍后手动提交尺码表")
+			}
+			if status == 401 || status == 403 {
+				return empty, chartError("平台拒绝尺码表上传（HTTP %d），请检查店铺授权和权限", status)
 			}
 			return empty, chartError("平台拒绝尺码表（HTTP %d），请检查表名、尺码和测量值", status)
 		}

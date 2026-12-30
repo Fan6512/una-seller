@@ -182,6 +182,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "multi_job_unknown", mode: publication.PlatformAuto, family: true},
 		{name: "multi_job", mode: publication.PlatformAuto, family: true},
 		{name: "multi_unknown", mode: publication.PlatformAuto, family: true},
+		{name: "multi_body_rejected", mode: publication.PlatformAuto, family: true},
 		{name: "multi_rejected", mode: publication.PlatformAuto, family: true},
 		{name: "multi", mode: publication.PlatformAuto, family: true},
 		{name: "family_auto", mode: publication.PlatformAuto, family: true},
@@ -352,6 +353,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						}
 						if scenario.name == "multi_unknown" || scenario.name == "multi_job_unknown" {
 							http.Error(w, "unknown", 500)
+							return
+						}
+						if scenario.name == "multi_body_rejected" {
+							w.Header().Set("Content-Type", "application/json")
+							w.WriteHeader(400)
+							fmt.Fprint(w, `{"error":"body.invalid_fields","status":400,"message":"invalid request","cause":[]}`)
 							return
 						}
 						if scenario.name == "multi_rejected" {
@@ -818,6 +825,18 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					b.Items = append(b.Items, b.Items[0])
 					b.Items[0].Product = stale
 					b.Items[0].Revision = 2
+					if err := s.CheckPublicationWorkerSchema(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationWorkerDisabled) {
+						t.Fatal("disabled worker", err)
+					}
+					s.cfg.PublicationWorkerEnabled = true
+					b.Items[1].Draft = true
+					if err := s.QueuePublication(ctx, owner, b); !errors.Is(err, ErrPublicationChartDraft) {
+						t.Fatal("unfinished chart accepted", err)
+					}
+					b.Items[1].Draft = false
 					if e := s.QueuePublication(ctx, owner, b); e != nil {
 						t.Fatal(e)
 					}
@@ -975,8 +994,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					check("success", "success")
 					b.ID = stale
 					b.Items = b.Items[1:]
-					if e := s.QueuePublication(ctx, owner, b); e != nil {
-						t.Fatal(e)
+					if e := s.QueuePublication(ctx, owner, b); !errors.Is(e, ErrPublicationAlreadyListed) {
+						t.Fatal("expected explicit all-skipped result", e)
 					}
 					if jobs, e := s.PublicationJobs(ctx, owner, 0); e != nil || len(jobs) != 4 {
 						t.Fatalf("repeated success enqueued %+v %v", jobs, e)
@@ -1042,7 +1061,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				}
 				id := res.Results[1].RequestID
 				got, e := s.RetryPublicationSite(ctx, owner, p, store, "MLM", id, 0)
-				want := map[string]string{"multi": "success", "multi_unknown": "pending_verify", "multi_rejected": "site_failed"}[scenario.name]
+				want := map[string]string{"multi": "success", "multi_unknown": "pending_verify", "multi_rejected": "site_failed", "multi_body_rejected": "site_failed"}[scenario.name]
 				if e != nil || got.State != want || added.Load() != 1 {
 					t.Fatalf("retry %+v %v count=%d", got, e, added.Load())
 				}

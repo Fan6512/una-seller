@@ -11,3 +11,5 @@ CREATE TABLE IF NOT EXISTS app.cbt_publication_skips (
 );
 CREATE INDEX IF NOT EXISTS cbt_publication_skips_owner_time
     ON app.cbt_publication_skips(owner_user_id,submitted_at DESC,request_id DESC);
+ALTER TABLE app.cbt_publication_skips ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.cbt_publication_skips FROM PUBLIC;
