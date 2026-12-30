@@ -179,6 +179,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "single_site_failed", mode: publication.PlatformAuto},
 		{name: "single_queue", mode: publication.PlatformAuto},
 		{name: "queue_copy_limit", mode: publication.Localized},
+		{name: "queue_family_limit_auto", mode: publication.PlatformAuto},
+		{name: "queue_family_limit_localized", mode: publication.Localized},
 		{name: "queue_wrong_category", mode: publication.Localized},
 		{name: "queue_missing_limit", mode: publication.Localized},
 		{name: "batch_failed", mode: publication.PlatformAuto, family: true},
@@ -589,6 +591,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if scenario.name == "queue_copy_limit" {
 						limit = 20
 					}
+					if strings.HasPrefix(scenario.name, "queue_family_limit_") {
+						limit = 255 // a permissive category does not relax ERP's 60-rune cap.
+					}
 					if scenario.name == "queue_wrong_category" {
 						category = "CBT999"
 					}
@@ -816,8 +821,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB"],"title_mode":%q,"warranty":{"type":"seller","days":90}},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, scenario.mode, product)), &b); err != nil {
 					t.Fatal(err)
 				}
-				if scenario.name == "queue_copy_limit" {
-					settings := StorePublicationRules{Rules: &PublicationCopyRules{Title: PublicationAffixes{PrefixOn: true, Prefix: "Summer"}}}
+				if scenario.name == "queue_copy_limit" || strings.HasPrefix(scenario.name, "queue_family_limit_") {
+					prefix := "Summer"
+					if strings.HasPrefix(scenario.name, "queue_family_limit_") {
+						prefix = strings.Repeat("x", 60)
+					}
+					settings := StorePublicationRules{Rules: &PublicationCopyRules{Title: PublicationAffixes{PrefixOn: true, Prefix: prefix}}}
 					saved, e := s.PublicationRules(ctx, owner, store, &settings)
 					if e != nil {
 						t.Fatal(e)
@@ -853,9 +862,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						}
 						return
 					}
-					if scenario.name == "queue_copy_limit" {
+					if scenario.name == "queue_copy_limit" || strings.HasPrefix(scenario.name, "queue_family_limit_") {
 						rows, err := s.PublicationHistory(ctx, owner, "", "failed", 0)
-						if err != nil || len(rows) != 1 || !strings.Contains(rows[0].SkipReason, "站点标题已达 24 字，最多 20 字") || posts.Load() != 0 {
+						want := "站点标题已达 24 字，最多 20 字"
+						if strings.HasPrefix(scenario.name, "queue_family_limit_") {
+							want = "最多 60 字"
+						}
+						if err != nil || len(rows) != 1 || !strings.Contains(rows[0].SkipReason, want) || posts.Load() != 0 {
 							t.Fatalf("copy-limit history: %+v %v, posts=%d", rows, err, posts.Load())
 						}
 						return

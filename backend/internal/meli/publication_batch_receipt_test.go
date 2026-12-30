@@ -334,8 +334,28 @@ func TestPublicationBatchReceiptPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		got, err := readPublicationBatch(ctx, tx, owner, id)
-		if err == nil {
-			t.Fatalf("RLS-filtered absence used as receipt: %+v", got)
+		var pgErr *pgconn.PgError
+		if !errors.As(err, &pgErr) || pgErr.Code != "42501" {
+			t.Fatalf("RLS-filtered absence did not fail closed as access unavailable: %+v %v", got, err)
+		}
+	})
+
+	t.Run("seal_requires_exact_insert_trigger", func(t *testing.T) {
+		tx, err := db.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback(ctx)
+		if err = checkPublicationBatchFence(ctx, tx); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = tx.Exec(ctx, `DROP TRIGGER cbt_publication_reject_sealed_batch ON app.cbt_publication_jobs;
+ CREATE TRIGGER cbt_publication_reject_sealed_batch BEFORE UPDATE ON app.cbt_publication_jobs
+ FOR EACH ROW EXECUTE FUNCTION app.reject_sealed_publication_batch()`); err != nil {
+			t.Fatal(err)
+		}
+		if err = checkPublicationBatchFence(ctx, tx); !errors.Is(err, ErrPublicationReceiptFence) {
+			t.Fatalf("wrong trigger event passed seal gate: %v", err)
 		}
 	})
 

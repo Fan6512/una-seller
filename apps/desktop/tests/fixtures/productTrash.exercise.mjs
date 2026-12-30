@@ -21,7 +21,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   const writes=[];
   let delayDetail=false,completeDetail,detailSignal;
   let deferNavigation=false,pendingNavigation;
-  const pageWrites=[],chartRequests=[],additions=[];let firstBatch="",releaseFixture=false;
+  const pageWrites=[],chartRequests=[],additions=[];let firstBatch="",releaseFixture="";
   let completeMove,completePublish,publishRequests=0;let listReads=0;let delayMove=true;
   const id="ef6581c7-4616-4330-8610-667df9802035";
   const row=()=>({id,product_number:"9007199254740993",archived,revision,title:"Cleaner 200ml",source_title:"Cleaner",
@@ -31,7 +31,15 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
     const u=new URL(url,location.href);
     if(u.pathname.includes("/publication-batches/")){
       const batch_id=u.searchParams.get("batch_id");
-      return Response.json(releaseFixture&&batch_id===firstBatch?{batch_id,status:"registered",store_id:"fixture",admitted_product_ids:[id],jobs:["MLB","MLM"].map(site_id=>({batch_id,store_id:"fixture",product_id:id,revision,site_id,requested_site_ids:["MLB","MLM"],generation:0,done:true,state:"not_submitted",retry:-1}))}:{batch_id,status:"not_registered",admitted_product_ids:[],jobs:[]});
+      if(batch_id===firstBatch){
+        if(releaseFixture==="access")return Response.json({code:"PUBLICATION_RECEIPT_ACCESS_UNAVAILABLE",error:"fixture private role"},{status:503});
+        if(releaseFixture==="schema")return Response.json({code:"PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE",error:"fixture private table"},{status:503});
+        if(releaseFixture==="not_admitted"){
+          const other="different-product";
+          return Response.json({batch_id,status:"registered",store_id:"fixture",admitted_product_ids:[other],jobs:["MLB","MLM"].map(site_id=>({batch_id,store_id:"fixture",product_id:other,revision,site_id,requested_site_ids:["MLB","MLM"],generation:0,done:false,state:"queued",retry:null}))});
+        }
+      }
+      return Response.json({batch_id,status:"not_registered",admitted_product_ids:[],jobs:[]});
     }
     if(u.pathname.endsWith("/publication-batches")&&options.method==="POST"){
       const {batch_id,settings,items}=JSON.parse(options.body);
@@ -250,9 +258,18 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   const strategy=[...document.querySelectorAll("select")].find(s=>Array.from(s.options).some(o=>o.value==="localized"));
   flushSync(()=>{strategy.value="platform_auto";strategy.dispatchEvent(new Event("change",{bubbles:true}))});
   assert(button("确认刊登").disabled,"reopening the editor dropped the unverified batch");
-  releaseFixture=true;
+  releaseFixture="access";
   flushSync(()=>button("刷新目标").click());
-  await wait(()=>button("确认刊登")&&!button("确认刊登").disabled,"exact not-sent receipt did not open fixture action");
+  await wait(()=>document.body.textContent.includes("请联系管理员检查服务配置"),"service access diagnostic missing");
+  assert(button("确认刊登").disabled&&!document.body.textContent.includes("fixture private role")&&!publishRequests,"access failure unlocked or exposed raw details");
+  releaseFixture="schema";
+  flushSync(()=>button("刷新目标").click());
+  await wait(()=>document.body.textContent.includes("核对统一升级"),"schema diagnostic missing");
+  assert(button("确认刊登").disabled&&!document.body.textContent.includes("fixture private table")&&!publishRequests,"schema failure unlocked or exposed raw details");
+  releaseFixture="not_admitted";
+  flushSync(()=>button("刷新目标").click());
+  await wait(()=>button("确认刊登")&&!button("确认刊登").disabled&&document.body.textContent.includes("本商品未被该批次准入"),"complete exact batch excluded product but failed to explain or release");
+  assert(!publishRequests,"not-admitted receipt automatically reposted");
   flushSync(()=>button("确认刊登").click());
   await wait(()=>completePublish,"mock publish request not dispatched");
   assert(button("移入回收站（1）").disabled,"archive open while publish pending");

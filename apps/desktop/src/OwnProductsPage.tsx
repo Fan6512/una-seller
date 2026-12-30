@@ -518,8 +518,18 @@ export function canReleasePublicationReceipt(result:PublicationBatchReceipt,id:s
       new Set(exact.map(j=>j.site_id)).size!==exact.length)return false;
   // The endpoint covers all actual persisted targets. Requested targets omitted
   // during atomic admission are not extrapolated from a paginated list.
+  // retry=-1 means the server currently permits a *new explicit approval*,
+  // not a replay of this UUID or permission inferred from the client.
   return exact.every(j=>j.done===true&&j.revision===revision&&(j.state==="success"||
     ((j.state==="not_submitted"||j.state==="confirmed_not_created")&&j.retry===-1)));
+}
+
+function publicationReceiptFailureMessage(error:unknown):string {
+  if(error instanceof ProductRequestError) {
+    if(error.code==="PUBLICATION_RECEIPT_ACCESS_UNAVAILABLE")return "服务当前无法安全核实原批次，请联系管理员检查服务配置；不会重复提交。";
+    if(error.code==="PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE")return "服务版本或数据库结构未就绪，请联系管理员核对统一升级；不会重复提交。";
+  }
+  return "未能核实原批次，请查看刊登记录；不会重复提交。";
 }
 
 export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string|Record<string,string>)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
@@ -747,7 +757,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       scope?.clearReceipt(receipt.sites.length?receipt.sites:(destination?.sites??[]));
       setAllowSeal("");
       setMessages({});
-      setLoadMessage("原批次已核实；请重新核对当前站点和授权，不会自动重提。");
+      const resolution=current.status==="sealed"?"原批次未登记，已封存":
+        !current.admitted_product_ids.includes(product.id)?"本商品未被该批次准入（可能存在其他刊登任务）":
+        "原批次已核实";
+      setLoadMessage(resolution+"；请重新核对当前站点和授权，不会自动重提。");
       if(batch)batch.refresh();else setRefresh(n=>n+1);
     }else if(current.status==="not_registered"){
       setAllowSeal(receipt.id);setLoadMessage("尚未登记不能证明未发送。可显式封存原批次，阻止迟到请求。");
@@ -759,8 +772,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   // success after restart. No automatic seal or POST; no retry loop.
   useEffect(()=>{
     if(!open||!receipt?.id)return;
-    const controller=new AbortController();
-    void verifyReceipt(false,controller.signal).catch(()=>{});
+    const controller=new AbortController(),life=authLifetime();
+    void verifyReceipt(false,controller.signal).catch(error=>{
+      if(!controller.signal.aborted&&!life.aborted){setAllowSeal("");setLoadMessage(publicationReceiptFailureMessage(error));}
+    });
     return ()=>controller.abort();
   },[open,receiptKey,receipt?.id,product.revision]);
   const refreshTarget=async(seal=false)=>{
@@ -769,7 +784,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     if(receipt){
       setBusy(true);
       try{await verifyReceipt(seal);}
-      catch{setLoadMessage("未能核实原批次，请查看刊登记录；不会重复提交。");}
+      catch(error){setAllowSeal("");setLoadMessage(publicationReceiptFailureMessage(error));}
       finally{setBusy(false);}
     }
     if(batch)batch.refresh();else setRefresh(n=>n+1);

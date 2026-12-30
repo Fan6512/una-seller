@@ -547,9 +547,32 @@ func (a collectionAPI) publicationBatchReceipt(s *meli.Service) http.HandlerFunc
 		defer cancel()
 		receipt, err := s.PublicationBatchReceipt(ctx, owner, batch, closeUnregistered)
 		if err != nil {
-			writeError(w, 503, "无法确认原批次，请保留本机回执")
+			writePublicationBatchReceiptError(w, err)
 			return
 		}
 		writeJSON(w, 200, receipt)
 	}
+}
+
+// SQLSTATE is diagnostic only. It never changes a failed read or commit
+// into a negative admission receipt, and raw database details stay private.
+func writePublicationBatchReceiptError(w http.ResponseWriter, err error) {
+	code := "PUBLICATION_RECEIPT_UNAVAILABLE"
+	message := "无法确认原批次，请保留本机回执"
+	if errors.Is(err, meli.ErrPublicationReceiptFence) {
+		code = "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"
+		message = "服务版本或数据库结构未就绪，请联系管理员核对统一升级；保留原批次"
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) {
+		switch pgErr.Code {
+		case "42501":
+			code = "PUBLICATION_RECEIPT_ACCESS_UNAVAILABLE"
+			message = "服务当前无法安全核实原批次，请联系管理员检查服务配置；保留原批次"
+		case "42P01", "42703", "42883":
+			code = "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"
+			message = "服务版本或数据库结构未就绪，请联系管理员核对统一升级；保留原批次"
+		}
+	}
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{"code": code, "error": message})
 }

@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -14,6 +16,9 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"github.com/Fan6512/una-seller/backend/migrations"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 func TestPublicationExactBatchReceiptHTTP(t *testing.T) {
@@ -93,4 +98,87 @@ func TestPublicationExactBatchReceiptHTTP(t *testing.T) {
 	call(handler, "GET", path, "", "", auth, "", 200, "sealed")
 	call(handler, "POST", path, "{}", "", auth, jsonType, 200, "sealed")
 	call(HandlerWithCollections(cs, stubVerifier{id: other}, svc), "GET", path, "", "", auth, "", 200, "not_registered")
+
+	// Synthetic NOLOGIN roles only on the disposable test database. A role
+	// granted table SELECT but filtered by RLS must not see a fake absence;
+	// a second test phase represents a role with complete table visibility.
+	role := "una_receipt_http_" + strings.ReplaceAll(batch, "-", "")
+	if _, err = cs.DB.Exec(ctx, "CREATE ROLE "+role+" NOLOGIN"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		for _, q := range []string{
+			"REVOKE SELECT ON app.cbt_publication_batch_seals,app.cbt_publication_jobs FROM " + role,
+			"REVOKE USAGE ON SCHEMA app FROM " + role,
+			"DROP ROLE " + role,
+		} {
+			if _, err := cs.DB.Exec(context.Background(), q); err != nil {
+				t.Error(err)
+			}
+		}
+	}()
+	if _, err = cs.DB.Exec(ctx, "GRANT USAGE ON SCHEMA app TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = cs.DB.Exec(ctx, "GRANT SELECT ON app.cbt_publication_batch_seals,app.cbt_publication_jobs TO "+role); err != nil {
+		t.Fatal(err)
+	}
+	limitedConfig, err := pgxpool.ParseConfig(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	limitedConfig.AfterConnect = func(ctx context.Context, conn *pgx.Conn) error {
+		_, err := conn.Exec(ctx, "SET ROLE "+role)
+		return err
+	}
+	limitedPool, err := pgxpool.NewWithConfig(ctx, limitedConfig)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer limitedPool.Close()
+	limitedSvc, err := meli.NewService(limitedPool, meli.Config{ClientID: "fixture", ClientSecret: "fixture", RedirectURI: "https://example.invalid" + meli.CallbackPath, TokenEncryptionKey: base64.StdEncoding.EncodeToString(make([]byte, 32))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	limitedHandler := HandlerWithCollections(cs, stubVerifier{id: owner}, limitedSvc)
+	req := httptest.NewRequest(http.MethodGet, path, nil)
+	req.Header.Set("Authorization", auth)
+	w := httptest.NewRecorder()
+	limitedHandler.ServeHTTP(w, req)
+	var diag map[string]string
+	if w.Code != 503 || json.Unmarshal(w.Body.Bytes(), &diag) != nil || diag["code"] != "PUBLICATION_RECEIPT_ACCESS_UNAVAILABLE" || strings.Contains(w.Body.String(), role) || diag["status"] != "" {
+		t.Fatalf("RLS-filtered exact receipt not safely reported: %d %s", w.Code, w.Body.String())
+	}
+	// This grant cannot affect any real role or account: the generated
+	// NOLOGIN fixture is destroyed on exit. It is not deployment guidance.
+	if _, err = cs.DB.Exec(ctx, "ALTER ROLE "+role+" BYPASSRLS"); err != nil {
+		t.Fatal(err)
+	}
+	limitedPool.Reset()
+	call(limitedHandler, "GET", path, "", "", auth, "", 200, "sealed")
+}
+
+func TestPublicationBatchReceiptDiagnosticRedacted(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		err  error
+		code string
+	}{
+		{"access", fmt.Errorf("wrapped: %w", &pgconn.PgError{Code: "42501", Message: "private-role private-table"}), "PUBLICATION_RECEIPT_ACCESS_UNAVAILABLE"},
+		{"missing_table", &pgconn.PgError{Code: "42P01", Message: "private-role private-table"}, "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"},
+		{"missing_column", &pgconn.PgError{Code: "42703", Message: "private-role private-table"}, "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"},
+		{"wrong_trigger", meli.ErrPublicationReceiptFence, "PUBLICATION_RECEIPT_SCHEMA_UNAVAILABLE"},
+		{"transport", errors.New("private-role private-table"), "PUBLICATION_RECEIPT_UNAVAILABLE"},
+		{"uncertain_commit", &pgconn.PgError{Code: "08006", Message: "private-role private-table"}, "PUBLICATION_RECEIPT_UNAVAILABLE"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			writePublicationBatchReceiptError(w, tc.err)
+			var body map[string]string
+			if w.Code != 503 || json.Unmarshal(w.Body.Bytes(), &body) != nil || body["code"] != tc.code ||
+				body["status"] != "" || strings.Contains(w.Body.String(), "private-") {
+				t.Fatalf("wrong diagnostic or leaked raw database details: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
 }

@@ -22,6 +22,29 @@ func lockPublicationBatch(ctx context.Context, tx pgx.Tx, id string) error {
 	return err
 }
 
+// A seal is useful only while the matching database INSERT fence is active.
+var ErrPublicationReceiptFence = errors.New("publication batch fence unavailable")
+
+func checkPublicationBatchFence(ctx context.Context, tx pgx.Tx) error {
+	var ready bool
+	err := tx.QueryRow(ctx, `SELECT EXISTS (
+ SELECT FROM pg_catalog.pg_class
+ WHERE oid='app.cbt_publication_batch_seals'::regclass AND relrowsecurity
+ ) AND EXISTS (
+ SELECT FROM pg_catalog.pg_trigger
+ WHERE tgrelid='app.cbt_publication_jobs'::regclass AND tgname='cbt_publication_reject_sealed_batch'
+ AND tgenabled IN ('O','A') AND tgfoid='app.reject_sealed_publication_batch()'::regprocedure
+ AND tgtype=7 AND tgqual IS NULL AND NOT tgisinternal
+ )`).Scan(&ready)
+	if err != nil {
+		return err
+	}
+	if !ready {
+		return ErrPublicationReceiptFence
+	}
+	return nil
+}
+
 func (s *Service) checkPublicationBatchSealSchema(ctx context.Context) error {
 	tx, err := s.db.BeginTx(ctx, pgx.TxOptions{AccessMode: pgx.ReadOnly})
 	if err != nil {
@@ -31,16 +54,12 @@ func (s *Service) checkPublicationBatchSealSchema(ctx context.Context) error {
 	if _, err = tx.Exec(ctx, "SET LOCAL row_security = off"); err != nil {
 		return err
 	}
+	if err = checkPublicationBatchFence(ctx, tx); err != nil {
+		return err
+	}
 	var ready bool
-	err = tx.QueryRow(ctx, `SELECT EXISTS (
- SELECT FROM pg_catalog.pg_class
- WHERE oid='app.cbt_publication_batch_seals'::regclass AND relrowsecurity
- AND has_table_privilege(oid,'SELECT') AND has_table_privilege(oid,'INSERT')
- ) AND EXISTS (
- SELECT FROM pg_catalog.pg_trigger
- WHERE tgrelid='app.cbt_publication_jobs'::regclass AND tgname='cbt_publication_reject_sealed_batch'
- AND tgenabled IN ('O','A') AND tgfoid='app.reject_sealed_publication_batch()'::regprocedure
- )`).Scan(&ready)
+	err = tx.QueryRow(ctx, `SELECT has_table_privilege('app.cbt_publication_batch_seals'::regclass,'SELECT')
+ AND has_table_privilege('app.cbt_publication_batch_seals'::regclass,'INSERT')`).Scan(&ready)
 	if err != nil {
 		return err
 	}
@@ -87,6 +106,14 @@ func (s *Service) PublicationBatchReceipt(ctx context.Context, owner, id string,
 	receipt, err := readPublicationBatch(ctx, tx, owner, id)
 	if err != nil {
 		return PublicationBatchReceipt{}, err
+	}
+	// Neither a new seal nor an earlier seal is a releasable receipt if the
+	// database boundary is absent or attached to the wrong trigger event.
+	// This also covers HTTP recovery when the publication worker is disabled.
+	if receipt.Status == "sealed" || (closeUnregistered && receipt.Status == "not_registered") {
+		if err = checkPublicationBatchFence(ctx, tx); err != nil {
+			return PublicationBatchReceipt{}, err
+		}
 	}
 	if closeUnregistered && receipt.Status == "not_registered" {
 		if _, err = tx.Exec(ctx, `INSERT INTO app.cbt_publication_batch_seals(owner_user_id,batch_id)
