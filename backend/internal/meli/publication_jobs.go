@@ -29,6 +29,13 @@ type PublicationBatch struct {
 	} `json:"retry"`
 }
 
+// Only the server can populate this snapshot. It is never decoded from a batch request.
+type publicationJobSettings struct {
+	PublicationConfirmation
+	Draft       bool                   `json:"draft"`
+	FrozenRules *StorePublicationRules `json:"frozen_rules,omitempty"`
+}
+
 type PublicationJob struct {
 	ID         string    `json:"batch_id"`
 	Product    string    `json:"product_id"`
@@ -86,19 +93,27 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 	if !validUUID(b.ID) || len(b.Items)+len(b.Retry) > 100 || (len(b.Items) == 0) == (len(b.Retry) == 0) {
 		return ErrPublicationConflict
 	}
-	if len(b.Items) > 0 {
-		if !validUUID(b.Settings.StoreID) {
+	store := b.Settings.StoreID
+	if len(b.Retry) > 0 {
+		err := s.db.QueryRow(ctx, `SELECT store_id::text FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2 LIMIT 1`, owner, b.ID).Scan(&store)
+		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrPublicationConflict
 		}
-		if e := s.requireStoreAction(ctx, owner, b.Settings.StoreID, storePublish, false); e != nil {
-			return e
+		if err != nil {
+			return err
 		}
+	}
+	if !validUUID(store) {
+		return ErrPublicationConflict
 	}
 	tx, e := s.db.Begin(ctx)
 	if e != nil {
 		return e
 	}
 	defer tx.Rollback(ctx)
+	if err := checkLockedStoreAction(ctx, tx, owner, store, storePublish, false); err != nil {
+		return err
+	}
 	if len(b.Retry) > 0 {
 		// Never accept a client-supplied retry target without checking current durable evidence.
 		for _, r := range b.Retry {
@@ -134,6 +149,7 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 	if len(in.Sites) < 1 || len(in.Sites) > 5 || in.Site != "" || in.Chart != nil || in.Revision != 0 || in.AllowPartial || in.RulesRevision < 0 || (in.TitleMode != publication.PlatformAuto && in.TitleMode != publication.Localized) {
 		return ErrPublicationConflict
 	}
+	var frozen StorePublicationRules
 	targets := map[string]int{}
 	for _, site := range in.Sites {
 		if !slices.Contains([]string{"MLA", "MLB", "MLC", "MLM", "MCO"}, site) || targets[site] != 0 {
@@ -170,13 +186,24 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b Publicat
 		if len(in.Sites) == 0 {
 			continue
 		}
+		if frozen.Rules == nil {
+			e = tx.QueryRow(ctx, `SELECT publication_rules_revision,publication_rules FROM app.meli_store_connections
+ WHERE id=$1 AND owner_user_id=$2 AND status='connected' AND marketplaces_status='verified' AND unbound_at IS NULL
+ AND publication_rules_revision=$3 FOR SHARE`, store, owner, in.RulesRevision).Scan(&frozen.Revision, &frozen.Rules)
+			if errors.Is(e, pgx.ErrNoRows) {
+				return ErrPublicationConflict
+			}
+			if e != nil {
+				return e
+			}
+			if !frozen.Valid() {
+				return ErrPublicationConflict
+			}
+		}
 		in.Site = in.Sites[0]
 		in.Revision = item.Revision
 		in.Chart = item.Chart
-		settings := struct {
-			PublicationConfirmation
-			Draft bool `json:"draft"`
-		}{in, item.Draft}
+		settings := publicationJobSettings{in, item.Draft, &frozen}
 		tag, e := tx.Exec(ctx, `INSERT INTO app.cbt_publication_jobs(owner_user_id,batch_id,own_product_id,store_id,position,settings,targets)
  SELECT $1,$2,id,$4,$5,$6,$7 FROM app.own_products WHERE owner_user_id=$1 AND id=$3
  ON CONFLICT DO NOTHING`, owner, b.ID, item.Product, in.StoreID, i, settings, remaining)
@@ -217,10 +244,7 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
 	defer cancel()
 	var owner, product, id, lease string
-	var settings struct {
-		PublicationConfirmation
-		Draft bool `json:"draft"`
-	}
+	var settings publicationJobSettings
 	var targets map[string]int
 	e := s.db.QueryRow(ctx, `WITH next AS (SELECT owner_user_id,batch_id,own_product_id FROM app.cbt_publication_jobs
  WHERE NOT done AND (lease IS NULL OR lease_until<now()) ORDER BY created_at,position LIMIT 1 FOR UPDATE SKIP LOCKED)
@@ -235,6 +259,7 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 	}
 	in := settings.PublicationConfirmation
 	in.batchID = id
+	in.frozenRules = settings.FrozenRules
 	in.lease = lease
 	reasons := map[string]string{}
 	p, err := (&collections.Store{DB: s.db}).GetOwnProduct(ctx, owner, product)

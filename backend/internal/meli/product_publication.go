@@ -32,6 +32,7 @@ type PublicationInputError struct{ error }
 
 type PublicationConfirmation struct {
 	batchID, lease, source string
+	frozenRules            *StorePublicationRules
 	AllowPartial           bool                  `json:"allow_partial,omitempty"`
 	Sites                  []string              `json:"site_ids,omitempty"`
 	Chart                  *ChartSelection       `json:"chart"`
@@ -240,9 +241,14 @@ func (s *Service) planSite(ctx context.Context, owner string, p collections.OwnP
 		}
 		return plan, ErrPublicationNotReady
 	}
-	settings, err := s.PublicationRules(preflight, owner, in.StoreID, nil)
-	if err != nil {
-		return plan, err
+	var settings StorePublicationRules
+	if in.batchID != "" && in.frozenRules != nil {
+		settings = *in.frozenRules
+	} else {
+		settings, err = s.PublicationRules(preflight, owner, in.StoreID, nil)
+		if err != nil {
+			return plan, err
+		}
 	}
 	if settings.Revision != in.RulesRevision || !settings.Valid() {
 		return plan, PublicationInputError{errors.New("店铺文案规则已变化，请重新读取规则并核对后再提交")}
@@ -518,8 +524,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections
  WHERE id=$1::uuid AND owner_user_id=$2::uuid AND seller_id=$3 AND status='connected'
  AND access_token_ciphertext=$4 AND marketplaces_status='verified' AND marketplaces=$5::jsonb
- AND access_token_expires_at>clock_timestamp() AND publication_rules_revision=$6
- FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON), in.RulesRevision).Scan(&lockedStore)
+ AND access_token_expires_at>clock_timestamp() AND (publication_rules_revision=$6 OR $7::boolean)
+ FOR UPDATE`, in.StoreID, owner, scope.ParentSellerID, auth.accessCipher, string(auth.marketsJSON), in.RulesRevision, in.batchID != "" && in.frozenRules != nil).Scan(&lockedStore)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return publicationAttempt{}, ErrPublicationConflict
 	}
@@ -541,7 +547,8 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 
 	if in.batchID != "" {
 		var ok bool
-		if err = tx.QueryRow(ctx, `SELECT true FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND lease=$5 AND NOT done AND lease_until>clock_timestamp() FOR UPDATE`, owner, in.batchID, product, in.StoreID, in.lease).Scan(&ok); err != nil {
+		if err = tx.QueryRow(ctx, `SELECT true FROM app.cbt_publication_jobs WHERE owner_user_id=$1 AND batch_id=$2 AND own_product_id=$3 AND store_id=$4 AND lease=$5 AND NOT done AND lease_until>clock_timestamp()
+ AND settings->'frozen_rules' IS NOT DISTINCT FROM $6::jsonb FOR UPDATE`, owner, in.batchID, product, in.StoreID, in.lease, in.frozenRules).Scan(&ok); err != nil {
 			return publicationAttempt{}, ErrPublicationConflict
 		}
 	}

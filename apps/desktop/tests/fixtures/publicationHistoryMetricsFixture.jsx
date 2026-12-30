@@ -57,4 +57,3 @@ async function run(){
   check(rows[0].isConnected,"closing a row disturbed other requests");
 }
 try{await run();await realFetch("/history-result",{method:"POST",body:JSON.stringify({checks,methods})});}catch(e){await realFetch("/history-result",{method:"POST",body:JSON.stringify({checks,methods,error:String(e.stack??e)})});}
-

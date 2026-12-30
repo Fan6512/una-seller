@@ -837,6 +837,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 							t.Fatal("work", ok, e)
 						}
 					}
+					if scenario.name == "multi_job" {
+						// Changing the store after confirmation must not invalidate or rewrite either target.
+						changed := StorePublicationRules{Rules: &PublicationCopyRules{Title: PublicationAffixes{PrefixOn: true, Prefix: "changed"}}}
+						if _, e := s.PublicationRules(ctx, owner, store, &changed); e != nil {
+							t.Fatal(e)
+						}
+					}
 					check("queued", "queued")
 					if rows, e := s.PublicationHistory(ctx, owner, "", "publishing", 0); e != nil || len(rows) != 4 || rows[0].State != "queued" {
 						t.Fatalf("queued rows: %+v %v", rows, e)
@@ -913,10 +920,39 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						return
 					}
 					retry.Retry[0].Sites = map[string]int{"MLM": version}
+					if scenario.name == "multi_job" {
+						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET read_only_protection=true WHERE id=$1`, store); err != nil {
+							t.Fatal(err)
+						}
+						if err := s.QueuePublication(ctx, owner, retry); !errors.Is(err, ErrStoreReadOnly) {
+							t.Fatal("retry bypassed protection", err)
+						}
+						if _, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET read_only_protection=false WHERE id=$1`, store); err != nil {
+							t.Fatal(err)
+						}
+					}
 					if e := s.QueuePublication(ctx, owner, retry); e != nil {
 						t.Fatal(e)
 					}
 					check("success", "queued")
+					for _, state := range []string{"publishing", "failed", ""} {
+						rows, err := s.PublicationHistory(ctx, owner, "", state, 0)
+						if err != nil {
+							t.Fatal(err)
+						}
+						count := 0
+						for _, row := range rows {
+							if row.ProductID == product && row.Site == "MLM" {
+								count++
+								if row.State != "queued" {
+									t.Fatalf("old failure visible during retry: %+v", row)
+								}
+							}
+						}
+						if state == "failed" && count != 0 || state != "failed" && count != 1 {
+							t.Fatalf("duplicate or missing target %q: %+v", state, rows)
+						}
+					}
 					run()
 					if scenario.name == "multi_job_unknown" {
 						check("success", "failed_locked")
