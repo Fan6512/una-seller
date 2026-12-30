@@ -348,3 +348,54 @@ func TestListingActionDeletePostgres(t *testing.T) {
 		t.Fatal(statuses, e)
 	}
 }
+
+// Omitted, null, or malformed gallery data is not proof of an empty gallery.
+func TestListingActionRequiresObservedGallery(t *testing.T) {
+	a := ListingAction{Kind: "pictures", Confirm: "shared", Pictures: []string{"new"}}
+	for _, raw := range []string{"", "null", "{}", "[{}]", `[{"id":"one"},{"id":"one"}]`} {
+		d := listingDetail{Pictures: json.RawMessage(raw)}
+		if _, ok := actionPictures(d); ok {
+			t.Fatalf("treated %q as an observed gallery", raw)
+		}
+		if _, err := a.payload(d); err == nil {
+			t.Fatalf("accepted gallery replacement for %q", raw)
+		}
+	}
+	if _, err := a.payload(listingDetail{Pictures: json.RawMessage("[]")}); err != nil {
+		t.Fatalf("an explicitly empty gallery should be editable: %v", err)
+	}
+}
+
+func TestListingActionScopedReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		kind   string
+		body   string
+		reject bool
+	}{
+		{"other warehouse failed", "stock", `{"id":"U1","locations":[{"store_id":"W2","network_node_id":"N2","success":false}]}`, false},
+		{"single unknown node failed", "stock", `{"id":"U1","locations":[{"success":false}]}`, false},
+		{"shared partial failure", "pictures", `{"id":"U1","errors":[{"code":5014}],"listing_sites":[{"id":"MLB1","success":true}]}`, false},
+		{"site failure not shared rejection", "package", `{"id":"U1","listing_sites":[{"id":"MLB1","success":false}]}`, false},
+		{"wrong item", "pause", `{"id":"U1","listing_sites":[{"id":"MLM2","success":false}]}`, false},
+		{"contradictory ids", "pause", `{"id":"U1","listing_sites":[{"id":"MLM2","listing_id":"MLB1","success":false}]}`, false},
+		{"duplicate target", "pause", `{"id":"U1","listing_sites":[{"id":"MLB1","success":true},{"id":"MLB1","success":false}]}`, false},
+		{"definitive local rejection", "pause", `{"id":"U1","listing_sites":[{"id":"MLB1","success":false}]}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var count atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				count.Add(1)
+				w.WriteHeader(http.StatusPartialContent)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer server.Close()
+			s := &Service{apiURL: server.URL, client: server.Client()}
+			a := ListingAction{Kind: tc.kind, Logistic: "remote", Warehouse: "W1", Node: "N1"}
+			_, refusal := s.sendListingAction(t.Context(), "fixture", "U1", "MLB1", a, map[string]any{})
+			if (refusal != "") != tc.reject || count.Load() != 1 {
+				t.Fatalf("refusal=%q requests=%d", refusal, count.Load())
+			}
+		})
+	}
+}

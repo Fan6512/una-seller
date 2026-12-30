@@ -92,16 +92,21 @@ var actionAmount = regexp.MustCompile(`^(0|[1-9][0-9]{0,6})(\.[0-9]{1,2})?$`)
 var actionRequest = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
 var packKeys = map[string]string{"weight_g": "PACKAGE_WEIGHT", "length_cm": "PACKAGE_LENGTH", "width_cm": "PACKAGE_WIDTH", "height_cm": "PACKAGE_HEIGHT"}
 
-func actionPictures(d listingDetail) []string {
+func actionPictures(d listingDetail) ([]string, bool) {
 	var rows []struct{ ID string }
-	if json.Unmarshal(d.Pictures, &rows) != nil {
-		return nil
+	if json.Unmarshal(d.Pictures, &rows) != nil || rows == nil {
+		return nil, false
 	}
-	var ids []string
+	ids := make([]string, 0, len(rows))
+	seen := make(map[string]bool, len(rows))
 	for _, p := range rows {
+		if !actionIdentifier.MatchString(p.ID) || seen[p.ID] {
+			return nil, false
+		}
+		seen[p.ID] = true
 		ids = append(ids, p.ID)
 	}
-	return ids
+	return ids, true
 }
 func (a ListingAction) payload(d listingDetail) (map[string]any, error) {
 	bad := errors.New("输入无效或影响范围未确认，请重新检查")
@@ -163,7 +168,8 @@ func (a ListingAction) payload(d listingDetail) (map[string]any, error) {
 		}
 	case "pictures":
 		impact = "shared"
-		if !slices.Equal(actionPictures(d), a.Original) && !slices.Equal(actionPictures(d), a.Pictures) {
+		ids, ok := actionPictures(d)
+		if !ok || (!slices.Equal(ids, a.Original) && !slices.Equal(ids, a.Pictures)) {
 			return nil, errors.New("平台图片已变化，请刷新后再编辑")
 		}
 		if len(a.Pictures) == 0 || len(a.Pictures) > 30 {
@@ -288,26 +294,36 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 		}
 		return ""
 	}
-	if msg := check(result); msg != "" {
-		return "", msg
+	// A partial/global outcome cannot certify that a shared write was rejected.
+	// Read back the exact variant/gallery or seller warehouse + node instead.
+	shared := a.Kind == "pictures" || a.Kind == "stock" || a.Kind == "package"
+	scoped := status == http.StatusPartialContent || len(result.Sites) > 0 || len(result.Locations) > 0
+	if !scoped {
+		return result.Task, check(result)
 	}
-	task = result.Task
-	for _, entry := range result.Sites {
-		if entry.ID == id || entry.ListingID == id {
-			if msg := check(entry); msg != "" {
-				return "", msg
-			}
-			if entry.Task != "" {
-				task = entry.Task
-			}
+	if shared || check(result) != "" {
+		return result.Task, ""
+	}
+	var target *actionOutcome
+	for i := range result.Sites {
+		entry := &result.Sites[i]
+		if entry.ID != id && entry.ListingID != id {
+			continue
 		}
+		if target != nil || (entry.ID != "" && entry.ID != id) || (entry.ListingID != "" && entry.ListingID != id) {
+			return result.Task, ""
+		}
+		target = entry
 	}
-	if a.Kind == "stock" && a.Logistic != "cross_docking" && len(result.Locations) == 1 {
-		if msg := check(result.Locations[0]); msg != "" {
+	if target != nil {
+		if msg := check(*target); msg != "" {
 			return "", msg
 		}
+		if target.Task != "" {
+			return target.Task, ""
+		}
 	}
-	return task, ""
+	return result.Task, ""
 }
 
 func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id string, a ListingAction) ListingActionResult {
@@ -555,10 +571,14 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			}
 			current.SitelessID = &up
 			if a.Kind == "pictures" {
-				if slices.Equal(actionPictures(current), a.Pictures) {
+				ids, ok := actionPictures(current)
+				if !ok {
+					return reject("无法确认平台当前图集，未更新")
+				}
+				if slices.Equal(ids, a.Pictures) {
 					return s.commitListingAction(ctx, owner, store, row, scope, current, a, "", false)
 				}
-				if !slices.Equal(actionPictures(current), a.Original) {
+				if !slices.Equal(ids, a.Original) {
 					return reject("平台图集已变化，未更新。请刷新后重新编辑")
 				}
 			} else {
@@ -659,7 +679,8 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			match = strconv.Itoa(qty) == a.Value
 		}
 	case "pictures":
-		match = slices.Equal(actionPictures(d), a.Pictures)
+		ids, ok := actionPictures(d)
+		match = ok && slices.Equal(ids, a.Pictures)
 	case "title":
 		match = d.Family != nil && a.Confirm == "family:"+d.Family.String() && d.FamilyName != nil && *d.FamilyName == a.Value
 	case "description":
