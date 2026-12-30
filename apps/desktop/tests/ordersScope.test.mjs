@@ -69,6 +69,7 @@ const catalogPages=[];
 let catalogInitPosts=0;
 let catalogChildState="completed";
 let catalogParentState="completed";
+let catalogScopesChanged=false;
 let catalogCountFailure=false;
 let catalogOverrideTotal=null;
 let catalogFallbackFailure=false;
@@ -184,10 +185,10 @@ window.fetch = (path, options) => {
         processed:catalogChildProcessed,saved:catalogChildProcessed,partial:catalogChildState==="completed"?1:0,skipped:0,error_code:catalogChildState==="failed"?"listing_platform_unavailable":"",updated_at:"2026-12-24T00:00:00Z"}));
     }
     if(catalogPaginationFixture&&!searchParams.get("site")) {
-      if(options.method==="POST")catalogInitPosts++;
+      if(options.method==="POST"){catalogInitPosts++;catalogScopesChanged=false;}
       if(catalogParentState==="idle")return Promise.resolve(Response.json({},{status:404}));
       const active=catalogParentState==="running",failed=catalogParentState==="failed",review=catalogParentState==="needs_review";
-      return Promise.resolve(Response.json({id:"completed-run",state:catalogParentState,total_scopes:1,completed_scopes:active||failed||review?0:1,active_scopes:active?1:0,
+      return Promise.resolve(Response.json({id:"completed-run",state:catalogParentState,scopes_changed:catalogScopesChanged,total_scopes:1,completed_scopes:active||failed||review?0:1,active_scopes:active?1:0,
         needs_review_scopes:review?1:0,failed_scopes:failed?1:0,total:2,discovered:2,processed:active?1:2,saved:active?1:2,partial:1,skipped:0,
         items:[{id:"completed-child",state:catalogParentState,site_id:"MLB",logistic_type:"remote",total:2,discovered:2,scan_complete:true,processed:active?1:2,saved:active?1:2,partial:1,skipped:0,error_code:failed?"listing_platform_unavailable":""}]}));
     }
@@ -1775,6 +1776,28 @@ try {
   await waitFor(()=>document.querySelector(".orders-empty")&&storeSettingsButton(),"order empty recovery missing");
   flushSync(()=>storeSettingsButton().click());
   assert(storeSettingsNav===6,"order empty action did not navigate");
+  stage("listing-binding-restore");
+  stores[0].marketplaces_status="verified";
+  await listStores(true);
+  cloudHiddenSites=[];
+  siteSession++;
+  catalogPaginationFixture=true;catalogParentState="running";catalogChildState="running";
+  renderShell("published", true);
+  await waitFor(()=>document.querySelector('select[aria-label="刊登店铺"]')?.value&&
+    document.querySelector(".published-cover-button:not(:disabled)")&&scopeBar()?.querySelector("[role=progressbar]"),
+    "original binding fixture did not load");
+  const remappedStore=stores.find(item=>item.id===document.querySelector('select[aria-label="刊登店铺"]').value);
+  const oldMarkets=remappedStore.marketplaces;
+  const beforeRemap=document.querySelector(".published-cover-button");
+  remappedStore.marketplaces=oldMarkets.map(market=>({...market,user_id:"987654321"}));
+  catalogParentState="running";catalogScopesChanged=true;
+  await listStores(true);
+  await waitFor(()=>catalogButton("按新站点继续同步")&&!catalogButton("按新站点继续同步").disabled,
+    "archived running task disabled current-site recovery");
+  await waitFor(()=>document.querySelector(".published-cover-button")&&document.querySelector(".published-cover-button")!==beforeRemap,
+    "old marketplace seller's loaded view remained mounted");
+  flushSync(()=>catalogButton("按新站点继续同步").click());
+  await waitFor(()=>catalogInitPosts===1&&catalogButton("初始化中")?.disabled,"remapped initialization did not resume exactly once");
   root.unmount();
   } else {
   document.documentElement.classList.add("una-desktop-toolbar-document");
