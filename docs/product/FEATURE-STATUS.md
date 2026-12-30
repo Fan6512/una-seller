@@ -246,6 +246,8 @@
 
 **PUB-05B · 第十三批（开发分支，未上线）** 手动同步和查看保留整组等效尺码。复制和新建按 [官方领域技术规格](https://global-selling.mercadolibre.com/devsite/api-docs/first-steps) 的 `multivalued` 标签编辑多个列表值，上传前校验官方选项、必填和重复值。刊登仍逐商品或变体手动选择尺码表和尺码行。后端按 [UP 尺码表关联规则](https://global-selling.mercadolibre.com/devsite/en_us/price-discount/user-products-with-a-size-chart) 核对站点、主尺码和所选行，商品的等效尺码可以匹配该行中的任一对应值。模拟平台和隔离 PostgreSQL 验证通过，真实店铺待 CBT-02。
 
+**PUB-05B · 第十四批（开发分支，未上线）** 已刊登商品按所选站点的变体和子卖家读取可用库存节点，一次只更新同一全球变体的一个卖家仓节点。保存后核对该节点数量，数值已一致时跳过写入，平台仓维持只读。图片更新提交同一全球变体的完整有序图集。确认上传成功的文件可按摘要取回图片 ID，结果未知的上传不自动重发，图集保存结果待核实时仅做回读。公开文档未提供跨境专用节点回读或按文件摘要查询上传结果的接口。当前节点回读参照官方站点接口，真实跨境授权下的可用性待 CBT-02。参考 [Global Selling 变体更新](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt) 和 [多仓库存接口](https://developers.mercadolibre.com.mx/en_us/tools/multi-origin-stock)。
+
 ### 4.5 订单、物流与财务（11）
 
 | ID | 功能范围 | 当前状态 | 下一门禁 / 说明 | 证据 |

@@ -98,7 +98,11 @@ window.fetch = (path, options) => {
       path: [{ id: "CBT1", name: "Home" }, { id: "CBT2", name: "Other" }], path_zh: ["家居", "Other"] }] }));
   }
   if(url.pathname.endsWith("/action")){
-    listingWrites.push([url.pathname,JSON.parse(options.body)]);
+    const action=JSON.parse(options.body);
+    listingWrites.push([url.pathname,action]);
+    if(action.kind==="stock_nodes")return Promise.resolve(Response.json({state:"verified",locations:[
+      {store_id:"W1",network_node_id:"N1",quantity:3},{store_id:"W2",network_node_id:"N2",quantity:14}
+    ]}));
     if(url.pathname.includes("MLBguardA")&&JSON.parse(options.body).kind==="resume")
       return Promise.resolve(Response.json({state:"pending",message:"等待回读"}));
     return Promise.resolve(Response.json(url.pathname.includes("MLBguardB")?{state:"rejected",message:"平台拒绝修改"}:{state:"verified"}));
@@ -994,6 +998,21 @@ try {
   await click("dialog[open] button","核实结果");
   await loaded("dialog[open]","平台拒绝修改");
   assert(listingWrites.length===6&&listingWrites[5][0].includes("MLBguardA")&&listingWrites[5][1].kind==="verify"&&manage("B").checked,"mixed verification replayed rejection");
+  await click("dialog[open] button:not([disabled])","关闭");
+  await click("button:not([disabled])","修改库存");
+  await loaded("dialog[open] option","W2 / N2");
+  const stockNode=document.querySelector("dialog[open] select");
+  assert(document.querySelector('dialog[open] input[name="value"]').disabled,"inventory enabled before selecting a node");
+  input(stockNode,"1");
+  const nodeQty=document.querySelector('dialog[open] input[name="value"]');
+  assert(nodeQty.value==="14","selected inventory did not show node quantity");
+  input(nodeQty,"18");
+  await click("dialog[open] button","保存并更新平台");
+  await loaded("dialog[open]","平台拒绝修改");
+  const [[nodePath,lookup],[updatePath,change]]=listingWrites.slice(6);
+  assert(nodePath===updatePath&&nodePath.includes("MLBguardB")&&lookup.kind==="stock_nodes"&&
+    change.kind==="stock"&&change.site==="MLB"&&change.logistic_type==="remote"&&change.warehouse==="W2"&&
+    change.node==="N2"&&change.value==="18"&&nodeQty.value==="18","warehouse selection or rejected edit lost");
   await click("dialog[open] button","关闭");
   flushSync(() => familyMode.click());
   assert(familyMode.checked && document.querySelector(".published-expand-family"),
