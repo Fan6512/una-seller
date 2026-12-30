@@ -15,3 +15,9 @@ This draft does not authorize a migration or an API/worker rollover. Test first 
 ## Isolated regression evidence (2026-12-30)
 
 PostgreSQL 17.6, loopback only. The old CLI at `a2b0760d` created a 0070 database. Seeded 192,000 synthetic item snapshots (192 deliberately missing seller evidence), one sync and one task. Saved a custom-format backup, then ran the candidate CLI at `901e32ef` twice. Full first migration: 3.303 s; replay: 0.278 s on this fixture. Aggregate count, missing-evidence count and an unordered content checksum were identical pre/post. A transaction proved the old UPSERT target fails with SQLSTATE 42P10, and that both sellers can retain the same legacy item key. Restoring the pre-change backup into a separate empty database preserved all three aggregates; the old CLI and old conflict target worked there. Synthetic row sizes, disk, concurrency and credentials are not production evidence; the maintenance/real-role release gates above remain open.
+
+## 0072：刊登批次未登记封口（随本候选离线切换）
+
+- 与 0071 一并在停写的 PG17 代表性恢复库使用已批准的显式 `api migrate --timeout ...` 完整迁移、重放。0072 为新增 owner/batch 主键私有封口表及 admission 插入触发器，不删除、重写旧业务记录。确保 RLS 已启用、PUBLIC 无权限、触发器启用且绑定正确函数。
+- 运行角色须具备 `app.cbt_publication_batch_seals` 的 SELECT/INSERT、原队列权限并能读取完整受信范围；服务显式设置 `row_security=off`，使不能读取完整范围的 RLS 角色报错（不是绕过 RLS）。真实部署角色取证尚未完成。确认封存与旧批次 INSERT 竞争只能有一方成功；提交未知保留原回执。历史回执只读查询不取消原任务。
+- 封口 UUID 是防止迟到登记的持久凭证，不能定期清理或仅恢复旧应用/旧表。生产恢复、真实刊登与角色授权仍需独立批准。
