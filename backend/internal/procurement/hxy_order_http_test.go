@@ -47,7 +47,7 @@ func assertHXYSignedRequest(t *testing.T, request *http.Request, expected hxyOrd
 		t.Fatal(err)
 	}
 	_ = request.Body.Close()
-	want := fmt.Sprintf(`{"isCb":"1","page":"1","pageSize":"10","platform":"mercadolibre","platformOrderSn":%q,"tab":%q}`, expected.scope.order, expected.tab)
+	want := fmt.Sprintf(`{"tab":%q,"platform":"mercadolibre","isCb":"1","platformOrderSn":%q,"page":"1","pageSize":"10"}`, expected.tab, expected.scope.order)
 	ts := request.Header.Get("RequestTimestamp")
 	seconds, err := strconv.ParseInt(ts, 10, 64)
 	now := time.Now().Unix()

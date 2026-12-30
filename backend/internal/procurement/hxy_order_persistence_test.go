@@ -255,6 +255,67 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 			t.Fatal("stale readback", e)
 		}
 	})
+	// A complete ordinary renewal is deliberately NOT a new grant. It seals
+	// an executing round only, and must not destroy the reusable merchant
+	// binding, an unused approval, or a completed, still-authorized receipt.
+	for _, cut := range []int{1, 6} {
+		t.Run(fmt.Sprintf("ordinary_core_refresh_after_page_%d", cut), func(t *testing.T) {
+			v := setup(false)
+			renew := func() {
+				t.Helper()
+				var generation, lease, current string
+				err := db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET refresh_lock=gen_random_uuid(),refresh_lease_until=clock_timestamp()+interval '30 seconds'
+ WHERE id=$1 AND owner_user_id=$2 AND refresh_lock IS NULL RETURNING procurement_generation::text,refresh_lock::text`,
+					v.store, v.owner).Scan(&generation, &lease)
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = db.QueryRow(ctx, `UPDATE app.meli_store_connections
+ SET access_token_ciphertext=$1,refresh_token_ciphertext=$2,access_token_expires_at=clock_timestamp()+interval '1 hour',
+ refresh_lock=NULL,refresh_lease_until=NULL,procurement_generation=NULL
+ WHERE id=$3 AND owner_user_id=$4 AND refresh_lock=$5 AND status='connected' RETURNING procurement_generation::text`,
+					[]byte("synthetic-access-"+lease), []byte("synthetic-refresh-"+lease), v.store, v.owner, lease).Scan(&current)
+				if err != nil || current != generation {
+					t.Fatal("complete ordinary refresh revoked its stable grant", err)
+				}
+			}
+			var calls atomic.Int32
+			p, e := repo.runStoredHXYOrder(ctx, v.owner, v.approval, read(v, &calls, func(i int) {
+				if i == cut {
+					renew()
+				}
+			}, false, false))
+			if e == nil || p != (hxyOrderProjection{}) || int(calls.Load()) != cut {
+				t.Fatalf("renewal crossed in-flight fence: pages=%d, error=%v", calls.Load(), e)
+			}
+			state(v, "stopped", cut)
+			if p, e := repo.readStoredHXYOrderReceipt(ctx, v.owner, v.approval); e == nil || p != (hxyOrderProjection{}) {
+				t.Fatal("interrupted observation exposed")
+			}
+			deny(v, v.owner)
+			// Only a new explicit synthetic approval may dispatch another round.
+			var fresh string
+			err := db.QueryRow(ctx, `INSERT INTO app.procurement_hxy_order_read_approvals(owner_user_id,binding_id,order_id,binding_revision,order_updated_at,purchase_updated_at,valid_through)
+ SELECT owner_user_id,binding_id,order_id,binding_revision,order_updated_at,purchase_updated_at,clock_timestamp()+interval '2 minutes'
+ FROM app.procurement_hxy_order_read_approvals WHERE id=$1 RETURNING id::text`, v.approval).Scan(&fresh)
+			if err != nil {
+				t.Fatal(err)
+			}
+			v.approval = fresh
+			renew() // unused approval is bound to grant, not the old token
+			calls.Store(0)
+			p, e = repo.runStoredHXYOrder(ctx, v.owner, v.approval, read(v, &calls, nil, false, false))
+			if e != nil || calls.Load() != 6 || p.warehouseMeaning != "pending_processing" {
+				t.Fatal("fresh approval under unchanged grant failed", e)
+			}
+			state(v, "observed", 6)
+			renew() // completed receipt likewise belongs to the stable grant
+			if recovered, e := repo.readStoredHXYOrderReceipt(ctx, v.owner, v.approval); e != nil || recovered != p {
+				t.Fatal("ordinary renewal discarded completed receipt", e)
+			}
+		})
+	}
 	t.Run("not_observed_is_not_absence", func(t *testing.T) {
 		v := setup(false)
 		var calls atomic.Int32

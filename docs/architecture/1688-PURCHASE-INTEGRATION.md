@@ -94,3 +94,10 @@
 1. 到 [1688 开放平台](https://aop.alibaba.com/) 的本应用控制台，确认已经获批的 app 类型、买家订单/包裹/轨迹权限及现行方法版本、授权回调和额度；仅记录脱敏批准信息及官方方法文档链接，不提供 AppKey、Secret、Token、Cookie 或订单正文。官方 [常见问题](https://aop.alibaba.com/doc/docPage.htm?id=489289) 说明通用一次性授权码/token、签名和配额规则，不等于本应用已有对应 API 权限。旧 [TOP 买家订单](https://api.alidayu.com/docs/api.htm?apiId=29432) 文档及其物流接口属于 TOP 协议，不能照搬方法、签名或网关到 AOP；注意 [官方 API 下线/替换公告](https://aop.alibaba.com/doc/notice.htm)，核对当前版本而非第三方示例。
 2. 在官方方法说明核实官网/App 手工采购单是否在授权范围、授权前历史单能否按号查询、历史保留范围，分别确认物流读取是否获批。若只能访问本应用创建的订单，不进入历史手工订单自动查询。
 3. 条件满足后另行批准单笔本人历史订单（渠道/时间已知）只读验收：先证实会话买家身份与订单绑定，再确认已付、已结退款和币种/单位；对同一订单的包裹和承运商分别核对实际运单。保留脱敏的状态、字段语义和时间，不提供私密原文；只证实样本范围，不外推所有历史采购。
+
+### 用户提供的官方 v1 方法文档（2026-12-30，待核验）
+
+- [alibaba.trade.getBuyerOrderList v1](https://open.1688.com/api/apidocdetail.htm?aopApiCategory=trade_new&id=com.alibaba.trade%3Aalibaba.trade.getBuyerOrderList-1)
+- [alibaba.trade.get.buyerView v1](https://open.1688.com/api/apidocdetail.htm?aopApiCategory=trade_new&id=com.alibaba.trade%3Aalibaba.trade.get.buyerView-1)
+
+这两个用户提供的官方方法链接是后续文档核对对象，并非既有正式接口合同。公开 HTTP 200 只取得动态页面外壳，浏览访问受限，尚未完整读取或核验请求参数、返回结构、签名、权限条件、示例以及历史订单可见范围。已请用户提供相应 PDF，包括请求/响应定义、权限及示例，以及独立的物流/包裹接口说明。不得根据方法名猜测字段、计量单位或平台权限；真实买家授权与单笔只读验收仍 HOLD。

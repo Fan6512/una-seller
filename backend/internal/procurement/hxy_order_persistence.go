@@ -2,6 +2,7 @@ package procurement
 
 import (
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -14,8 +15,18 @@ import (
 // resolver must admit merchant bindings and one-order approvals. No method here
 // accepts an order response as identity evidence, decrypts a credential, opens
 // a network connection, creates an approval or writes Core procurement data.
+// The stable procurement generation is the binding identity. An ordinary
+// refresh preserves it, but the executing round must not cross a token change.
+// This stamp lives exclusively in the claim's memory, never in its receipt,
+// request, merchant binding, or persisted approval.
+type hxyCoreTokenStamp struct {
+	access, refresh [sha256.Size]byte
+	expires         time.Time
+}
+
 type hxyStoredRead struct {
 	evidence   hxyOrderEvidence
+	coreToken  hxyCoreTokenStamp
 	state      string
 	pages      int
 	projection []byte
@@ -62,10 +73,12 @@ func lockHXYRead(ctx context.Context, tx pgx.Tx, owner, approval string) (hxySto
 	m := &e.merchant
 	a := &e.account
 	var approvedRevision int64
-	var expires time.Time
+	var expires, tokenExpiry time.Time
+	var accessCipher, refreshCipher []byte
 	err = tx.QueryRow(ctx, `SELECT c.seller_id,c.procurement_generation::text,a.id::text,a.canonical_tenant,a.external_account_id,
   a.auth_revision,a.credential_revision,a.status,b.customer_id,b.shop_id,b.platform_shop_id,b.binding_revision,
-  q.binding_revision,q.valid_through,COALESCE(p.purchase_tracking_number,''),COALESCE(p.purchase_order_id,''),q.state,q.pages_reserved,q.projection
+  q.binding_revision,q.valid_through,COALESCE(p.purchase_tracking_number,''),COALESCE(p.purchase_order_id,''),q.state,q.pages_reserved,q.projection,
+  c.access_token_ciphertext,c.refresh_token_ciphertext,c.access_token_expires_at
  FROM app.procurement_hxy_order_read_approvals q
  JOIN app.procurement_hxy_shop_bindings b ON (b.id,b.owner_user_id)=(q.binding_id,q.owner_user_id)
  JOIN app.meli_store_connections c ON (c.id,c.owner_user_id)=(b.store_id,b.owner_user_id)
@@ -76,19 +89,22 @@ func lockHXYRead(ctx context.Context, tx pgx.Tx, owner, approval string) (hxySto
  AND (b.store_id,b.account_id,b.site_id,b.logistic_type,b.child_seller_id,q.order_id)=($4::uuid,$5::uuid,$6,$7,$8,$9)
  AND EXISTS (SELECT FROM app.users WHERE id=q.owner_user_id)
  AND b.active AND b.binding_revision=q.binding_revision AND q.approved_at<=clock_timestamp() AND q.valid_through>clock_timestamp()
- AND c.unbound_at IS NULL AND c.status='connected' AND c.operations_enabled AND c.marketplaces_status='verified'
+ AND c.unbound_at IS NULL AND c.archived_seller_id IS NULL AND c.status='connected' AND c.operations_enabled AND c.marketplaces_status='verified'
  AND c.seller_id=b.parent_seller_id AND c.procurement_generation=b.store_generation
- AND c.access_token_expires_at>clock_timestamp() AND c.refresh_lock IS NULL AND octet_length(c.access_token_ciphertext)>0
+ AND c.access_token_expires_at>clock_timestamp() AND c.refresh_lock IS NULL AND c.refresh_lease_until IS NULL
+ AND octet_length(c.access_token_ciphertext)>0 AND octet_length(c.refresh_token_ciphertext)>0
+ AND app.procurement_marketplaces_valid(c.marketplaces,c.seller_id)
  AND (SELECT count(*)=1 AND min(m->>'user_id')=b.child_seller_id FROM jsonb_array_elements(c.marketplaces) m
        WHERE m->>'site_id'=b.site_id AND m->>'logistic_type'=b.logistic_type)
  AND NOT EXISTS (SELECT FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'user_id'=b.child_seller_id AND m->>'site_id' IS DISTINCT FROM b.site_id)
  AND a.provider='hxy' AND a.status='active' AND a.auth_revision=b.auth_revision AND a.credential_revision=b.credential_revision
  AND a.canonical_tenant=b.tenant AND a.external_account_id=b.external_account_id
  AND o.updated_at=q.order_updated_at AND p.updated_at IS NOT DISTINCT FROM q.purchase_updated_at`,
-		approval, owner, k.binding, k.store, k.account, k.site, k.logistic, k.seller, k.order).Scan(&e.core.store.parentSeller, &e.core.storeGeneration, &a.ID, &a.CanonicalTenant, &a.ExternalAccountID, &a.AuthRevision, &a.CredentialRevision, &a.Status, &m.customer, &m.shop, &m.platformShop, &m.bindingRevision, &approvedRevision, &expires, &e.core.refs.domestic, &e.core.refs.purchase1688, &out.state, &out.pages, &out.projection)
+		approval, owner, k.binding, k.store, k.account, k.site, k.logistic, k.seller, k.order).Scan(&e.core.store.parentSeller, &e.core.storeGeneration, &a.ID, &a.CanonicalTenant, &a.ExternalAccountID, &a.AuthRevision, &a.CredentialRevision, &a.Status, &m.customer, &m.shop, &m.platformShop, &m.bindingRevision, &approvedRevision, &expires, &e.core.refs.domestic, &e.core.refs.purchase1688, &out.state, &out.pages, &out.projection, &accessCipher, &refreshCipher, &tokenExpiry)
 	if err != nil {
 		return out, hxyNoRow(err)
 	}
+	out.coreToken = hxyCoreTokenStamp{sha256.Sum256(accessCipher), sha256.Sum256(refreshCipher), tokenExpiry.UTC()}
 	a.OwnerUserID = owner
 	e.core.store.owner = owner
 	e.core.store.store = k.store
@@ -136,18 +152,18 @@ func (r *Repository) withHXYRead(ctx context.Context, owner, id string, write fu
 	return current, nil
 }
 
-func sameHXYRead(v hxyStoredRead, round *hxyOrderRound, state string, pages int) bool {
+func sameHXYRead(v hxyStoredRead, round *hxyOrderRound, token hxyCoreTokenStamp, state string, pages int) bool {
 	f, ok := v.evidence.fence(time.Now())
-	return ok && f == round.approved && v.evidence.core.refs == round.refs && v.state == state && v.pages == pages
+	return ok && f == round.approved && v.evidence.core.refs == round.refs && v.coreToken == token && v.state == state && v.pages == pages
 }
 
-func (r *Repository) reserveHXYPage(ctx context.Context, owner, id string, round *hxyOrderRound, n int, req hxyOrderRequest) error {
+func (r *Repository) reserveHXYPage(ctx context.Context, owner, id string, round *hxyOrderRound, token hxyCoreTokenStamp, n int, req hxyOrderRequest) error {
 	plan, err := planHXYOrderReads(round.approved.scope)
 	if err != nil || n < 0 || n >= len(plan) || plan[n] != req {
 		return ErrConflict
 	}
 	_, err = r.withHXYRead(ctx, owner, id, func(ctx context.Context, tx pgx.Tx, v hxyStoredRead) error {
-		if !sameHXYRead(v, round, "running", n) {
+		if !sameHXYRead(v, round, token, "running", n) {
 			return ErrConflict
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.procurement_hxy_order_read_approvals SET pages_reserved=pages_reserved+1
@@ -194,6 +210,7 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 	ctx, cancel := context.WithTimeout(ctx, hxyPilotRoundTimeout)
 	defer cancel()
 	var round *hxyOrderRound
+	var token hxyCoreTokenStamp
 	_, err := r.withHXYRead(ctx, owner, id, func(ctx context.Context, tx pgx.Tx, v hxyStoredRead) error {
 		if v.state != "approved" || v.pages != 0 {
 			return ErrConflict
@@ -203,6 +220,7 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 		if err != nil {
 			return err
 		}
+		token = v.coreToken
 		tag, err := tx.Exec(ctx, `UPDATE app.procurement_hxy_order_read_approvals SET state='running'
    WHERE id=$1::uuid AND owner_user_id=$2::uuid AND state='approved' AND valid_through>clock_timestamp()`, id, owner)
 		if err == nil && tag.RowsAffected() != 1 {
@@ -218,12 +236,12 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 	pages := 0
 	p, err := round.run(ctx, func(ctx context.Context) (hxyOrderEvidence, error) {
 		v, e := r.withHXYRead(ctx, owner, id, nil)
-		if e == nil && !sameHXYRead(v, round, "running", pages) {
+		if e == nil && !sameHXYRead(v, round, token, "running", pages) {
 			e = ErrConflict
 		}
 		return v.evidence, e
 	}, func(ctx context.Context, req hxyOrderRequest) (int, io.ReadCloser, error) {
-		if e := r.reserveHXYPage(ctx, owner, id, round, pages, req); e != nil {
+		if e := r.reserveHXYPage(ctx, owner, id, round, token, pages, req); e != nil {
 			return 0, nil, e
 		}
 		pages++
@@ -255,7 +273,7 @@ func (r *Repository) runStoredHXYOrder(ctx context.Context, owner, id string, re
 		}
 	}
 	_, err = r.withHXYRead(ctx, owner, id, func(ctx context.Context, tx pgx.Tx, v hxyStoredRead) error {
-		if !sameHXYRead(v, round, "running", 6) {
+		if !sameHXYRead(v, round, token, "running", 6) {
 			return ErrConflict
 		}
 		tag, err := tx.Exec(ctx, `UPDATE app.procurement_hxy_order_read_approvals SET state=$3,projection=$4::jsonb

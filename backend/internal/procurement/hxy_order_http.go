@@ -95,7 +95,16 @@ func (r *hxyOrderHTTPReader) read(ctx context.Context, req hxyOrderRequest) (int
 	}
 	// Failure after the durable permit is consumed is never authorization to
 	// resend it (including a failure before a byte was put on the wire).
-	body, err := json.Marshal(req.payload())
+	// Preserve the evidenced A3 request's original compact field order,
+	// signing and sending the very same bytes (no map sorting/canonicalization).
+	body, err := json.Marshal(struct {
+		Tab      string `json:"tab"`
+		Platform string `json:"platform"`
+		IsCB     string `json:"isCb"`
+		Order    string `json:"platformOrderSn"`
+		Page     string `json:"page"`
+		PageSize string `json:"pageSize"`
+	}{req.tab, "mercadolibre", "1", req.scope.order, "1", "10"})
 	if err != nil {
 		return 0, nil, errHXYOrderReadStopped
 	}
