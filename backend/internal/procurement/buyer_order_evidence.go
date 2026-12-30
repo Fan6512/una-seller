@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var errBuyerOrderNotObserved = errors.New("1688 buyer order not observed in this read")
@@ -27,7 +28,13 @@ type buyerOrderReadScope struct {
 	owner, store, parentSeller, childSeller, site, logistic, order, storeGeneration string
 	buyerBinding, buyerID, requestedPurchaseID                                      string
 	authRevision, credentialRevision                                                int64
-	manual                                                                          buyerManualReference
+	// Actual Core meli_orders.updated_at read in canonical UTC, not a client timestamp.
+	orderUpdatedAt time.Time
+	// Independently established that the entire supplier order cost belongs only to
+	// this sales order. Existing purchase_order_id is not unique; neither an exact
+	// ID nor one observed local link establishes exclusivity or allocation.
+	wholePurchaseCostVerified bool
+	manual                    buyerManualReference
 }
 
 func (s buyerOrderReadScope) valid() bool {
@@ -37,7 +44,8 @@ func (s buyerOrderReadScope) valid() bool {
 		}
 	}
 	m := s.manual
-	if !buyerPurchaseNumber.MatchString(s.requestedPurchaseID) || s.authRevision < 1 || s.credentialRevision < 1 {
+	if !buyerPurchaseNumber.MatchString(s.requestedPurchaseID) || s.authRevision < 1 || s.credentialRevision < 1 ||
+		s.orderUpdatedAt.IsZero() || s.orderUpdatedAt.Location() != time.UTC {
 		return false
 	}
 	if m.revision == "" {
@@ -111,7 +119,9 @@ func projectBuyerOrder(start, current buyerOrderReadScope, rows []buyerOrderEvid
 		}
 		out.purchaseReference = "match"
 	}
-	out.manualCost = compareBuyerCost(m.costCNY, r.settlement)
+	if start.wholePurchaseCostVerified {
+		out.manualCost = compareBuyerCost(m.costCNY, r.settlement)
+	}
 	out.domesticTracking = compareBuyerPackages(m.tracking, r.packagesComplete, r.packages)
 	return out, nil
 }

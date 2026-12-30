@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"testing"
+	"time"
 )
 
 func buyerTestFen(v int64) *int64 { return &v }
@@ -13,6 +14,7 @@ func buyerTestOrder() (buyerOrderReadScope, buyerOrderEvidence) {
 		owner: "owner", store: "store", parentSeller: "parent", childSeller: "child", site: "MLB", logistic: "remote",
 		order: "20000000000001", storeGeneration: "generation-1", buyerBinding: "binding", buyerID: "buyer",
 		requestedPurchaseID: "01234567890123456789", authRevision: 3, credentialRevision: 5,
+		orderUpdatedAt: time.Date(2026, 12, 23, 12, 0, 0, 0, time.UTC), wholePurchaseCostVerified: true,
 		manual: buyerManualReference{revision: "rev1", purchaseID: "01234567890123456789", costCNY: "39.00", tracking: "SF/123"},
 	}
 	row := buyerOrderEvidence{
@@ -81,6 +83,8 @@ func TestBuyerOrderEvidenceScopeFence(t *testing.T) {
 		{"site", func(s *buyerOrderReadScope) { s.site = "MLM" }},
 		{"logistic", func(s *buyerOrderReadScope) { s.logistic = "fulfillment" }},
 		{"sale", func(s *buyerOrderReadScope) { s.order += "2" }},
+		{"sale revision changed", func(s *buyerOrderReadScope) { s.orderUpdatedAt = s.orderUpdatedAt.Add(time.Microsecond) }},
+		{"whole order allocation proof revoked", func(s *buyerOrderReadScope) { s.wholePurchaseCostVerified = false }},
 		{"store generation", func(s *buyerOrderReadScope) { s.storeGeneration += "2" }},
 		{"buyer binding", func(s *buyerOrderReadScope) { s.buyerBinding += "2" }},
 		{"buyer id", func(s *buyerOrderReadScope) { s.buyerID += "2" }},
@@ -107,6 +111,8 @@ func TestBuyerOrderEvidenceScopeFence(t *testing.T) {
 		mutate func(*buyerOrderReadScope)
 	}{
 		{"no buyer", func(s *buyerOrderReadScope) { s.buyerID = "" }},
+		{"missing Core sale revision", func(s *buyerOrderReadScope) { s.orderUpdatedAt = time.Time{} }},
+		{"noncanonical Core sale revision", func(s *buyerOrderReadScope) { s.orderUpdatedAt = s.orderUpdatedAt.In(time.FixedZone("offset", 3600)) }},
 		{"no auth revision", func(s *buyerOrderReadScope) { s.authRevision = 0 }},
 		{"no credential revision", func(s *buyerOrderReadScope) { s.credentialRevision = 0 }},
 		{"blank requested order", func(s *buyerOrderReadScope) { s.requestedPurchaseID = "" }},
@@ -123,6 +129,20 @@ func TestBuyerOrderEvidenceScopeFence(t *testing.T) {
 				t.Fatal(got, err)
 			}
 		})
+	}
+}
+
+func TestBuyerOrderWholeCostAllocation(t *testing.T) {
+	s, row := buyerTestOrder()
+	// A purchase number may be referenced by multiple Core sales orders. Even a
+	// complete CNY settlement and exact purchase/waybill match prove no allocation.
+	s.wholePurchaseCostVerified = false
+	for _, manual := range []buyerManualReference{s.manual, {}, {revision: "tracking-only", costCNY: "39", tracking: "SF/123"}} {
+		s.manual = manual
+		got, err := projectBuyerOrder(s, s, []buyerOrderEvidence{row})
+		if err != nil || got.manualCost != "unknown" || got.domesticTracking == "unknown" {
+			t.Fatal(got, err)
+		}
 	}
 }
 
