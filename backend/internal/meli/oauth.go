@@ -352,7 +352,7 @@ func (s *Service) Complete(ctx context.Context, state, code, providerError strin
  access_token_expires_at=EXCLUDED.access_token_expires_at,last_checked_at=now(),updated_at=now(),
  marketplaces=EXCLUDED.marketplaces,marketplaces_status=EXCLUDED.marketplaces_status,
  marketplaces_checked_at=EXCLUDED.marketplaces_checked_at,
- refresh_lock=NULL,refresh_lease_until=NULL
+ refresh_lock=NULL,refresh_lease_until=NULL,procurement_generation=gen_random_uuid()
  WHERE app.meli_store_connections.owner_user_id=EXCLUDED.owner_user_id
  RETURNING id::text,seller_id,COALESCE(nickname,''),COALESCE(display_name,''),status,access_token_expires_at,
  updated_at,marketplaces_status,marketplaces,operations_enabled,messages_enabled,read_only_protection,publication_enabled`,

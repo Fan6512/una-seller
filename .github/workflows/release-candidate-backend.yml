@@ -231,11 +231,21 @@ jobs:
             AND (SELECT count(*)=1 FROM pg_trigger WHERE tgrelid='app.meli_published_listings'::regclass
               AND tgname='meli_listing_variant_archive' AND tgenabled IN ('O','A')
               AND tgfoid=to_regprocedure('app.archive_reassigned_listing_variant()'))
-            AND (SELECT relrowsecurity FROM pg_class WHERE oid='app.meli_listing_variant_archive'::regclass);
+            AND (SELECT relrowsecurity FROM pg_class WHERE oid='app.meli_listing_variant_archive'::regclass)
+            AND (SELECT count(*)=count(DISTINCT procurement_generation)
+              AND count(*)=count(NULLIF(procurement_generation,'00000000-0000-0000-0000-000000000000'::uuid))
+              FROM app.meli_store_connections)
+            AND (SELECT count(*)=1 FROM information_schema.columns WHERE table_schema='app'
+              AND table_name='meli_store_connections' AND column_name='procurement_generation'
+              AND data_type='uuid' AND is_nullable='NO' AND column_default='gen_random_uuid()')
+            AND (SELECT count(*)=1 FROM pg_trigger WHERE tgrelid='app.meli_store_connections'::regclass
+              AND tgname='rotate_procurement_generation' AND tgtype=23 AND tgenabled IN ('O','A')
+              AND tgfoid=to_regprocedure('app.rotate_procurement_generation()'))
+            AND to_regclass('app.procurement_accounts') IS NULL AND to_regclass('app.procurement_hxy_order_read_approvals') IS NULL;
           SQL
             verify_batch_seals_schema "$1"
             pg -d "$1" -Atc "SELECT count(*)=0 FROM app.cbt_publication_batch_seals" | grep -qx 't'
-            printf '0062/0069/0071/0072 initial state, seller key, archive and constraints verified: %s\n' "$1"
+            printf '0062/0069/0071/0072/0073 initial state, seller key, archive, generation and constraints verified: %s\n' "$1"
           }
           verify_batch_seals_schema() {
             pg -d "$1" -At <<'SQL' | grep -qx 't'
@@ -978,7 +988,7 @@ jobs:
           SQL
             current_listing_fields() {
               pg -d synthetic_0052 -At <<'SQL'
-          SELECT id,publication_rules,publication_rules_revision FROM app.meli_store_connections ORDER BY id;
+          SELECT id,publication_rules,publication_rules_revision,procurement_generation FROM app.meli_store_connections ORDER BY id;
           SELECT store_id,site_id,logistic_type,listing_id,seller_id,checked_at FROM app.meli_published_listings ORDER BY store_id,site_id,logistic_type,listing_id,seller_id;
           SELECT id,incremental FROM app.meli_listing_tasks ORDER BY id;
           SELECT task_id,listing_id,state,error_code FROM app.meli_listing_task_items ORDER BY task_id,listing_id;

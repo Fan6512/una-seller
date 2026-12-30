@@ -108,6 +108,14 @@ func TestSyncMarketplaceAdditionsPG(t *testing.T) {
 	if err := db.QueryRow(ctx, `UPDATE app.meli_store_connections SET marketplaces=$2::jsonb,access_token_expires_at=now()+interval '2 hours',read_only_protection=true,publication_enabled=false WHERE id=$1 RETURNING seller_id`, store, initial).Scan(&seller); err != nil {
 		t.Fatal(err)
 	}
+	currentGeneration := func() string {
+		t.Helper()
+		var g string
+		if err := db.QueryRow(ctx, "SELECT procurement_generation::text FROM app.meli_store_connections WHERE id=$1", store).Scan(&g); err != nil {
+			t.Fatal(err)
+		}
+		return g
+	}
 	var calls atomic.Int32
 	// The sole remote operation is a mock GET. A drift simulated while it
 	// is in flight must fence the local update.
@@ -220,6 +228,7 @@ func TestSyncMarketplaceAdditionsPG(t *testing.T) {
 	}
 	reset()
 	invalid.Store(true)
+	beforeRejected := currentGeneration()
 	if n, err := s.SyncMarketplaceAdditions(ctx, owner, store); n != 0 || !errors.Is(err, ErrCBTMarketplaceMismatch) {
 		t.Fatal("non-additive response allowed update")
 	}
@@ -227,11 +236,15 @@ func TestSyncMarketplaceAdditionsPG(t *testing.T) {
 	if err != nil || !bytes.Equal(before.marketsJSON, after.marketsJSON) {
 		t.Fatal("rejected response changed mapping")
 	}
+	if currentGeneration() != beforeRejected {
+		t.Fatal("rejected mapping changed procurement generation")
+	}
 	reset()
 	invalid.Store(false)
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_cbt_c0_evidence(store_id,owner_user_id,publication_mode,evidence,checked_at) VALUES($1,$2,'standard_up','{}'::jsonb,now())`, store, owner); err != nil {
 		t.Fatal(err)
 	}
+	beforeAddition := currentGeneration()
 	n, err := s.SyncMarketplaceAdditions(ctx, owner, store)
 	if err != nil || n != 1 || calls.Load() != 3 {
 		t.Fatalf("verified additive sync failed or sent unexpected requests: n=%d calls=%d err=%v", n, calls.Load(), err)
@@ -250,8 +263,15 @@ func TestSyncMarketplaceAdditionsPG(t *testing.T) {
  (SELECT count(*) FROM app.meli_cbt_c0_evidence WHERE store_id=$1) FROM app.meli_store_connections WHERE id=$1`, store).Scan(&readOnly, &publication, &checked, &count); err != nil || !readOnly || publication || !checked || count != 0 {
 		t.Fatal("policy changed or old C0 proof remained")
 	}
+	afterAddition := currentGeneration()
+	if afterAddition == beforeAddition {
+		t.Fatal("verified marketplace addition did not rotate procurement generation")
+	}
 	reset()
 	if n, err := s.SyncMarketplaceAdditions(ctx, owner, store); n != 0 || err != nil || calls.Load() != 4 {
 		t.Fatalf("identical sync was not a no-op: %v", err)
+	}
+	if currentGeneration() != afterAddition {
+		t.Fatal("identical mapping sync rotated procurement generation")
 	}
 }
