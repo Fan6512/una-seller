@@ -364,6 +364,49 @@ func (s *Service) sendListingAction(ctx context.Context, token, up, id string, a
 	return receipt(*target, result.Task)
 }
 
+// A finished task is evidence only when the response identifies a unique
+// target and every product has a consistent final status. Shared/family
+// operations may have partially changed siblings even when a row failed.
+type listingActionTaskProduct struct {
+	ID, Status string
+	Reasons    []struct{ Code string }
+}
+
+func listingActionTaskOutcome(products []listingActionTaskProduct, up, siteUP string, a ListingAction) (warning, refusal string, known bool) {
+	seen := make(map[string]bool, len(products))
+	matched := 0
+	for _, p := range products {
+		if !actionIdentifier.MatchString(p.ID) || seen[p.ID] || (p.Status != "succeeded" && p.Status != "failed") {
+			return "", "", false
+		}
+		seen[p.ID] = true
+		if p.ID == up || (siteUP != "" && p.ID == siteUP) {
+			matched++
+		}
+	}
+	if matched != 1 {
+		return "", "", false
+	}
+	for _, p := range products {
+		if p.Status != "failed" {
+			continue
+		}
+		reason := "平台异步任务存在失败的变体，请刷新家族资料"
+		if len(p.Reasons) > 0 && publicationCode(p.Reasons[0].Code) != "" {
+			reason += "（" + p.Reasons[0].Code + "）"
+		}
+		if a.Confirm == "shared" || a.Kind == "title" {
+			return "共享或家族修改存在失败，无法证实整体结果", "", false
+		}
+		if p.ID == up || (siteUP != "" && p.ID == siteUP) {
+			refusal = reason
+		} else {
+			warning = reason
+		}
+	}
+	return warning, refusal, true
+}
+
 func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id string, a ListingAction) ListingActionResult {
 	fail := func(msg string) ListingActionResult { return ListingActionResult{State: "failed", Message: msg} }
 	unknown := ListingActionResult{State: "pending", Message: "平台结果待核实，请点击「核实结果」，不会重复提交"}
@@ -716,39 +759,23 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 		var result struct {
 			Task     string `json:"task_id"`
 			Status   string
-			Products []struct {
-				ID, Status string
-				Reasons    []struct{ Code string }
-			} `json:"user_products"`
+			Products []listingActionTaskProduct `json:"user_products"`
 		}
 		code, err := s.listingGET(ctx, token, "/user-products-families/tasks/"+task, &result, nil)
 		if err != nil || code != 200 || result.Task != task || result.Status != "finished" || len(result.Products) == 0 {
 			return unknown
 		}
-		matched := false
-		for _, p := range result.Products {
-			if p.ID == up || (cached.UserProduct != nil && p.ID == *cached.UserProduct) {
-				matched = true
+		var refusal string
+		var known bool
+		warning, refusal, known = listingActionTaskOutcome(result.Products, up, siteUPID, a)
+		if !known {
+			if warning != "" {
+				unknown.Message = warning + "，保持待核实，不会再次提交。原请求编号：" + a.Request
 			}
-		}
-		if !matched {
 			return unknown
 		}
-		for _, p := range result.Products {
-			if p.Status == "failed" {
-				reason := "平台异步任务存在失败的变体，请刷新家族资料"
-				if len(p.Reasons) > 0 && publicationCode(p.Reasons[0].Code) != "" {
-					reason += "（" + p.Reasons[0].Code + "）"
-				}
-				if p.ID == up || (cached.UserProduct != nil && p.ID == *cached.UserProduct) {
-					return reject(reason)
-				}
-				warning = reason
-				continue
-			}
-			if p.Status != "succeeded" {
-				return unknown
-			}
+		if refusal != "" {
+			return reject(refusal)
 		}
 	}
 	d, err := fetch()

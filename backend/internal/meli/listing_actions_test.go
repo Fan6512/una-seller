@@ -78,6 +78,7 @@ func TestListingActionPostgres(t *testing.T) {
 	defer db.Exec(context.Background(), "DELETE FROM app.meli_listing_actions WHERE store_id=$1", store)
 	var puts, uploads atomic.Int32
 	var applied, finished, wrongStockIdentity, picturesApplied atomic.Bool
+	var taskOutcome atomic.Int32
 	var quantity atomic.Int32
 	quantity.Store(3)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,6 +126,14 @@ func TestListingActionPostgres(t *testing.T) {
 		case "/marketplace/items/MLB1/prices/automate":
 			fmt.Fprint(w, `{"item_id":"MLB1","status":"ACTIVE","item_rule":{"rule_id":"INT_EXT"}}`)
 		case "/user-products-families/tasks/task1":
+			switch taskOutcome.Load() {
+			case 1:
+				fmt.Fprint(w, `{"task_id":"task1","status":"finished","user_products":[{"id":"MLBU1","status":"succeeded"},{"id":"MLBU1","status":"failed"}]}`)
+				return
+			case 2:
+				fmt.Fprint(w, `{"task_id":"task1","status":"finished","user_products":[{"id":"MLBU1","status":"succeeded"},{"id":"U1","status":"failed"}]}`)
+				return
+			}
 			product := "MLBU9"
 			if finished.Load() {
 				product = "MLBU1"
@@ -239,6 +248,14 @@ func TestListingActionPostgres(t *testing.T) {
 	applied.Store(false)
 	run(8, "resume", "pending")
 	finished.Store(true)
+	taskOutcome.Store(1)
+	run(9, "verify", "pending")
+	taskOutcome.Store(2)
+	run(9, "verify", "pending")
+	if puts.Load() != 4 {
+		t.Fatal("ambiguous task released a permit or repeated the write")
+	}
+	taskOutcome.Store(0)
 	exec(`UPDATE app.meli_published_listings SET details=details||'{"last_updated":"2030-01-01T00:00:00Z"}'::jsonb WHERE store_id=$1`)
 	run(9, "verify", "pending")
 	exec(`UPDATE app.meli_published_listings SET details=details-'last_updated' WHERE store_id=$1`)
@@ -680,5 +697,37 @@ func TestListingActionPreparedCancelPostgres(t *testing.T) {
 	b.Request = "bbbbbbbb-1234-4000-8000-000000000002"
 	if got := s.ApplyListingAction(ctx, owner, store, "MLB1", b); got.State != "verified" || puts.Load() != 1 {
 		t.Fatalf("new confirmed request did not proceed: %+v", got)
+	}
+}
+
+func TestListingActionTaskScope(t *testing.T) {
+	for _, tc := range []struct {
+		name, kind, confirm, products string
+		known, reject, warning        bool
+	}{
+		{"unique site target", "pause", "item", `[{"id":"MLBU1","status":"succeeded"}]`, true, false, false},
+		{"unique global target", "pause", "item", `[{"id":"U1","status":"succeeded"}]`, true, false, false},
+		{"same target contradictory", "pause", "item", `[{"id":"U1","status":"succeeded"},{"id":"U1","status":"failed"}]`, false, false, false},
+		{"same target aliases contradictory", "pause", "item", `[{"id":"U1","status":"succeeded"},{"id":"MLBU1","status":"failed"}]`, false, false, false},
+		{"duplicate sibling", "pause", "item", `[{"id":"U1","status":"succeeded"},{"id":"U2","status":"succeeded"},{"id":"U2","status":"succeeded"}]`, false, false, false},
+		{"wrong target", "pause", "item", `[{"id":"U9","status":"succeeded"}]`, false, false, false},
+		{"nonfinal sibling", "pause", "item", `[{"id":"U1","status":"failed"},{"id":"U9","status":"processing"}]`, false, false, false},
+		{"unique exact rejection", "pause", "item", `[{"id":"U1","status":"failed"}]`, true, true, false},
+		{"unrelated failure for single site", "pause", "item", `[{"id":"U1","status":"succeeded"},{"id":"U2","status":"failed"}]`, true, false, true},
+		{"shared mixed failure", "pictures", "shared", `[{"id":"U1","status":"succeeded"},{"id":"U2","status":"failed"}]`, false, false, true},
+		{"shared target failure", "stock", "shared", `[{"id":"U1","status":"failed"},{"id":"U2","status":"succeeded"}]`, false, false, true},
+		{"family mixed failure", "title", "family:1", `[{"id":"U1","status":"succeeded"},{"id":"U2","status":"failed"}]`, false, false, true},
+		{"unique shared success", "pictures", "shared", `[{"id":"U1","status":"succeeded"},{"id":"U2","status":"succeeded"}]`, true, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var products []listingActionTaskProduct
+			if err := json.Unmarshal([]byte(tc.products), &products); err != nil {
+				t.Fatal(err)
+			}
+			warning, refusal, known := listingActionTaskOutcome(products, "U1", "MLBU1", ListingAction{Kind: tc.kind, Confirm: tc.confirm})
+			if known != tc.known || (refusal != "") != tc.reject || (warning != "") != tc.warning {
+				t.Fatalf("known=%v refusal=%q warning=%q", known, refusal, warning)
+			}
+		})
 	}
 }
