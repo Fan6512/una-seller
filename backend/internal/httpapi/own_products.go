@@ -345,7 +345,7 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 			return
 		}
 		if input.Verify || input.Retry != "" {
-			if input.AllowPartial || input.Sites != nil || input.Verify && input.Retry != "" || input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil {
+			if input.AllowPartial || input.Sites != nil || input.Verify && input.Retry != "" || input.Revision != 0 || input.TitleMode != "" || input.Stock != nil || input.Brand != nil || input.RulesRevision != 0 || input.Chart != nil || input.Warranty != nil {
 				writeError(w, 400, "invalid verification request")
 				return
 			}
@@ -458,6 +458,9 @@ func (a collectionAPI) publicationBatches(s *meli.Service) http.HandlerFunc {
 			}
 			e := s.QueuePublication(ctx, owner, &b)
 			switch {
+			case errors.Is(e, meli.ErrPublicationAllBusy):
+				writeJSON(w, http.StatusOK, map[string]any{"batch_id": b.ID, "all_busy": true, "busy": b.Busy})
+				return
 			case errors.Is(e, meli.ErrPublicationAlreadyListed):
 				writeJSON(w, 200, map[string]any{"batch_id": b.ID, "all_skipped": true})
 				return

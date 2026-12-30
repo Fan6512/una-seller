@@ -54,7 +54,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
     missing:"多次按本站卖家和未确认变体 SKU 查询均无结果。仅空查不能解除防重锁，请核对平台并保留未创建凭据，确认未创建后可重新上架",
     limited:"平台查询限频（HTTP 429），自动核实已停止，请稍后手动重新提交核实",
     timeout:"平台查询超时，自动核实已停止，请稍后手动重新提交核实",
-    authorization:"无法核实店铺授权或站点卖家，请检查店铺连接",
+    authorization:"店铺授权或站点卖家未能核实，自动查询已暂停。修复连接后可手动核实原请求，不要重新创建",
     candidate:"查到同 SKU 商品，无法确认是否属于本次刊登。请核对平台商品后重新提交核实",
     not_found:"平台回读返回 HTTP 404，未能核实商品或关联信息",
     identity:"未能核对商品、变体或站点映射，请核实平台商品",
@@ -96,7 +96,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
         {r.pending_ups?.map(id=><small key={id}>{id} · 补刊待核实，请勿重发</small>)}
-        {retry&&<small>{!canRetrySite?"请先核实补刊结果、变体身份及原商品版本和授权。":"仅按原获批版本补刊。将先核实全球变体和目标站点，已存在时不重复刊登。"}</small>}
+        {retry&&<small>{!canRetrySite?"请先核实原请求、变体身份及原版本授权。修改了商品的，不会把新标题、属性、图片或类目自动写回已有 UP。":"仅按原获批版本补刊。将先核实全球变体和目标站点，已存在时不重复刊登。"}</small>}
         {progress&&<small role="status">{progress}</small>}</td>
       <td><time dateTime={r.submitted_at}>{date.toLocaleDateString("zh-CN")}
         <small>{date.toLocaleTimeString("zh-CN", { hourCycle: "h23" })}</small></time></td>

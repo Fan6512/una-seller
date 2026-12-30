@@ -16,6 +16,12 @@ import (
 // only when every active reservation is a different, successful destination
 // using an older revision and a different category.
 func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store string, revision int64, scope publication.ReadbackScope) (string, error) {
+	return checkPublicationHistory(ctx, tx, owner, product, store, revision, scope, false)
+}
+
+// Existing-UP appends check exactly the same release proof for a target's
+// historical attempts. Their active source/family checks are separate.
+func checkPublicationHistory(ctx context.Context, tx pgx.Tx, owner, product, store string, revision int64, scope publication.ReadbackScope, releasedOnly bool) (string, error) {
 	var correction string
 	rows, err := tx.Query(ctx, `
  SELECT a.request_id::text,a.store_id::text,a.site_id,a.logistic_type,a.parent_seller_id,a.site_seller_id,
@@ -46,8 +52,9 @@ func checkPublicationRetry(ctx context.Context, tx pgx.Tx, owner, product, store
  AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.verified_listing IS NOT NULL),false)
  FROM app.cbt_publication_attempts a
  WHERE a.owner_user_id=$1::uuid AND a.own_product_id=$2::uuid AND a.store_id=$3::uuid
+ AND (NOT $10::boolean OR a.released_at IS NOT NULL)
  AND (a.released_at IS NULL OR (a.site_id=$6 AND a.logistic_type=$7))
- LIMIT 501`, owner, product, store, publication.SinglePath, publication.FamilyPath, scope.Site, scope.Logistic, scope.ParentSellerID, revision)
+ LIMIT 501`, owner, product, store, publication.SinglePath, publication.FamilyPath, scope.Site, scope.Logistic, scope.ParentSellerID, revision, releasedOnly)
 	if err != nil {
 		return "", err
 	}

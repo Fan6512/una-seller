@@ -97,7 +97,7 @@ func (s *Service) PublicationHistory(ctx context.Context, owner, query, state st
 
 // These outcomes require an explicit user action. A failed search does not
 // establish that a second platform create is safe.
-const manualVerification = `a.verification IN ('missing','limited','unavailable','timeout','candidate')`
+const manualVerification = `a.verification IN ('missing','limited','unavailable','timeout','candidate','authorization')`
 
 const publicationState = `CASE WHEN a.released_at IS NOT NULL THEN CASE WHEN a.recovery_audit @> '[{"action":"confirmed_not_created"}]'::jsonb THEN 'confirmed_not_created' ELSE 'unknown' END
  WHEN a.state='pending_verify' AND a.site_errors<>'{}'::jsonb THEN 'site_failed'

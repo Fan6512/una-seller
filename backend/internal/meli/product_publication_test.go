@@ -931,11 +931,45 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				}
 				close(release)
 				if direct {
+					if _, e := db.Exec(ctx, `UPDATE app.own_products SET revision=2 WHERE id=$1`, product); e != nil {
+						t.Fatal(e)
+					}
+					if _, e := db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=2 WHERE own_product_id=$1`, product); e != nil {
+						t.Fatal(e)
+					}
+					p.Revision = 2
+					in.Revision = 2
 					got, e := s.SubmitPublication(ctx, owner, p, in)
 					if e != nil || got.State != "success" {
 						t.Fatalf("source %+v %v", got, e)
 					}
 					in.Site = "MLM"
+					in.Warranty = &publication.Warranty{Type: "seller", Days: 30}
+					in.AllowPartial = true
+					before := posts.Load()
+					_, reject := s.SubmitPublication(ctx, owner, p, in)
+					var invalid PublicationInputError
+					if !errors.As(reject, &invalid) || added.Load() != 0 || posts.Load() != before {
+						t.Fatalf("explicit warranty on existing UP: %v", reject)
+					}
+					var skips int
+					if e = db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_skips WHERE owner_user_id=$1 AND own_product_id=$2`, owner, p.ID).Scan(&skips); e != nil || skips != 0 {
+						t.Fatalf("preflight mutated skips: %d %v", skips, e)
+					}
+					in.Warranty = nil
+					// A released row is not by itself a safe absence receipt.
+					var old string
+					e = db.QueryRow(ctx, `INSERT INTO app.cbt_publication_attempts(owner_user_id,own_product_id,store_id,product_revision,site_id,logistic_type,parent_seller_id,site_seller_id,title_mode,site_family_name,payload,payload_sha256,state,released_at,completed_at)
+SELECT owner_user_id,own_product_id,store_id,1,'MLM',logistic_type,parent_seller_id,(SELECT site_seller_id FROM app.cbt_publication_inputs WHERE own_product_id=$1 AND site_id='MLM'),title_mode,site_family_name,payload,payload_sha256,'pending_verify',now(),now() FROM app.cbt_publication_attempts WHERE request_id=$2 RETURNING request_id::text`, product, got.RequestID).Scan(&old)
+					if e != nil {
+						t.Fatal(e)
+					}
+					if _, e = s.SubmitPublication(ctx, owner, p, in); !errors.Is(e, ErrPublicationConflict) || added.Load() != 0 {
+						t.Fatalf("unproven release admitted: %v", e)
+					}
+					if _, e = db.Exec(ctx, `UPDATE app.cbt_publication_attempts SET recovery_audit=jsonb_build_array(jsonb_build_object('action','confirmed_not_created','at',released_at,'operator','fixture','evidence_ref','sandbox/verified','siteless_up_id',NULL)) WHERE request_id=$1`, old); e != nil {
+						t.Fatal(e)
+					}
 					for i := 0; i < 2; i++ {
 						got, e = s.SubmitPublication(ctx, owner, p, in)
 						if e != nil || got.State != "success" || got.Site != "MLM" || added.Load() != 2 || posts.Load() != 1 {
@@ -1183,7 +1217,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						mixed.ID = stale
 						b.ID = stale
 						b.Items = b.Items[1:]
-						if err := s.QueuePublication(ctx, owner, &b); !errors.Is(err, ErrPublicationConflict) {
+						if err := s.QueuePublication(ctx, owner, &b); !errors.Is(err, ErrPublicationAllBusy) || b.Busy != 1 {
 							t.Fatalf("new batch on unresolved attempt: %v", err)
 						}
 						jobs, e := s.PublicationJobs(ctx, owner, 0)

@@ -90,3 +90,45 @@ func TestPrepareRejectsInvalidFamily(t *testing.T) {
 		})
 	}
 }
+
+// Drafts may contain a longer English title. Only the final, post-rule
+// payload must fit both the application and the category limits.
+func TestPublicationFinalCopyAndWarrantyBoundaries(t *testing.T) {
+	for _, mode := range []TitleMode{PlatformAuto, Localized} {
+		in := sample()
+		in.Copy.Mode = mode
+		if mode == Localized {
+			in.Copy.SiteFamilyName = "Título"
+		}
+		in.Copy.FamilyName = strings.Repeat("界", 60)
+		if _, err := Prepare(in); err != nil {
+			t.Fatalf("60 runes %s: %v", mode, err)
+		}
+		in.Copy.FamilyName += "文"
+		if _, err := Prepare(in); err == nil {
+			t.Fatalf("61 runes accepted: %s", mode)
+		}
+		if err := ValidateEnglishCopy(in.Copy.FamilyName, in.Copy.Description); err != nil {
+			t.Fatalf("draft changed: %v", err)
+		}
+	}
+	c := Copy{FamilyName: "英文", SiteFamilyName: "葡", Description: "英", SiteDescription: "葡语"}
+	if c.ValidateCategoryLimits(1, 20) == nil || c.ValidateCategoryLimits(10, 1) == nil ||
+		c.ValidateCategoryLimits(0, 20) == nil || c.ValidateCategoryLimits(10, 0) == nil ||
+		c.ValidateCategoryLimits(2, 2) != nil {
+		t.Fatal("category boundary not enforced")
+	}
+	for _, tc := range []struct {
+		w  *Warranty
+		ok bool
+	}{
+		{nil, true}, {&Warranty{Type: "none"}, true}, {&Warranty{Type: "none", Days: 1}, false},
+		{&Warranty{Type: "seller", Days: 36500}, true}, {&Warranty{Type: "factory", Days: 36501}, false},
+	} {
+		in := sample()
+		in.Warranty = tc.w
+		if _, err := Prepare(in); (err == nil) != tc.ok {
+			t.Errorf("warranty %+v: %v", tc.w, err)
+		}
+	}
+}

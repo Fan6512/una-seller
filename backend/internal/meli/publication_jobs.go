@@ -12,6 +12,10 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// No new jobs were admitted; unlike a receipt conflict this is a
+// definitive non-submission outcome, so clients can clear this batch key.
+var ErrPublicationAllBusy = errors.New("no new jobs admitted: existing work is still active")
+
 var ErrPublicationAlreadyListed = errors.New("all selected destinations already published")
 var ErrPublicationWorkerDisabled = errors.New("publication worker disabled")
 var ErrPublicationChartDraft = errors.New("unfinished size chart")
@@ -250,7 +254,7 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b *Publica
 	}
 	if frozen.Rules == nil {
 		if b.Busy > 0 {
-			return ErrPublicationConflict
+			return ErrPublicationAllBusy
 		}
 		return ErrPublicationAlreadyListed
 	}

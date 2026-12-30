@@ -66,6 +66,9 @@ func ValidateEnglishCopy(title, description string) error {
 }
 
 func (c Copy) validate() error {
+	if err := c.ValidateCategoryLimits(60, 20000); err != nil {
+		return err
+	}
 	if err := ValidateEnglishCopy(c.FamilyName, c.Description); err != nil {
 		return err
 	}
@@ -75,9 +78,6 @@ func (c Copy) validate() error {
 			return fmt.Errorf("automatic copy must not include site overrides")
 		}
 	case Localized:
-		if err := c.ValidateCategoryLimits(60, 20000); err != nil {
-			return err
-		}
 		if !titleOK(c.SiteFamilyName, 60) {
 			return fmt.Errorf("请填写有效的站点标题")
 		}
@@ -91,16 +91,20 @@ func (c Copy) validate() error {
 }
 
 func (c Copy) ValidateCategoryLimits(title, description int) error {
-	if n := utf8.RuneCountInString(c.SiteFamilyName); title > 0 && n > title {
+	if title <= 0 || description <= 0 {
+		return fmt.Errorf("无法核实类目的标题和描述长度限制")
+	}
+	if n := utf8.RuneCountInString(c.FamilyName); n > title {
+		return fmt.Errorf("英文家族名称已达 %d 字，最多 %d 字", n, title)
+	}
+	if n := utf8.RuneCountInString(c.SiteFamilyName); n > title {
 		return fmt.Errorf("站点标题已达 %d 字，最多 %d 字", n, title)
 	}
-	if description > 0 {
-		if n := utf8.RuneCountInString(c.Description); n > description {
-			return fmt.Errorf("英文描述已达 %d 字，类目最多允许 %d 字", n, description)
-		}
-		if n := utf8.RuneCountInString(c.SiteDescription); n > description {
-			return fmt.Errorf("站点描述已达 %d 字，类目最多允许 %d 字", n, description)
-		}
+	if n := utf8.RuneCountInString(c.Description); n > description {
+		return fmt.Errorf("英文描述已达 %d 字，类目最多允许 %d 字", n, description)
+	}
+	if n := utf8.RuneCountInString(c.SiteDescription); n > description {
+		return fmt.Errorf("站点描述已达 %d 字，类目最多允许 %d 字", n, description)
 	}
 	return nil
 }

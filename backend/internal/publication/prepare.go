@@ -70,7 +70,7 @@ func (w *Warranty) Valid() bool {
 	case "none":
 		return w.Days == 0
 	case "seller", "factory":
-		return w.Days > 0 && w.Days <= 2147483647
+		return w.Days > 0 && w.Days <= 36500
 	default:
 		return false
 	}
@@ -197,7 +197,7 @@ func textOK(s string, max int) bool {
 // read or mutate DB state, upload images, make HTTP calls, or invent defaults.
 func Prepare(in Input) (Prepared, error) {
 	if !in.Warranty.Valid() {
-		return Prepared{}, fmt.Errorf("请选择有效的保修类型和正整数保修天数")
+		return Prepared{}, fmt.Errorf("请选择有效的保修类型和 1 至 36500 天的期限；无保修不填期限")
 	}
 	var saleTerms []Attribute
 	if w := in.Warranty; w != nil {

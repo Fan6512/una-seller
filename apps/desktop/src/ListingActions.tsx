@@ -48,7 +48,7 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
           "POST",AbortSignal.timeout(35000),true,JSON.stringify({request_id:crypto.randomUUID(),site,logistic_type:logistic,kind:"stock_nodes"}));
         if(result.state==="verified"&&result.locations?.length)setNodes(result.locations);
         else setErrors([result.message||"没有可更新的卖家库存节点"]);
-      }catch{setErrors(["无法读取库存节点，请关闭后重新打开。"]);}
+      }catch{setErrors(["无法核实该变体的库存仓库 / 节点，本次不更新库存。请核对店铺授权后再读取；不会改用其他仓库。"]);}
       finally{setBusy(false);}
     }
   }

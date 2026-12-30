@@ -329,6 +329,11 @@ func (s *Service) SubmitPublication(ctx context.Context, owner string, p collect
 			return PublicationResult{}, PublicationInputError{errors.New("目标站点无效或重复")}
 		}
 	}
+	// An additional site cannot change existing UP sale terms. Reject at the
+	// public entry as well as in the worker, before writing preflight skips.
+	if in.Warranty != nil && (in.source != "" || (a.state == "success" && a.scope.Site != in.Site)) {
+		return PublicationResult{}, PublicationInputError{errors.New("追加站点请将保修设为由平台决定，再重新提交")}
+	}
 	// Reject a stale mixed selection before recording skips or appending any destination.
 	if a.state == "success" && len(sites) > 1 {
 		var overlap bool
@@ -595,11 +600,14 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 	var hints publication.CreateHints
 	var missing = map[string]string{}
 	if in.source != "" {
+		if _, err = checkPublicationHistory(ctx, tx, owner, product, in.StoreID, revision, scope, true); err != nil {
+			return publicationAttempt{}, err
+		}
 		var body []byte
 		err = tx.QueryRow(ctx, `SELECT COALESCE(primary_request,request_id)::text,payload FROM app.cbt_publication_attempts
  WHERE request_id=$1 AND ($2::text='' OR EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.batch_id=NULLIF($2,'')::uuid AND j.owner_user_id=$3 AND j.own_product_id=$4 AND j.store_id=$5 AND j.targets ? $8 AND NOT j.done))
  AND logistic_type='remote' AND owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND product_revision=$6 AND state='success' AND released_at IS NULL AND parent_seller_id=$7 AND site_id<>$8
- AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND site_id=$8)
+ AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$3 AND own_product_id=$4 AND store_id=$5 AND site_id=$8 AND released_at IS NULL)
  AND NOT EXISTS(SELECT FROM app.cbt_publication_attempts x WHERE x.owner_user_id=$3 AND x.own_product_id=$4 AND x.store_id=$5 AND x.released_at IS NULL
  AND (x.parent_seller_id<>$7 OR x.product_revision<>$6 OR COALESCE(x.primary_request,x.request_id)<>COALESCE(cbt_publication_attempts.primary_request,cbt_publication_attempts.request_id)))
  FOR UPDATE`, in.source, in.batchID, owner, product, in.StoreID, revision, scope.ParentSellerID, scope.Site).Scan(&root, &body)
