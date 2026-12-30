@@ -20,6 +20,7 @@ export function publicationReceipts(owner:string,life:AbortSignal){
       if(raw===null)return undefined;
       const r=JSON.parse(raw) as MinimalReceipt;
       if(typeof r?.id!=="string"||!uuid.test(r.id))return invalid;
+      r.id=r.id.toLowerCase();
       if(!Array.isArray(r.sites)||!r.sites.length||r.sites.length>5||!r.sites.every(validSite)||new Set(r.sites).size!==r.sites.length)
         return {...invalid,id:r.id};
       const old=local.get(scope(key));

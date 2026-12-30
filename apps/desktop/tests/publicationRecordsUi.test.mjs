@@ -27,7 +27,7 @@ const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false
 window.confirm=()=>true;
 window.fetch=async(url,opt={})=>{
  if(String(url).includes("/products/publication-batches/")){
-   const batch_id=String(url).split("/").at(-1);
+   const batch_id=new URL(String(url),location.href).searchParams.get("batch_id");
    return Response.json({batch_id,status:opt.method==="POST"?"sealed":"not_registered",admitted_product_ids:[],jobs:[]});
  }
  if(String(url).includes("/products/publication-batches")){
@@ -197,7 +197,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  window.confirm=()=>accept;
  window.fetch=async(url,opt={})=>{
  if(String(url).includes("/products/publication-batches/")){
-   const batch_id=String(url).split("/").at(-1);
+   const batch_id=new URL(String(url),location.href).searchParams.get("batch_id");
    return Response.json({batch_id,status:opt.method==="POST"?"sealed":"not_registered",admitted_product_ids:[],jobs:[]});
  }
  if(String(url).includes("/products/publication-batches")){
@@ -309,7 +309,7 @@ const first="10d20493-e814-4eff-96aa-000000000001",second="10d20493-e814-4eff-96
 const assert=(ok,label)=>{if(!ok)throw Error(label)};
 (async()=>{
  const auth=new AbortController(),a=publicationReceipts("owner-A",auth.signal);
- const row={batch_id:first,store_id:"store",product_id:"P",site_id:"MLB",revision:3,state:"success",done:true};
+ const row={batch_id:first,store_id:"store",product_id:"P",site_id:"MLB",requested_site_ids:["MLB"],revision:3,state:"success",done:true};
  const registered={batch_id:first,status:"registered",store_id:"store",admitted_product_ids:["P"],jobs:[row]};
  const releases=(result,product="P",sites=["MLB","MLM"],revision=3)=>canReleasePublicationReceipt(result,first,"store",product,sites,revision);
  assert(releases(registered),"actual admitted subset did not resolve");
@@ -318,6 +318,13 @@ const assert=(ok,label)=>{if(!ok)throw Error(label)};
  assert(!releases({...registered,status:"not_registered"}),"unregistered released");
  assert(!releases({...registered,admitted_product_ids:["P","Q"]},"Q"),"admitted missing rows released");
  assert(!releases({...registered,jobs:[{...row,state:"pending_verify"}]}),"unknown outcome released");
+ const full={...row,requested_site_ids:["MLB","MLM"]};
+ assert(!releases({...registered,jobs:[full]}),"omitted declared admitted site unlocked");
+ assert(!releases({...registered,jobs:[full,{...row,site_id:"MLM"}]}),"inconsistent declaration unlocked");
+ assert(!releases({...registered,jobs:[{...row,requested_site_ids:undefined}]}),"absent declaration unlocked");
+ assert(releases({...registered,jobs:[full,{...full,site_id:"MLM",requested_site_ids:["MLM","MLB"]}]}),"legitimate complete unordered scope rejected");
+ assert(!releases({...registered,jobs:[{...row,requested_site_ids:["MLB","MLB"]}]}),"duplicate declaration unlocked");
+
  assert(!releases(registered,"P",["MLM"]),"wrong subset released");
  assert(!releases(registered,"P",["MLB"],4),"stale revision released");
  assert(!releases(registered,"P",[]),"invalid sites released");
@@ -333,7 +340,7 @@ const assert=(ok,label)=>{if(!ok)throw Error(label)};
  assert(a.get(key("P")).id===first&&a.get(key("Q")).sites.join()==="MLB,MLM","hard reload lost original batch");
  assert(a.pendingStores("P").join()==="store","no-target recovery hidden");
  const damaged=JSON.stringify(["una.publication.receipt.v1","owner-A",key("damaged")]);
- localStorage.setItem(damaged,JSON.stringify({id:first,sites:"broken"}));
+ localStorage.setItem(damaged,JSON.stringify({id:first.toUpperCase(),sites:"broken"}));
  assert(a.get(key("damaged")).id===first&&!a.get(key("damaged")).sites.length,"damaged marker ID lost");
  assert((await a.reserve([key("damaged")],second,["MLB"])).length===0,"malformed marker did not block");
  localStorage.setItem(damaged,'{garbage');

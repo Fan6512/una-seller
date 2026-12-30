@@ -17,7 +17,7 @@ import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
-import { publicationBatchReceipt, type PublicationBatchReceipt, queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
+import { publicationBatchReceipt, validPublicationBatchReceipt, type PublicationBatchReceipt, queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { storePublicationRules,type PublicationRules,confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
 import { publicationTargetKey, publicationRecordLabel } from "./publicationRecords";
 import { getTitlePreferenceSnapshot,reloadTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
@@ -509,7 +509,7 @@ export function publicationCopyPreview(fields:OwnProduct["listing_fields"],r:Pub
 }
 
 export function canReleasePublicationReceipt(result:PublicationBatchReceipt,id:string,store:string,product:string,sites:string[],revision:number):boolean {
-  if(result.batch_id!==id)return false;
+  if(!validPublicationBatchReceipt(result,id))return false;
   if(result.status==="sealed")return result.jobs.length===0;
   if(result.status!=="registered"||result.store_id!==store||!sites.length||new Set(sites).size!==sites.length)return false;
   const exact=result.jobs.filter(j=>j.product_id===product);

@@ -244,18 +244,29 @@ export function publicationJobs(offset:number,signal:AbortSignal){
   return request<{jobs:PublicationJob[]}>(batchPath+"?offset="+offset,signal);
 }
 export type PublicationBatchReceipt={batch_id:string;status:"registered"|"sealed"|"not_registered";jobs:PublicationJob[];store_id?:string;admitted_product_ids:string[]};
-export async function publicationBatchReceipt(id:string,signal:AbortSignal,seal=false){
-  if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id))throw Error("原批次号无法核实");
-  const receipt=await request<PublicationBatchReceipt>(batchPath+"/"+encodeURIComponent(id),signal,seal?"POST":"GET",seal?{}:undefined);
-  if(receipt.batch_id!==id||!["registered","sealed","not_registered"].includes(receipt.status)||!Array.isArray(receipt.jobs)||
+const batchUUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+export function validPublicationBatchReceipt(receipt:PublicationBatchReceipt,id:string):boolean {
+  if(!receipt||!batchUUID.test(id)||receipt.batch_id!==id||!["registered","sealed","not_registered"].includes(receipt.status)||!Array.isArray(receipt.jobs)||
      !Array.isArray(receipt.admitted_product_ids)||new Set(receipt.admitted_product_ids).size!==receipt.admitted_product_ids.length||
-     receipt.admitted_product_ids.some(p=>typeof p!=="string"||!p))throw Error("原批次响应身份无法核实");
-  if(receipt.status==="registered"){
-    if(!receipt.store_id||!receipt.jobs.length||!receipt.admitted_product_ids.length||
-      receipt.jobs.some(j=>j.batch_id!==id||j.store_id!==receipt.store_id||!receipt.admitted_product_ids.includes(j.product_id)||!j.site_id)||
-      new Set(receipt.jobs.map(j=>JSON.stringify([j.product_id,j.site_id]))).size!==receipt.jobs.length||
-      receipt.admitted_product_ids.some(p=>!receipt.jobs.some(j=>j.product_id===p)))throw Error("原批次登记范围无法核实");
-  }else if(receipt.jobs.length||receipt.admitted_product_ids.length)throw Error("原批次状态矛盾");
+     receipt.admitted_product_ids.some(p=>typeof p!=="string"||!p))return false;
+  if(receipt.status!=="registered")return receipt.jobs.length===0&&receipt.admitted_product_ids.length===0;
+  if(typeof receipt.store_id!=="string"||!receipt.store_id||!receipt.jobs.length||!receipt.admitted_product_ids.length||
+    receipt.jobs.some(j=>!j||j.batch_id!==id||j.store_id!==receipt.store_id||!receipt.admitted_product_ids.includes(j.product_id)||typeof j.site_id!=="string"||!j.site_id))return false;
+  return receipt.admitted_product_ids.every(p=>{
+    const rows=receipt.jobs.filter(j=>j.product_id===p);
+    const actual=new Set(rows.map(j=>j.site_id));
+    if(!rows.length||actual.size!==rows.length)return false;
+    // Each projected row repeats the original persisted set, so a response
+    // missing any admitted site, or disagreeing about the set, is not proof.
+    return rows.every(j=>Array.isArray(j.requested_site_ids)&&j.requested_site_ids.length===actual.size&&
+      new Set(j.requested_site_ids).size===actual.size&&j.requested_site_ids.every(site=>actual.has(site)));
+  });
+}
+export async function publicationBatchReceipt(id:string,signal:AbortSignal,seal=false){
+  if(!batchUUID.test(id))throw Error("原批次号无法核实");
+  id=id.toLowerCase();
+  const receipt=await request<PublicationBatchReceipt>(batchPath+"/receipt?batch_id="+encodeURIComponent(id),signal,seal?"POST":"GET",seal?{}:undefined);
+  if(!validPublicationBatchReceipt(receipt,id))throw Error("原批次响应或登记范围无法核实");
   return receipt;
 }
 export async function queuePublication(input:{batch_id:string;settings?:object;items?:object[];retry?:object[]},signal:AbortSignal){

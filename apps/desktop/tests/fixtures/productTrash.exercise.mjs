@@ -30,8 +30,8 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   window.fetch=async(url,options={})=>{
     const u=new URL(url,location.href);
     if(u.pathname.includes("/publication-batches/")){
-      const batch_id=u.pathname.split("/").at(-1);
-      return Response.json(releaseFixture&&batch_id===firstBatch?{batch_id,status:"registered",store_id:"fixture",admitted_product_ids:[id],jobs:["MLB","MLM"].map(site_id=>({batch_id,store_id:"fixture",product_id:id,revision,site_id,generation:0,done:true,state:"not_submitted",retry:-1}))}:{batch_id,status:"not_registered",admitted_product_ids:[],jobs:[]});
+      const batch_id=u.searchParams.get("batch_id");
+      return Response.json(releaseFixture&&batch_id===firstBatch?{batch_id,status:"registered",store_id:"fixture",admitted_product_ids:[id],jobs:["MLB","MLM"].map(site_id=>({batch_id,store_id:"fixture",product_id:id,revision,site_id,requested_site_ids:["MLB","MLM"],generation:0,done:true,state:"not_submitted",retry:-1}))}:{batch_id,status:"not_registered",admitted_product_ids:[],jobs:[]});
     }
     if(u.pathname.endsWith("/publication-batches")&&options.method==="POST"){
       const {batch_id,settings,items}=JSON.parse(options.body);

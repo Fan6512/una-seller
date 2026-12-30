@@ -1140,11 +1140,11 @@ window.fetch=async(path,options={})=>{
     throw Error("unexpected direct create");
   }
   if(url.pathname.includes("/publication-batches/")){
-    const batch_id=url.pathname.split("/").at(-1),empty={batch_id,admitted_product_ids:[],jobs:[]};
+    const batch_id=url.searchParams.get("batch_id"),empty={batch_id,admitted_product_ids:[],jobs:[]};
     if(options.method==="POST"){check(JSON.stringify(JSON.parse(options.body))==="{}","unexpected seal payload");return Response.json({...empty,status:"sealed"});}
-    const row={batch_id,store_id:"b",product_id:record.id,revision:record.revision,site_id:"MLB",done:true,state:recoveryPhase===2?"confirmed_not_created":recoveryPhase===3?"success":"not_submitted",retry:-1};
+    const row={batch_id,store_id:"b",product_id:record.id,revision:record.revision,site_id:"MLB",requested_site_ids:["MLB"],done:true,state:recoveryPhase===2?"confirmed_not_created":recoveryPhase===3?"success":"not_submitted",retry:-1};
     if(batch_id!==observedBatch||proof==="unregistered")return Response.json({...empty,status:"not_registered"});
-    const jobs=proof==="wrong"?[{...row,batch_id:"older"}]:proof==="mixed"?[row,{...row,site_id:"MLM"}]:proof==="duplicate"?[row,row]:proof==="unknown"?[{...row,state:"pending_verify"}]:proof==="exact"?[row]:[];
+    const jobs=proof==="wrong"?[{...row,batch_id:"older"}]:proof==="mixed"?[row,{...row,site_id:"MLM"}]:proof==="duplicate"?[row,row]:proof==="unknown"?[{...row,state:"pending_verify"}]:proof==="omitted"?[{...row,requested_site_ids:["MLB","MLM"]}]:proof==="no-declaration"?[{...row,requested_site_ids:undefined}]:proof==="exact"?[row]:[];
     return Response.json({...empty,status:"registered",store_id:"b",admitted_product_ids:[record.id],jobs});
   }
   if(url.pathname.endsWith("/publication-batches")&&options.method==="POST"){
@@ -1231,7 +1231,7 @@ const run=async()=>{
   click("刷新目标");await seal();
   click("确认刊登");
   await waitFor(()=>document.body.textContent.includes("已提交后台")&&findButton("确认刊登")?.disabled,"queued without a platform result");
-  for(const mode of ["missing","wrong","duplicate","mixed","unknown"]){
+  for(const mode of ["missing","wrong","duplicate","mixed","unknown","omitted","no-declaration"]){
     proof=mode;click("刷新目标");
     await waitFor(()=>!findButton("刷新目标").disabled,"receipt refresh did not finish "+mode);
     check(findButton("确认刊登").disabled&&creates===5,"unsafe readback unlocked "+mode);
