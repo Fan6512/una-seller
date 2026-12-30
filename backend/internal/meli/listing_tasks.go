@@ -36,8 +36,12 @@ const listingTaskSchemaPreflightSQL = `SELECT to_regclass('app.meli_listing_task
  AND EXISTS(SELECT FROM pg_catalog.pg_trigger WHERE tgrelid=to_regclass('app.meli_published_listings')
  AND tgname='meli_listing_variant_archive' AND tgenabled IN ('O','A')
  AND tgfoid=to_regprocedure('app.archive_reassigned_listing_variant()'))
- AND EXISTS(SELECT FROM pg_catalog.pg_class WHERE oid=to_regclass('app.meli_listing_variant_archive')
- AND relrowsecurity AND has_table_privilege(oid,'INSERT'))
+ AND EXISTS(SELECT FROM pg_catalog.pg_class archive WHERE oid=to_regclass('app.meli_listing_variant_archive')
+ AND relrowsecurity AND has_table_privilege(oid,'INSERT')
+ AND (NOT row_security_active(oid) OR EXISTS(SELECT FROM pg_catalog.pg_policy p
+      WHERE p.polrelid=archive.oid AND p.polpermissive AND p.polcmd IN ('a','*')
+      AND EXISTS(SELECT FROM unnest(p.polroles) roleid
+          WHERE CASE WHEN roleid=0 THEN true ELSE pg_has_role(roleid,'USAGE') END))))
  AND NOT EXISTS (
    SELECT FROM (VALUES
     ('app.meli_published_listings', 'p', ARRAY['store_id','site_id','logistic_type','seller_id','listing_id']),
