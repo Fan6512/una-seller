@@ -48,12 +48,28 @@ func TestListingRejectedSnapshotOutcomesPostgres(t *testing.T) {
 	if err != nil || c.ID != task {
 		t.Fatalf("claim %v %v", c.ID, err)
 	}
-	if err = s.saveListingTaskItem(ctx, c, row, key, &detail, nil); err != nil {
-		t.Fatal(err)
+	if result, err := s.saveListingTaskItemResult(ctx, c, row, key, &detail, nil); err != nil || result != "snapshot_rejected" {
+		t.Fatalf("worker receipt %s: %v", result, err)
 	}
 	var state, code string
-	if err = db.QueryRow(ctx, `SELECT state FROM app.meli_listing_task_items WHERE task_id=$1 AND listing_id=$2`, task, key).Scan(&state); err != nil || state != "skipped" {
-		t.Fatalf("task item %q: %v", state, err)
+	if err = db.QueryRow(ctx, `SELECT state,error_code FROM app.meli_listing_task_items WHERE task_id=$1 AND listing_id=$2`, task, key).Scan(&state, &code); err != nil || state != "skipped" || code != "snapshot_rejected" {
+		t.Fatalf("task item %q/%q: %v", state, code, err)
+	}
+	// Ordinary skips still count as skipped, but do not impersonate rejected
+	// snapshots in either status readback.
+	if _, err = db.Exec(ctx, `INSERT INTO app.meli_listing_task_items(task_id,listing_id,state) VALUES($1,'MLB778','skipped')`, task); err != nil {
+		t.Fatal(err)
+	}
+	status, err := s.getListingTaskStatus(ctx, owner, store, scope)
+	if err != nil || status.Skipped != 2 || status.SnapshotRejected != 1 {
+		t.Fatalf("snapshot counters %+v %v", status, err)
+	}
+	rows, err := s.ListListingTaskStatuses(ctx, owner)
+	if err != nil || len(rows) != 1 || rows[0].SnapshotRejected != 1 {
+		t.Fatalf("monitor %+v %v", rows, err)
+	}
+	if _, err = db.Exec(ctx, `UPDATE app.meli_listing_task_items SET error_code='arbitrary string' WHERE task_id=$1 AND listing_id=$2`, task, key); err == nil {
+		t.Fatal("unexpected snapshot reason accepted")
 	}
 	var b orderListingBackfillClaim
 	now := time.Now().UTC()

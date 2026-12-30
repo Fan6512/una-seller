@@ -250,11 +250,7 @@ func (s *Service) runListingTaskStepWithLogger(parent context.Context, logger *l
 			result, err = s.finishListingWorkerRequest(parent, ctx, claim, row, fetchErr, &timing)
 		}
 	} else {
-		result = "saved"
-		if item.Partial {
-			result = "partial"
-		}
-		err = s.saveListingTaskItem(ctx, claim, row, id, &item, nil)
+		result, err = s.saveListingTaskItemResult(ctx, claim, row, id, &item, nil)
 	}
 	persistDuration = time.Since(persistStarted)
 	return true, err

@@ -3,6 +3,11 @@ BEGIN;
 -- Abort on lock contention rather than queueing all live catalog readers.
 SET LOCAL lock_timeout = '5s';
 
+-- An old skipped row has no known reason. New rejected snapshots carry
+-- only a fixed code, never platform text or identifiers.
+ALTER TABLE app.meli_listing_task_items ADD COLUMN IF NOT EXISTS error_code text NOT NULL DEFAULT ''
+    CHECK (error_code='' OR (error_code='snapshot_rejected' AND state='skipped'));
+
 -- Missing seller evidence stays archived under an empty key.
 ALTER TABLE app.meli_published_listings ADD COLUMN IF NOT EXISTS seller_id text
     GENERATED ALWAYS AS (COALESCE(details->>'seller_id','')) STORED;

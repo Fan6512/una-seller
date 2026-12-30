@@ -35,7 +35,7 @@ func TestListingArchiveEffectiveRolePostgres(t *testing.T) {
 	run("CREATE ROLE " + role + " NOLOGIN NOBYPASSRLS")
 	run("GRANT " + role + " TO CURRENT_USER")
 	run("GRANT USAGE ON SCHEMA app TO " + role)
-	run("GRANT SELECT ON app.meli_listing_tasks,app.meli_published_listings,app.meli_order_listing_backfills TO " + role)
+	run("GRANT SELECT ON app.meli_listing_tasks,app.meli_listing_task_items,app.meli_published_listings,app.meli_order_listing_backfills TO " + role)
 	run("GRANT INSERT ON app.meli_listing_variant_archive TO " + role)
 	run("SET LOCAL ROLE " + role)
 	if err = checkListingTaskSchema(ctx, tx); err == nil {

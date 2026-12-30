@@ -112,6 +112,7 @@ export type ListingSyncTask = {
   saved: number;
   partial: number;
   skipped: number;
+  snapshot_rejected?: number;
   needs_review?: number;
   error_code: string;
   updated_at: string;
@@ -134,6 +135,7 @@ export type ListingInitializationStatus = {
   saved: number;
   partial: number;
   skipped: number;
+  snapshot_rejected?: number;
   created_at: string;
   items: ListingSyncTask[];
 };

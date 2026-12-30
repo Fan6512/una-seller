@@ -277,6 +277,7 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
         <span className="published-sync-state">{scopesChanged ? "站点映射已变化" : stateLabel}</span>
         <span className="published-sync-context">{verified ? markets.length + " 个站点已验证" : "请先完成店铺站点映射验证"}</span>
         {!expanded&&!!status?.partial&&<span className="published-sync-attention">部分响应 {status.partial}</span>}
+        {!expanded&&!!status?.snapshot_rejected&&<span className="published-sync-attention">其中未采用快照 {status.snapshot_rejected}</span>}
         {!expanded&&!!status?.skipped&&<span className="published-sync-attention">跳过 {status.skipped}</span>}
       </div>
       {status && expanded && <>
@@ -289,6 +290,7 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
           <span>{progressLabel}</span>
           <span>保存 {status.saved}</span>
           {!!status.skipped && <span>跳过 {status.skipped}</span>}
+          {!!status.snapshot_rejected && <span>其中未采用快照 {status.snapshot_rejected}</span>}
           {!!status.partial && <span>部分响应 {status.partial}</span>}
           {!scopesChanged && status.active_scopes>0 && <span>后台运行 · 关闭客户端不影响同步</span>}
           {!!status.needs_review_scopes && <span>待核实 {status.needs_review_scopes}</span>}
@@ -560,10 +562,12 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
           task.state === "needs_review" ? "等待核实" : task.state === "retry_wait" ? "等待重试" :
             task.state === "queued" ? "排队中" : task.scan_complete ? "处理商品详情" : "扫描商品"}</strong>
         {!taskExpanded&&!!task.partial&&<span className="published-sync-attention">部分响应 {task.partial}</span>}
+        {!taskExpanded&&!!task.snapshot_rejected&&<span className="published-sync-attention">其中未采用快照 {task.snapshot_rejected}</span>}
         {!taskExpanded&&!!task.skipped&&<span className="published-sync-attention">跳过 {task.skipped}</span>}
         {taskExpanded&&<span>{task.scan_complete ? "处理 " + taskCounts!.processed : "发现 " + taskCounts!.discovered}
           {taskCounts!.total !== null ? "/" + taskCounts!.total : " 件"} · 保存 {task.saved}
           {task.skipped>0 ? " · 跳过 "+task.skipped : ""}
+          {task.snapshot_rejected ? " · 其中未采用快照 "+task.snapshot_rejected : ""}
           {task.partial>0 ? " · 部分响应 "+task.partial : ""}</span>}
       </div>
       {taskExpanded&&taskPercent !== null && <div className="published-progress"

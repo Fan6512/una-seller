@@ -62,6 +62,7 @@ type ListingInitializationStatus struct {
 	Saved             int                 `json:"saved"`
 	Partial           int                 `json:"partial"`
 	Skipped           int                 `json:"skipped"`
+	SnapshotRejected  int                 `json:"snapshot_rejected"`
 	CreatedAt         time.Time           `json:"created_at"`
 	Items             []ListingTaskStatus `json:"items"`
 }
@@ -279,7 +280,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	}
 	rows, err := s.db.Query(ctx, `SELECT rt.run_id::text,t.id::text,t.state,
 		CASE WHEN t.scan_complete THEN counts.discovered ELSE t.reported_total END,
-		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,
+		counts.discovered,t.scan_complete,counts.processed,counts.saved,counts.partial,counts.skipped,counts.snapshot_rejected,
 		CASE WHEN t.state='needs_review' THEN 1 ELSE 0 END,
 		t.scan_restarts,t.cursor_expiry_restarts,t.error_code,t.updated_at,t.finished_at,t.review,t.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),t.site_id,t.logistic_type
 		FROM app.meli_listing_sync_run_tasks rt
@@ -288,7 +289,8 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 		CROSS JOIN LATERAL (
 			SELECT count(*) AS discovered,count(*) FILTER (WHERE state<>'pending') AS processed,
 				count(*) FILTER (WHERE state='saved') AS saved,
-				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped
+				count(*) FILTER (WHERE state='partial') AS partial,count(*) FILTER (WHERE state='skipped') AS skipped,
+    count(*) FILTER (WHERE state='skipped' AND error_code='snapshot_rejected') AS snapshot_rejected
 			FROM app.meli_listing_task_items WHERE task_id=t.id
 		) counts
 		WHERE rt.run_id=$1::uuid AND t.owner_user_id=$2::uuid AND c.status='connected'
@@ -303,7 +305,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 	for rows.Next() {
 		var item ListingTaskStatus
 		if err := rows.Scan(&item.RunID, &item.ID, &item.State, &item.Total, &item.Discovered, &item.ScanComplete,
-			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.NeedsReview, &item.ScanRestarts, &item.CursorExpiryRestarts, &item.ErrorCode,
+			&item.Processed, &item.Saved, &item.Partial, &item.Skipped, &item.SnapshotRejected, &item.NeedsReview, &item.ScanRestarts, &item.CursorExpiryRestarts, &item.ErrorCode,
 			&item.UpdatedAt, &item.FinishedAt, &item.Review, &item.StoreID, &item.StoreNickname,
 			&item.Site, &item.Logistic); err != nil {
 			return ListingInitializationStatus{}, err
@@ -328,6 +330,7 @@ func (s *Service) GetListingInitializationStatus(ctx context.Context, owner, sto
 		result.Saved += item.Saved
 		result.Partial += item.Partial
 		result.Skipped += item.Skipped
+		result.SnapshotRejected += item.SnapshotRejected
 		items = append(items, item)
 	}
 	if err := rows.Err(); err != nil {
