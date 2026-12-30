@@ -13,7 +13,7 @@
 .listing-editor-tabs button:focus-visible {
   outline:2px solid var(--ui-focus); outline-offset:2px;
 }
-.listing-editor-tab-panel { display:grid; gap:14px; min-width:0; }
+.listing-editor-tab-panel { display:grid; gap:12px; min-width:0; }
 
 .listing-editor-tab-panel[hidden] { display: none !important; }
 
@@ -22,6 +22,7 @@
   border: 0;
   border-radius: 0;
   padding: 0;
+  gap: 8px;
 }
 .listing-fields .listing-editor-panel > legend {
   padding: 0;
@@ -49,3 +50,14 @@
   color: var(--ui-accent-text);
 }
 .listing-fields .listing-variant-card:focus-within { border-color: var(--ui-focus); }
+
+section.listing-fields {
+  margin-top: var(--ui-space-8);
+  gap: var(--ui-space-8);
+}
+#listing-basic-panel > .listing-editor-panel > .listing-fields-note,
+.listing-fields > [role="status"].listing-fields-note { margin: 0; }
+.listing-fields .localized-title-actions :is(small, button) {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}

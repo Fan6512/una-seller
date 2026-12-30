@@ -129,3 +129,24 @@
   box-sizing: border-box;
   border-radius: var(--tone-radius-sm, var(--ui-radius-control));
 }
+
+/* Repeated field groups share the same label and keyboard cues. */
+.published-edit-field:focus-within > span:first-child {
+  color: var(--ui-accent-text);
+}
+.desktop-shell :is(.product-group-field, .published-edit-field, .account-field) > small {
+  font-size: 12px;
+  line-height: 1.5;
+}
+.desktop-shell .published-edit-field > span { font-weight: 600; }
+.up-chart-scroll { scroll-padding-top: 4em; }
+.up-chart-scroll thead th {
+  position: sticky;
+  top: 0;
+  background: var(--ui-surface);
+  box-shadow: inset 0 -1px var(--ui-outline);
+}
+:is(.up-chart-scroll, .up-rule-pair) :is(input, select):focus-visible {
+  outline: 2px solid var(--ui-focus);
+  outline-offset: 1px;
+}
