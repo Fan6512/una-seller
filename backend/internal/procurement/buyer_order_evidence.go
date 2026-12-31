@@ -187,3 +187,46 @@ func compareBuyerPackages(manual string, complete bool, packages []buyerPackageE
 	}
 	return "different"
 }
+
+// Compare only already collected, independently authorized snapshots. No lookup,
+// inferred warehouse receipt, fee allocation or mutation of the manual link.
+func compareBuyerAndHXY(start, current buyerOrderReadScope, orders []buyerOrderEvidence, approved, latest hxyOrderEvidence, pages []hxyOrderPage) (hxyOrderProjection, error) {
+	var zero hxyOrderProjection
+	buyer, err := projectBuyerOrder(start, current, orders)
+	if err != nil {
+		return zero, err
+	}
+	if buyer.purchaseReference != "match" || buyer.domesticTracking != "match" {
+		return zero, ErrConflict
+	}
+	now := time.Now()
+	f, ok := approved.fence(now)
+	g, stillValid := latest.fence(now)
+	expected := hxyCoreOrder{
+		store: hxyCoreStore{owner: start.owner, store: start.store, parentSeller: start.parentSeller, childSeller: start.childSeller, site: start.site, logistic: start.logistic},
+		order: start.order, storeGeneration: start.storeGeneration,
+		refs: hxyOrderReferences{domestic: start.manual.tracking, purchase1688: start.manual.purchaseID},
+	}
+	if !ok || !stillValid || f != g || approved.core != expected || latest.core != expected {
+		return zero, ErrConflict
+	}
+	plan, err := planHXYOrderReads(f.scope)
+	if err != nil || len(pages) != len(plan) {
+		return zero, ErrInvalid
+	}
+	result := hxyOrderAccumulator{shop: f.shop}
+	for i, page := range pages {
+		if err := result.add(plan[i], expected.refs, page); err != nil {
+			return zero, err
+		}
+	}
+	p, err := result.projection()
+	if err != nil {
+		return zero, err
+	}
+	// A missing 1688 ID permits tracking comparison only. Never promote it to a verified purchase.
+	if p.domesticTracking != "match" || (p.purchase1688Reference != "match" && p.purchase1688Reference != "not_reported") || !time.Now().Before(f.validThrough) {
+		return zero, ErrConflict
+	}
+	return p, nil
+}

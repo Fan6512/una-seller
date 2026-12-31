@@ -3,6 +3,7 @@ package procurement
 import (
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -219,4 +220,57 @@ func TestBuyerOrderPackageEvidence(t *testing.T) {
 	if got := compareBuyerPackages("SF/123", true, tooMany); got != "unknown" {
 		t.Fatal(got)
 	}
+}
+
+func TestBuyerAndHXYComparison(t *testing.T) {
+	b, row := buyerTestOrder()
+	h, pages := hxyPilotExample(t)
+	b.parentSeller = h.core.store.parentSeller
+	b.childSeller = h.core.store.childSeller
+	b.order = h.core.order
+	b.storeGeneration = h.core.storeGeneration
+	h.core.refs.purchase1688 = b.manual.purchaseID
+	b.manual.tracking = h.core.refs.domestic
+	row.packages[0].domesticTracking = b.manual.tracking
+	compare := func(current buyerOrderReadScope, latest hxyOrderEvidence) (hxyOrderProjection, error) {
+		return compareBuyerAndHXY(b, current, []buyerOrderEvidence{row}, h, latest, pages)
+	}
+	p, err := compare(b, h)
+	if err != nil || p.domesticTracking != "match" || p.purchase1688Reference != "not_reported" || p.warehouseMeaning != "pending_processing" || p.officialShipment != "not_provided" {
+		t.Fatal(p, err)
+	}
+	reject := func(current buyerOrderReadScope, latest hxyOrderEvidence) {
+		t.Helper()
+		if p, err := compare(current, latest); err == nil || p != (hxyOrderProjection{}) {
+			t.Fatal("exposed ambiguous linkage")
+		}
+	}
+	changed := b
+	changed.manual.revision = "rev2"
+	reject(changed, h)
+	other := h
+	other.approval.approvalRevision++
+	reject(b, other)
+	other = h
+	other.core.refs.domestic = "OTHER"
+	reject(b, other)
+	b.parentSeller = "different"
+	reject(b, h)
+	b.parentSeller = h.core.store.parentSeller
+	row.packagesComplete = false
+	reject(b, h)
+	row.packagesComplete = true
+	row.packages = append(row.packages, buyerPackageEvidence{"second", b.manual.tracking})
+	reject(b, h)
+	row.packages = row.packages[:1]
+	raw := string(pages[2].body)
+	pages[2].body = []byte(strings.Replace(raw, `"shopId": "SHOP"`, `"shopId": "OTHER"`, 1))
+	reject(b, h)
+	withPurchase := strings.Replace(raw, `"purchaseOrderList": null`, `"purchaseOrderList": [{"purchasePlatform":"1688","purchaseOrderSn":"`+b.manual.purchaseID+`"}]`, 1)
+	pages[2].body = []byte(withPurchase)
+	if p, err := compare(b, h); err != nil || p.purchase1688Reference != "match" {
+		t.Fatal(p, err)
+	}
+	pages[2].body = []byte(strings.Replace(withPurchase, b.manual.purchaseID, "12345678", 1))
+	reject(b, h)
 }
