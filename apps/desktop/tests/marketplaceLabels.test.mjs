@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { marketplaceScopeLabel, marketplaceSiteLabel, logisticLabel, sourceSiteLabel } from "../src/marketplaceLabels.ts";
+import { marketplaceScopeLabel, marketplaceSiteLabel, logisticLabel, siteName, sourceSiteLabel } from "../src/marketplaceLabels.ts";
 
 test("published and order scopes use the same localized site and logistics labels", () => {
   assert.equal(marketplaceScopeLabel("MLB", "remote"), "巴西 · 自发货");
@@ -31,4 +31,10 @@ test("standalone marketplace label used by after-sales preserves unknown site id
   assert.equal(marketplaceSiteLabel("constructor"), "constructor");
   assert.equal(marketplaceSiteLabel(""), "");
   assert.equal(marketplaceScopeLabel("", "remote"), "站点未确认 · 自发货");
+});
+
+test("collection and product editors share the original marketplace label", () => {
+  assert.equal(siteName("amazon", "US"), "Amazon · 美国站");
+  assert.equal(siteName("mercadolibre", "MLB"), "Mercado Libre · 巴西站");
+  assert.equal(siteName("other", "XYZ"), "other · XYZ");
 });

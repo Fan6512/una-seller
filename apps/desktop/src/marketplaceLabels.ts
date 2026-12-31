@@ -28,3 +28,8 @@ export function marketplaceScopeLabel(site: string, logistic?: string | null): s
   const siteName = marketplaceSiteLabel(site) || "站点未确认";
   return siteName + " · " + logisticLabel(logistic);
 }
+
+export function siteName(platform: string, site: string) {
+  const brand = platform === "mercadolibre" ? "Mercado Libre" : platform === "amazon" ? "Amazon" : platform;
+  return brand + " · " + sourceSiteLabel(site);
+}

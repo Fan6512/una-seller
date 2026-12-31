@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ensureStoreConnection, storeRequest, StoreRequestError } from "./stores";
 import ListingActions from "./ListingActions";
@@ -191,6 +192,7 @@ function AttributeGroup({ title, fields, draft, onChange, display, displayChoice
   </div>;
 }
 export default function PublishedListingEditor({ onUpdated, listing, site, logistic, store, members, onDirtyChange }: Props) {
+  const ask = useConfirmation([store,site,logistic,listing.id].join("/"));
   const localKey = keyFor(store, site, logistic, listing);
   const [draft, setDraft] = useState<Draft>(() => loadDraft(localKey, listing));
   const [saved, setSaved] = useState("");
@@ -422,8 +424,8 @@ export default function PublishedListingEditor({ onUpdated, listing, site, logis
       setSaved("草稿已保存在本机。不会修改 Mercado Libre 线上商品。");
     } catch { setSaved("本地存储失败，请检查客户端存储空间。"); }
   }
-  function reset() {
-    if (!window.confirm("清除当前刊登在本机的编辑草稿并恢复已同步资料？")) return;
+  async function reset() {
+    if (!await ask("清除当前刊登在本机的编辑草稿并恢复已同步资料？", "清除草稿", true)) return;
     try { localStorage.removeItem(localKey); } catch { /* still reset visible form */ }
     descriptionTouched.current = false;
     setDraft({ ...initialDraft(listing), description: remoteDescription || listing.description || "" });
@@ -579,8 +581,8 @@ export default function PublishedListingEditor({ onUpdated, listing, site, logis
         <button type="button" className="published-inline-action" onClick={() => setDescriptionReload((v) => v + 1)}>仅重试描述读取</button>
       }
       {remoteDescription && remoteDescription !== draft.description && <button type="button"
-        className="published-inline-action" onClick={() => {
-          if (window.confirm("使用平台描述替换当前草稿中的描述？")) update("description", remoteDescription);
+        className="published-inline-action" onClick={async () => {
+          if (await ask("使用平台描述替换当前草稿中的描述？", "替换描述")) update("description", remoteDescription);
         }}>用平台描述填入当前草稿</button>}
       <details className="published-detail-expand"><summary>平台标识与同步信息</summary>
         <div className="published-field-grid">

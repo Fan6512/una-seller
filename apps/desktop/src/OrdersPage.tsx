@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { visibleStoreMarkets } from "./storeSiteVisibility";
 import { StoreSitePreferenceStatus, useStoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
@@ -288,6 +289,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   onOpenStoreSettings: () => void;
   onOpenAfterSales?: (value: AfterSalesConversation) => void;
 }) {
+  const ask = useConfirmation(scopeKey);
   const manualProtected = (target:OrderScope|null|undefined) => !!target && stores.some(row=>row.id===target.storeId&&(row.read_only_protection===true||row.operations_enabled===false));
   const feedback = useOperationFeedback();
   const feedbackScope = JSON.stringify([scope, storeFilter, siteFilter, logisticFilter]);
@@ -408,13 +410,13 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const loadRows = useCallback(() => setNonce((x) => x + 1), []);
   const closeOrder = () => { setSelectedId(""); setSelectedRowScope(null); };
-  const closePurchase = () => {
+  const closePurchase = async () => {
     if (purchaseBusy) return;
     if (purchaseReady && (purchaseNumber !== (purchase?.purchase_order_id ?? "") ||
         purchaseCost !== (purchase?.cost_cny ?? "") ||
         warehouseAddress !== (purchase?.warehouse_address ?? "") ||
         purchaseTracking !== (purchase?.purchase_tracking_number ?? "")) &&
-        !window.confirm("采购信息尚未保存，确定关闭采购窗口吗？")) return;
+        !await ask("采购信息尚未保存，确定关闭采购窗口吗？", "放弃采购修改", true)) return;
     setPurchaseSelectedId("");
     setPurchaseRowScope(null);
   };
@@ -989,8 +991,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const performSkip = async () => {
     if (!scope || !review || actionBusy || running) return;
-    if (!window.confirm("仅跳过本次无法解析的订单 " + review.order_id +
-      "，不操作美客多平台。该决定会被记录。确定继续吗？")) return;
+    if (!await ask("仅跳过本次无法解析的订单 " + review.order_id +
+      "，不操作美客多平台。该决定会被记录。确定继续吗？", "跳过此单")) return;
     const controller = new AbortController();
     reviewAbort.current = controller;
     setActionBusy(true);
@@ -1009,7 +1011,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   };
   const performReset = async () => {
     if (!scope || !syncState?.can_reset || syncState.next_offset <= 0 || running || actionBusy || review) return;
-    if (!window.confirm("将当前订单搜索窗口从第 0 页重新扫描，不删除已保存的订单。确定重扫吗？")) return;
+    if (!await ask("将当前订单搜索窗口从第 0 页重新扫描，不删除已保存的订单。确定重扫吗？", "重新扫描")) return;
     const controller = new AbortController();
     reviewAbort.current = controller;
     setActionBusy(true);

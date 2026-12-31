@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useEffect, useState, type FormEvent } from "react";
 import { changeAccountPassword, rejectSession, sendPasswordVerificationNonce, signOut } from "./auth";
 import {
@@ -11,7 +12,8 @@ import OperatingReminderSettings from "./OperatingReminderSettings";
 type TranslationProvider = "azure" | "baidu" | "volcengine";
 const aiDefaultURL = "https://api.openai.com/v1";
 
-export default function AccountSettingsPage({ email }: { email: string }) {
+export default function AccountSettingsPage({ email, onPasswordChanged }: { email: string; onPasswordChanged: () => void }) {
+  const ask = useConfirmation();
   const [services, setServices] = useState<AccountServiceStatus[]>([]);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
@@ -108,8 +110,8 @@ export default function AccountSettingsPage({ email }: { email: string }) {
     }), "中文翻译凭据已保存，未自动发起付费请求。");
   }
 
-  function remove(kind: AccountServiceKind) {
-    if (!window.confirm("确定删除当前账号绑定的" + (kind === "ai" ? "AI" : "翻译") + "服务凭据吗？")) return;
+  async function remove(kind: AccountServiceKind) {
+    if (!await ask("确定删除当前账号绑定的" + (kind === "ai" ? "AI" : "翻译") + "服务凭据吗？", "删除凭据", true)) return;
     void run(async () => {
       await deleteAccountService(kind);
       setServices(previous => previous.filter(item => item.kind !== kind));
@@ -118,8 +120,8 @@ export default function AccountSettingsPage({ email }: { email: string }) {
     }, "凭据已从云端删除，此账号后续调用将需要重新绑定。");
   }
 
-  function test(kind: AccountServiceKind) {
-    if (!window.confirm("这将真实调用服务商接口，可能产生少量费用。确定开始测试吗？")) return;
+  async function test(kind: AccountServiceKind) {
+    if (!await ask("这将真实调用服务商接口，可能产生少量费用。确定开始测试吗？", "测试服务")) return;
     void run(async () => {
       const result = await testAccountService(kind);
       if (!result.ok) throw new Error("提供方未确认成功");
@@ -138,10 +140,10 @@ export default function AccountSettingsPage({ email }: { email: string }) {
       setNewPassword("");
       setConfirmation("");
       setNonce("");
-      window.alert("密码修改成功。为保护账号，请用新密码重新登录。");
       // Local auth-lost notification must not wait for a stalled GoTrue logout.
       void signOut();
       rejectSession();
+      onPasswordChanged();
     }, "密码已修改");
   }
 

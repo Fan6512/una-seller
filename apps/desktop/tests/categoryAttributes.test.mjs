@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b",parent:"92dc5dd5363aedc1641c0b4dccc1e5373451a43c"};
 
 const fixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React, { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "/src/productDraftStore.ts";
 import { createRoot } from "react-dom/client";
@@ -33,7 +34,7 @@ import { initialListingFields, validateListingFields } from "/src/listingFields.
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
 import { getAssetSignedRead } from "/src/ownProducts.ts";
-import SourceProductMaterials, { SourceProductHeading } from "/src/SourceProductMaterials.tsx";
+import SourceProductLink, { SourceProductHeading } from "/src/SourceProductMaterials.tsx";
 import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
 import "/src/styles.css";
 import "/src/workbench.css";
@@ -237,9 +238,11 @@ const switchCategory = id => input(document.querySelector('input[placeholder="�
 try {
   const root = createRoot(document.querySelector("main"));
   const feedback = createFeedback(() => {});
+  const settleDialog = () => new Promise(resolve=>setTimeout(resolve,0));
   const click = async (selector, text) => {
     const button = await loaded(selector, text);
     flushSync(() => button.click());
+    await settleDialog();
   };
   const published = { id: "MLB1", category_id: "MLB771", description: "Fixture details",
     attributes: [{ id: "BRAND", value_name: "Generic" }, { id: "ITEM_CONDITION", value_name: "Novo" }],
@@ -372,7 +375,7 @@ try {
   input((await loaded("label", "候选标题")).querySelector("textarea"), "Refined Glass Pitcher");
   const history = JSON.stringify(editor.category_attributes);
   let confirmed = false, dialogCount = 0;
-  window.confirm = message => {
+  window.answerConfirmation = message => {
     dialogCount++;
     assert(message === "采纳新的英文标题会清空当前 CBT 类目及路径，但已填写属性会保留为历史参考。", "wrong confirmation message");
     return confirmed;
@@ -558,12 +561,13 @@ try {
     return field;
   };
   const collapseOptionalColor=()=>flushSync(()=>document.querySelector(".sku-section").click());
-  const oldConfirm=window.confirm;
-  window.confirm=()=>true;
+  const oldConfirm=window.answerConfirmation;
+  window.answerConfirmation=()=>true;
   await openOptionalColor();
   await click(".sku-common-colors button","蓝 Blue");
   collapseOptionalColor();
   flushSync(()=>document.querySelector('[aria-label="移除 Color Black"]').click());
+  await settleDialog();
   assert(!editor.variants.length&&document.querySelector('[aria-label="移除 Color Blue"]'),"last linked option hid pending color");
   input(await openOptionalColor(),"Old before apply");
   collapseOptionalColor();
@@ -577,10 +581,11 @@ try {
   input(await openOptionalColor(),"Old before removal");
   collapseOptionalColor();
   flushSync(()=>document.querySelector('[aria-label="删除属性 Color"]').click());
+  await settleDialog();
   input(document.querySelector('select[aria-label="添加规格属性"]'),"COLOR");
   await openOptionalColor();
   collapseOptionalColor();
-  window.confirm=oldConfirm;
+  window.answerConfirmation=oldConfirm;
   flushSync(()=>setEditorValue({...editor,variants:beforeVariants}));
   await click('[role="tab"]',"基础与类目属性");
   switchCategory("CBT1066");
@@ -711,15 +716,16 @@ try {
   await click("button","应用组合（新增 3）");
   assert(editor.variants.length===6&&new Set(editor.variants.map(v=>v.category_attributes.map(f=>f.value).join("_"))).size===6,
     "three colors and two capacities did not generate six combinations");
-  window.confirm=()=>true;
+  window.answerConfirmation=()=>true;
   flushSync(()=>document.querySelector('[aria-label="移除 Internal memory 128GB"]').click());
+  await settleDialog();
   assert(editor.variants.length===3&&editor.variants[2].purchase_cost_cny==="23.45","matrix expansion lost existing SKU data");
   await click(".sku-axis button","+ 添加选项");
   const linkedBlue=await loaded(".sku-common-colors button","蓝 Blue");
   const removeBlue=()=>flushSync(()=>linkedBlue.click());
-  window.confirm=()=>false;removeBlue();
+  window.answerConfirmation=()=>false;removeBlue();await settleDialog();
   assert(editor.variants.length===3&&linkedBlue.getAttribute("aria-pressed")==="true","cancelled deletion removed SKU");
-  window.confirm=()=>true;removeBlue();
+  window.answerConfirmation=()=>true;removeBlue();await settleDialog();
   assert(linkedBlue.isConnected&&linkedBlue.getAttribute("aria-pressed")==="false","confirmed removal closed picker or left color selected");
   assert(JSON.stringify(editor.variants)===existingRows,"option deletion damaged retained rows");
   await click('[role="tab"]', "基础与类目属性");
@@ -755,14 +761,14 @@ try {
   await loaded('[aria-label="复用副图"] option',"Black（黑色） / 64.0 GB");
   assert(![...document.querySelectorAll('[aria-label="复用副图"] option')].some(o=>o.textContent.includes("未命名")),"official-only variants lost display names");
   let overwriteCount=0;
-  window.confirm=message=>{assert(message.includes("覆盖 1 个变体已有副图"),"unexpected overwrite confirmation");overwriteCount++;return false;};
+  window.answerConfirmation=message=>{assert(message.includes("覆盖 1 个变体已有副图"),"unexpected overwrite confirmation");overwriteCount++;return false;};
   await click("button","应用复用副图");
   assert(overwriteCount===1&&editor.variants[1].image_urls[1]===img("old"),"cancelled reuse removed existing secondaries");
   flushSync(()=>setEditorDisabled(true));
   assert((await loaded("button","应用复用副图")).disabled&&document.querySelector('select[aria-label="变体 1 Color"]').disabled,
     "locked workbench permits reuse or official spec edits");
   flushSync(()=>setEditorDisabled(false));
-  window.confirm=()=>true;
+  window.answerConfirmation=()=>true;
   await click("button","应用复用副图");
   assert(JSON.stringify(editor.variants[1].image_urls)===JSON.stringify([img("white"),img("shared"),img("shared2")]),"single reuse changed main or lost secondaries");
   await click(".listing-variant-image-picker-head button","完成");
@@ -840,6 +846,17 @@ try {
   await loaded(".published-price-automation-status", "未配置平台自动调价");
   assert(!document.querySelector('input[min="0.01"]').disabled,
     "verified inactive automation should leave the local price draft editable");
+  const priceControl = document.querySelector('input[min="0.01"]');
+  const stockControl = priceControl.closest(".published-edit-grid").querySelector('input[min="0"]');
+  const hint = document.createElement("small");
+  hint.textContent = "当前站点";
+  priceControl.parentElement.append(hint);
+  const priceRect = priceControl.getBoundingClientRect();
+  const stockRect = stockControl.getBoundingClientRect();
+  assert(priceRect.width > 0 && priceRect.left !== stockRect.left &&
+    Math.abs(priceRect.top - stockRect.top) < 1 && priceRect.height === stockRect.height,
+    "one-sided hint shifted price or stock input");
+  hint.remove();
   await loaded(".published-category-path", "Home / Other");
   await loaded(".published-hint", "家居 / 其他");
   await loaded(".published-category-path", "Jarras");
@@ -958,8 +975,8 @@ try {
     const guard = usePublishedDraftGuard();
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
-      store: "guard-fixture", onUpdated:()=>{}, allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
-      copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
+      store: "guard-fixture", onUpdated:()=>{}, hasUnsaved: guard.hasUnsaved, allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      copyTaskStore:copyStore,onOpenOwnProduct:async id=>{if(await guard.allowDiscard())openedProduct=id;},
     });
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
@@ -1032,22 +1049,22 @@ try {
   await click(".published-detail-toolbar button", "关闭");
   assert(!document.querySelector(".published-detail-wrap"), "clean close failed");
   await click(".published-cover-button", "Guard A");
-  sendEscape();
+  sendEscape();await settleDialog();
   assert(!document.querySelector(".published-detail-wrap"), "Escape did not close clean detail");
   await click(".published-cover-button", "Guard A");
   const titleField = () => document.querySelector('textarea[placeholder="根据真实商品信息填写标题"]');
   input(titleField(), "unsaved A");
   flushSync(() => rerenderGallery());
   let confirms = 0;
-  window.confirm = message => { assert(message.includes("未保存修改"), "unexpected dialog"); confirms++; return false; };
+  window.answerConfirmation = message => { assert(message.includes("未保存修改"), "unexpected dialog"); confirms++; return false; };
   await click(".published-cover-button", "Guard B");
   assert(confirms === 1 && titleField().value === "unsaved A" && document.querySelector(".published-detail-header h2").textContent === "Guard A",
     "cancelled card switch lost unsaved editor");
   await click(".published-detail-toolbar button", "关闭");
   assert(confirms === 2 && titleField().value === "unsaved A", "cancelled close lost draft");
-  sendEscape();
+  sendEscape();await settleDialog();
   assert(confirms === 3 && titleField().value === "unsaved A", "Escape bypassed cancelled dirty guard");
-  window.confirm = () => { confirms++; return true; };
+  window.answerConfirmation = () => { confirms++; return true; };
   await click(".published-cover-button", "Guard B");
   assert(confirms === 4 && titleField().value === "Guard B", "confirmed switch did not replace detail");
   input(titleField(), "unsaved B");
@@ -1064,10 +1081,10 @@ try {
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
   input(titleField(),"copy jump unsaved");
-  window.confirm=()=>false;
+  window.answerConfirmation=()=>false;
   await click(".copy-product-open","查看产品库");
   assert(openedProduct===null&&titleField().value==="copy jump unsaved","copy jump bypassed dirty guard");
-  window.confirm=()=>true;
+  window.answerConfirmation=()=>true;
   await click(".copy-product-open","查看产品库");
   assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
   // Actual product-box page, not a synthetic layout. Existing API is mocked
@@ -1125,6 +1142,26 @@ try {
   chooseView("editor");
   assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===2,"wide editor did not restore two columns");
   grid.style.width="";
+  const copyFields = pane.querySelectorAll(".listing-copy-pair textarea");
+  assert(copyFields.length === 2, "missing product copy fields");
+  const [headline, description] = Array.from(copyFields, field => field.getBoundingClientRect());
+  assert(headline.width > 0 && headline.bottom <= description.top && headline.height < description.height &&
+    Math.abs(headline.left - description.left) < 1 && Math.abs(headline.right - description.right) < 1,
+    "title and description must stack with shared edges");
+  for (const field of copyFields) {
+    const action = field.closest("label").nextElementSibling.querySelector("button").getBoundingClientRect();
+    const area = field.getBoundingClientRect();
+    assert(action.bottom <= area.top || action.top >= area.bottom, "copy button covers textarea");
+  }
+  const jumps = pane.querySelectorAll(".listing-jumps button");
+  assert(jumps.length === 5, "missing product editor shortcuts");
+  for (const index of [1,2,3,4,0]) {
+    jumps[index].click();
+    const target = document.activeElement;
+    assert(target.matches("fieldset") && target.getBoundingClientRect().top >=
+      pane.querySelector(".listing-editor-navigation").getBoundingClientRect().bottom - 1,
+      "jump target hidden by field navigation");
+  }
   const saveBar=pane.querySelector(".workbench-save-bar");
   assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
   title.focus();
@@ -1304,44 +1341,18 @@ try {
   assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
   window.fetch=beforeManagedFetch;
 
-  // All original source fields remain read-only in one collapsed disclosure.
-  // The working draft is editable separately and does not replace the source snapshot.
-  const rawTitle="Original source title";
-  const rawDescription="Original description\n"+"Long source text ".repeat(1600);
-  const rawPoints=["Source point one","Source point two","Source point three","Four","Five","Six"];
-  const showSource=(title,description,points=[],converted=false)=>flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
-    React.createElement("div",null,React.createElement(SourceProductHeading,{title,converted}),
-      React.createElement(SourceProductMaterials,{title,description,points,showTitle:!converted})))));
-  showSource(rawTitle,rawDescription,rawPoints);
-  const materials=document.querySelector(".source-product-materials");
-  const sourceTexts=[...materials.querySelectorAll(".source-material-text")].map(node=>node.textContent);
-  assert(materials&&!materials.open&&sourceTexts[0]===rawTitle&&sourceTexts[1]===rawDescription&&
-    [...materials.querySelectorAll(".source-material-points li")].map(node=>node.textContent).join("|")===rawPoints.join("|"),
-    "source material was truncated, lost or not collapsed");
-  flushSync(()=>materials.querySelector("summary").click());
-  assert(materials.open,"source material disclosure cannot open");
-  const copiedBefore=copied.length;
-  flushSync(()=>materials.querySelector('[aria-label="复制原始来源标题"]').click());
-  await Promise.resolve();
-  flushSync(()=>materials.querySelector('[aria-label="复制原始来源描述"]').click());
-  await Promise.resolve();
-  flushSync(()=>materials.querySelector('[aria-label="复制原始来源要点"]').click());
-  await Promise.resolve();
-  assert(copied.length===copiedBefore+3&&copied[copiedBefore]===rawTitle&&copied[copiedBefore+1]===rawDescription&&
-    copied[copiedBefore+2]===rawPoints.join("\n"),"source copying changed original content");
-  showSource("",null,[]);
-  assert(!document.querySelector(".source-product-materials"),"empty source disclosure remained");
-  showSource("Only title",null,[]);
-  assert(document.querySelector(".source-product-materials")&&document.querySelector(".source-material-text").textContent==="Only title",
-    "title-only source omitted");
-  showSource("",null,["Only point"]);
-  assert(document.querySelector(".source-material-points li")?.textContent==="Only point","points-only source omitted");
-  showSource(rawTitle,rawDescription,rawPoints,false);
-  assert(document.querySelector("h2.una-visually-hidden")?.textContent===rawTitle,"accessible source heading missing");
-  showSource(rawTitle,rawDescription,rawPoints,true);
-  assert(document.querySelector("h2:not(.una-visually-hidden)")?.textContent===rawTitle && !document.querySelector('[aria-label="复制原始来源标题"]') && document.querySelector(".source-material-text")?.textContent===rawDescription,"converted item duplicated its title or lost description");
-  showSource(rawTitle,null,[],true);
-  assert(!document.querySelector(".source-product-materials"),"converted title-only source repeated in disclosure");
+  const showSource=(url,converted=false)=>flushSync(()=>root.render(React.createElement("div",null,
+    React.createElement(SourceProductHeading,{title:"Original title",converted}),
+    React.createElement(SourceProductLink,{url,label:"Amazon · 美国站"}))));
+  const sourceLink=()=>document.querySelector("a.source-link");
+  showSource("https://example.invalid/item/1");
+  assert(sourceLink()?.textContent.trim()==="Amazon · 美国站" && sourceLink().href==="https://example.invalid/item/1" && sourceLink().target==="_blank" &&
+    sourceLink().relList.contains("noopener") && sourceLink().relList.contains("noreferrer"),"source link missing or unsafe");
+  assert(document.querySelector("h2.una-visually-hidden"),"accessible source heading missing");
+  showSource("https://example.invalid/item/2",true);
+  assert(document.querySelectorAll("a.source-link").length===1 && sourceLink().href.endsWith("/item/2") &&
+    document.querySelector("h2:not(.una-visually-hidden)"),"stale or duplicate original product link");
+  for(const url of ["","javascript:void(0)"]){showSource(url);assert(!sourceLink()&&document.body.textContent.includes("Amazon · 美国站"),"invalid link or missing site label")}
   // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
   // explicitly shimmed here; actual geometry and React handlers are used.
   let wallImages,wallWrites=0,wallDisabled=false,setWallDisabled,setWallImages;

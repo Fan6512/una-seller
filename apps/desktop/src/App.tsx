@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useCloudTitlePreference } from "./titleModeCloud";
 import { StoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
@@ -24,8 +25,8 @@ import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
-import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMaterials";
-import { sourceSiteLabel } from "./marketplaceLabels";
+import SourceProductLink, { SourceProductHeading } from "./SourceProductMaterials";
+import { siteName } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import { PublicationOwner } from "./publicationReceipts";
@@ -52,11 +53,6 @@ import {
 } from "./collections";
 
 type ServiceStatus = "checking" | "online" | "offline";
-
-function siteName(platform: string, site: string) {
-  const brand = platform === "mercadolibre" ? "Mercado Libre" : platform === "amazon" ? "Amazon" : platform;
-  return brand + " · " + sourceSiteLabel(site);
-}
 
 function CapturePill({ status }: { status: string }) {
   const label = status === "complete" ? "已采集" : status === "partial" ? "部分采集" : "状态待确认";
@@ -141,14 +137,15 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         <span className="detail-eyebrow">商品详情</span>
         <div className="detail-actions">
           <button type="button" className="delete-source-button" onClick={onDelete} disabled={deleting || approving}>{deleting ? "删除中…" : "删除商品"}</button>
-          <a href={product.source_url} target="_blank" rel="noopener noreferrer" className="source-link">查看原商品 <Icon name="external" size={14} /></a>
         </div>
       </div>
       {deleteError && <p className="delete-source-error" role="alert">{deleteError}</p>}
       <div className="product-top">
         <ProductGallery key={product.id + ":" + product.last_collected_at} images={distinctGalleryImages(product.images)} title={product.title} />
         <div className="product-summary">
-          <p className="source-name">{siteName(product.source_platform, product.source_site)}</p>
+          <p className="source-name">
+            <SourceProductLink url={product.source_url} label={siteName(product.source_platform, product.source_site)}/>
+          </p>
           <SourceProductHeading title={product.title} converted={Boolean(product.own_product_id)} />
           <div className="product-price">{formatMoney(product.price, product.currency)}</div>
           {product.category && <p className="date-note">采集来源分类：{product.category}（仅供参考，非美客多正式类目）</p>}
@@ -156,8 +153,6 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
           <p className="date-note">最近更新 {formatDate(product.last_collected_at)}</p>
         </div>
       </div>
-
-      <SourceProductMaterials key={product.id} title={product.title} description={product.description} points={product.bullet_points} showTitle={!product.own_product_id}/>
 
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
@@ -224,11 +219,12 @@ function LoadError({ detail, onRetry, isDetail = false }: { detail: string; onRe
   );
 }
 
-function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, syncCount, feedbackSound, setFeedbackSound }: {
-  accountId: string; email: string; onLogout: () => void; updates: ReturnType<typeof useDesktopUpdates>;
+function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, updates, beginSync, syncCount, feedbackSound, setFeedbackSound }: {
+  accountId: string; email: string; onPasswordChanged: () => void; onLogout: () => void; updates: ReturnType<typeof useDesktopUpdates>;
   beginSync: () => (() => void) | undefined; syncCount: number;
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
+  const ask = useConfirmation();
   const sidebar = useDesktopSidebar();
   const [backgroundTasks] = useState(createBackgroundTaskStore);
   const [copyTasks] = useState(() => createCopyTaskStore(accountId));
@@ -630,7 +626,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       requestLeave(() => { void removeCollection(product, true); }, true);
       return;
     }
-    if (!window.confirm("确定永久删除采集商品“" + product.title + "”吗？采集图片、规格以及该商品尚未转库的人工整理工作稿都会一并永久删除，无法恢复。")) return;
+    if (!await ask("确定永久删除采集商品“" + product.title + "”吗？采集图片、规格以及该商品尚未转库的人工整理工作稿都会一并永久删除，无法恢复。", "永久删除", true)) return;
     setDeletingId(product.id);
     setDeleteError(null);
     try {
@@ -791,7 +787,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             {diagnosticsEnabled && <DevelopmentDiagnostics />}
           </>}
           {settingsSection === "account" && <>
-            <AccountSettingsPage email={email} />
+            <AccountSettingsPage email={email} onPasswordChanged={onPasswordChanged} />
             <div className="desktop-account-actions"><button type="button" className="logout-action" onClick={() => requestLeave(onLogout)}>退出登录</button></div>
           </>}
           {settingsSection === "titles" && <TitleModeSettingsPage />}
@@ -1008,6 +1004,7 @@ export default function App() {
   }
   if (!session) return <Login notice={loginNotice} onSignedIn={next => { setLoginNotice(""); setSession(next); }} />;
   return <PublicationOwner.Provider value={session.user.id}><AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
+    onPasswordChanged={() => setLoginNotice("密码修改成功。为保护账号，请用新密码重新登录。")}
     updates={updates} beginSync={beginSync} syncCount={syncCount} onLogout={() => {
     setSession(null);
     void signOut();

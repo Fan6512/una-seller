@@ -3,9 +3,9 @@
 .information-store h3 { font-size: 15px; margin: 0; }
 .information-store h4 { font-size: 14px; margin: 10px 0 4px; }
 .information-status-list { list-style: none; padding: 0; margin: 6px 0; }
-.information-status-list li { padding: 3px 0; font-size: 13px; }
+.information-status-list li { padding: 6px 0; line-height:1.5; font-variant-numeric:tabular-nums; font-size: 13px; }
 .information-status-list li span { display: block; color: var(--ui-muted); }
-.information-store details summary { cursor: pointer; font-size: 13px; }
+.information-store summary { cursor: pointer; padding:8px; background:var(--ui-elevated); font-size: 13px; }
 .information-notice { width: 100%; }
 .information-notice p { font-size: 13px; white-space: pre-wrap; }
 
