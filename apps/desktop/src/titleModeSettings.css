@@ -13,9 +13,9 @@
 .title-mode-option {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 10px;
   cursor: pointer;
-  padding: 12px 14px;
+  padding: 10px 12px;
   border: 1px solid var(--ui-outline);
   border-radius: 9px;
   font-size: 13px;
@@ -30,11 +30,14 @@
   width: 16px;
   height: 16px;
   flex: 0 0 16px;
+  margin: 0;
   accent-color: var(--ui-accent);
 }
 .title-mode-option-note {
-  margin: 0 0 6px 38px;
+  margin: 0 0 6px 39px;
   color: var(--ui-muted);
   font-size: 12px;
   line-height: 1.6;
 }
+
+.title-mode-option:focus-within { border-color:var(--ui-focus); }

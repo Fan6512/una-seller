@@ -37,9 +37,9 @@
 .product-pricing-tier-heading { align-items:center; flex-wrap:wrap; margin-top:20px; }
 .product-pricing-tier-heading > div { min-width:0; flex:1 1 220px; }
 .product-pricing-tier-heading > .una-button { flex:none; white-space:nowrap; }
-.product-pricing-tier-list { display:grid; gap:10px; margin-top:14px; }
+.product-pricing-tier-list { display:grid; gap:8px; margin-top:10px; }
 .product-pricing-tier {
-  display:grid; grid-template-columns:1fr 1fr 1fr auto; align-items:end; gap:12px;
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr)) auto; align-items:end; gap:10px;
   padding:10px; border:1px solid var(--ui-outline); border-radius:var(--tone-radius-md, var(--ui-radius-control)); min-width:0;
 }
 .product-pricing-tier .account-field { min-width:0; }
@@ -72,3 +72,6 @@
 .product-pricing-settings .product-pricing-conflict > span { flex:1 1 280px; min-width:0; }
 .product-pricing-settings .product-pricing-conflict .una-button { flex:none; white-space:nowrap; }
 .product-pricing-save { min-width:112px; min-height:38px; }
+
+.product-pricing-tier input { font-variant-numeric:tabular-nums; }
+.product-pricing-tier > .una-button { min-height:40px; }

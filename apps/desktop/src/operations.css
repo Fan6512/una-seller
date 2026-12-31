@@ -100,7 +100,9 @@ dialog.una-dialog:has(.operations-screen) { width:100%; height:100%; max-width:n
 
 dialog.una-dialog:has(.operations-finance) { width:min(1200px,calc(100% - 32px)); max-width:calc(100% - 32px); }
 .operations-finance { min-width:0; }
-.operations-finance-filters { margin-bottom:var(--ui-space-12); }
+.operations-finance-filters { align-items:end; gap:12px; margin-bottom:var(--ui-space-12); }
+.operations-finance-filters label { display:grid; min-width:0; }
+.operations-finance-filters :is(.una-input,.una-button) { min-height:36px; }
 .operations-finance-table { max-height:55vh; margin:8px 0 12px; }
 .operations-finance-table table { width:100%; border-collapse:collapse; font-size:12px; font-variant-numeric:tabular-nums; }
 .operations-finance-table caption { color:var(--ui-muted); text-align:left; padding:6px 0; }
@@ -109,3 +111,11 @@ dialog.una-dialog:has(.operations-finance) { width:min(1200px,calc(100% - 32px))
 .operations-finance-table td { min-width:100px; }
 .operations-finance-table small { display:block; color:var(--ui-muted); font-size:12px; margin-top:3px; }
 .operations-finance-table tbody tr:first-child { background:var(--ui-neutral-bg); }
+
+@supports (grid-template-rows:subgrid) {
+  .operations-kpi { display:grid; grid-row:span 3; grid-template-rows:subgrid; }
+  .operations-kpi > strong { align-self:baseline; }
+}
+.operations-heading-controls > .una-button { min-height:32px; }
+.operations-finance-table thead th { position:sticky; top:0; background:var(--ui-elevated); }
+.operations-finance-table tbody tr:hover { background:var(--ui-hover); }

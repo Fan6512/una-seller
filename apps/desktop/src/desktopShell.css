@@ -79,7 +79,7 @@
 .desktop-connection-alert { position: fixed; right: 20px; bottom: 20px; z-index: 40; width: min(340px, calc(100vw - var(--desktop-pane-start, 0px) - 32px)); padding: 16px; border: 1px solid var(--ui-outline); border-radius: 12px; background: var(--ui-surface); box-shadow: var(--ui-shadow-popover); }
 .desktop-connection-copy strong { font-size: 14px; color: var(--ui-text); }
 .desktop-connection-copy p { margin: 8px 0 14px; font-size: 12px; color: var(--ui-muted); line-height: 1.6; overflow-wrap: anywhere; }
-.desktop-connection-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.desktop-connection-actions { display: flex; align-items:center; flex-wrap:wrap; justify-content: flex-end; gap: 8px; }
 .desktop-alert-dismiss, .desktop-alert-action { border: 0; border-radius: 7px; padding: 7px 11px; font-size: 12px; }
 .desktop-alert-dismiss { background: var(--ui-elevated); color: var(--ui-text); }
 .desktop-alert-action { background: var(--ui-primary); color: var(--ui-on-primary); }
@@ -227,6 +227,10 @@ html.una-desktop-toolbar-document { scroll-padding-top: var(--desktop-toolbar-sa
 .background-task-popover p.background-task-stale { color: var(--ui-warning); }
 .background-task-popover ul.background-task-scopes { padding-inline-start: var(--ui-space-8); margin-block: var(--ui-space-8); border-inline-start: 1px solid var(--ui-outline); }
 .background-task-popover footer { border-top: 1px solid var(--ui-outline); padding-top: var(--ui-space-8); color: var(--ui-muted); font-size: 12px; }
-.copy-batch-history { border-top: 1px solid var(--ui-outline); padding-top: var(--ui-space-8); margin-top: var(--ui-space-8); }
+.copy-batch-history { border: 1px solid var(--ui-outline); border-radius:var(--ui-radius-control); padding: var(--ui-space-12); margin-top: var(--ui-space-8); }
 .copy-batch-history-actions { display: flex; flex-wrap: wrap; gap: var(--ui-space-4); }
 .copy-batch-history ul li { overflow-wrap: anywhere; }
+
+.background-task-popover :is(header,footer) { padding-block:4px; }
+.background-task-row { padding-block:6px; border-bottom:1px solid var(--ui-outline); }
+.desktop-connection-actions button { min-height:34px; padding-inline:12px; }

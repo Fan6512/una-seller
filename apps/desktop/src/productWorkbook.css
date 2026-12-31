@@ -1,8 +1,20 @@
 .product-excel-panel{display:grid;gap:12px;max-width:100%;overflow-wrap:anywhere}
 .product-excel-panel form,.product-excel-panel section[aria-label="导出"]{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
-.product-excel-panel fieldset,.product-excel-diff{max-height:27vh;overflow:auto;border:1px solid var(--ui-control-border);padding:8px}
+.product-excel-panel fieldset,.product-excel-diff{min-width:0;max-height:27vh;overflow:auto;border:1px solid var(--ui-control-border);padding:8px}
 .product-excel-item,.product-excel-panel small{display:block}
 .product-excel-panel label,.product-excel-panel a{margin-inline-end:6px}
 .product-excel-panel table{border-collapse:collapse;width:100%;font-size:.875rem}
 .product-excel-panel td,.product-excel-panel th{text-align:start;vertical-align:top;border-bottom:1px solid var(--ui-control-border);padding:4px;white-space:pre-wrap}
 .product-excel-panel p{margin:0}
+
+.una-dialog:has(.product-excel-panel) {width:min(720px,calc(100vw - 32px));}
+.product-excel-panel {font-size:13px;line-height:1.5;}
+.product-excel-panel fieldset {border-radius:var(--ui-radius-control);}
+.product-excel-panel label {display:inline-flex;align-items:center;gap:6px;min-height:32px;}
+.product-excel-panel input:not([type=checkbox],[type=file]), .product-excel-panel select,
+.product-excel-panel input::file-selector-button {
+  min-height:36px;max-width:100%;padding:6px 10px;border:1px solid var(--ui-control-border);
+  border-radius:var(--ui-radius-control);background:var(--ui-surface);color:var(--ui-text);font:inherit;
+}
+.product-excel-panel input[type=file] {min-width:0;max-width:100%;}
+.product-excel-panel input[type=checkbox] {margin:0;accent-color:var(--ui-accent);}

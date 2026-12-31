@@ -26,7 +26,7 @@
 .after-sales-record-answer { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-top: 9px; border-top: 1px solid var(--ui-outline); }
 .after-sales-record-answer span { overflow-wrap: anywhere; color: var(--ui-muted); font-size: 12px; font-weight: 600; }
 .after-sales-record-answer p { margin: 0; color: var(--ui-text); font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
-.after-sales-claim-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--ui-muted); font-size: 12px; }
+.after-sales-claim-meta { display: flex; align-items:center; font-variant-numeric:tabular-nums; flex-wrap: wrap; gap: 8px 14px; color: var(--ui-muted); font-size: 12px; }
 .after-sales-load-more { display: flex; justify-content: center; padding: 4px 0 16px; }
 @media (max-width: 700px) {
   .after-sales-filters { display: grid; grid-template-columns: 1fr; }
@@ -59,7 +59,7 @@
 .after-sales-page .after-sales-tabs button { flex: 1; font-size: 15px; padding: 7px 12px; }
 .after-sales-data-note strong { color:var(--ui-text); font-weight:600; }
 .after-sales-inbox-list { border: 1px solid var(--ui-outline); border-radius: 10px; gap: 0; overflow: hidden; }
-.after-sales-summary { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(120px, auto); gap: 12px; align-items: center; min-height: 101px; padding: 12px 16px; border-bottom: 1px solid var(--ui-outline); cursor: pointer; background: var(--ui-surface); }
+.after-sales-summary { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(120px, auto); gap: 12px; align-items: center; min-height: 88px; padding: 12px 16px; border-bottom: 1px solid var(--ui-outline); cursor: pointer; background: var(--ui-surface); }
 .after-sales-summary:last-child { border-bottom: 0; }
 .after-sales-summary:hover, .after-sales-summary:focus-within { background: var(--ui-elevated); }
 .after-sales-thumb { display: grid; place-items: center; width: 64px; height: 64px; overflow: hidden; border: 1px solid var(--ui-outline); border-radius: 9px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 12px; flex-shrink: 0; }
@@ -69,7 +69,7 @@
 .after-sales-summary-content span { color: var(--ui-muted); font-size: 13px; }
 .after-sales-summary-content p { margin: 0; font-size: 14px; }
 .after-sales-summary-content strong, .after-sales-summary-content span, .after-sales-summary-content p { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.after-sales-summary-status { display: grid; justify-items: end; gap: 5px; }
+.after-sales-summary-status { display: grid; justify-items: end; gap: 8px; }
 .after-sales-summary-status time { font-size: 12px; color: var(--ui-muted); }
 .after-sales-summary-status .after-sales-status-tag { font-size: 13px; }
 .after-sales-product-strip { display: flex; gap: 12px; align-items: center; margin-bottom: 12px; }
@@ -94,3 +94,7 @@
 .after-sales-translation-language select { min-height:32px; padding:4px 8px; color:var(--ui-text); background:var(--ui-surface); border:1px solid var(--ui-control-border); border-radius:var(--tone-radius-sm, var(--ui-radius-control)); }
 .after-sales-translation-language { display:flex; flex-wrap:wrap; align-items:center; gap:8px; font-size:13px; color:var(--ui-muted); }
 .after-sales-reputation-affected { color:var(--ui-danger); background:var(--ui-danger-bg); border-radius:6px; padding:4px 7px; font-size:13px; font-weight:600; }
+
+.after-sales-summary:focus-within { background:var(--ui-hover); }
+.after-sales-filters select { min-height:36px; }
+.after-sales-claim-details dd { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }

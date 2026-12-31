@@ -487,7 +487,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   box-shadow: var(--ui-shadow-popover);
 }
 .login-brand { display: flex; justify-content: center; align-items: center; gap: 11px; }
-.login-heading { text-align: center; padding: 30px 0 27px; }
+.login-heading { text-align: center; padding: 22px 0 16px; }
 .login-heading h1 { font-size: 22px; font-weight: 600; margin: 0 0 8px; color: var(--ui-text); }
 .login-heading p { font-size: 12px; color: var(--ui-muted); margin: 0; }
 .login-form { display: flex; flex-direction: column; align-items: stretch; gap: 10px; }
@@ -673,7 +673,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .store-alias-row { max-width: 520px; }
 .store-note, .store-link-panel p { margin: 5px 0 0; color: var(--ui-muted); font-size: 12px; line-height: 1.55; overflow-wrap: anywhere; }
 .store-status { font-size: 12px; border-radius: 20px; padding: 5px 9px; white-space: nowrap; }
-.store-card-badges { display: flex; align-items: flex-end; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
+.store-card-badges { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 6px; }
 .store-type-label {
   display: inline-flex; align-items: center; font-size: 12px; font-weight: 600;
   border-radius: 20px; padding: 5px 9px; white-space: nowrap;
@@ -699,7 +699,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .store-site-summary { display: grid; gap: 7px; }
 .store-section-label { font-size: 12px; font-weight: 600; color: var(--ui-muted); }
 .store-site-chips { display: flex; flex-wrap: wrap; gap: 6px; }
-.store-site-chip, .store-operation-toggle { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 4px 8px; border: 1px solid var(--ui-outline); border-radius: 7px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 12px; }
+.store-site-chip, .store-operation-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--ui-outline); border-radius: 7px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 12px; }
 .store-site-chip[aria-pressed="true"], .store-operation-toggle[aria-pressed="true"] { background: var(--ui-success-bg); color: var(--ui-success); }
 .stores-page .page-heading .primary-button { margin-top: 0; }
 .store-evidence-details .store-card-actions { margin-top: 8px; }
@@ -720,8 +720,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .working-draft-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .working-draft-heading h3 { margin: 0; }
 .working-draft-heading span, .working-draft p, .working-draft small { font-size: 12px; color: var(--ui-muted); }
-.working-draft label { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--ui-text); }
-.working-draft input, .working-draft textarea {
+.working-draft label:where(:not(.una-check, .una-segment, .una-switch)) { display: grid; gap: 5px; font-size: 13px; font-weight: 600; color: var(--ui-text); }
+.working-draft input:where(:not([type=checkbox], [type=radio], [type=file])), .working-draft textarea {
   box-sizing: border-box; width: 100%; min-width: 0; padding: 10px 12px;
   border: 1px solid var(--ui-outline); border-radius: 10px;
   background: var(--ui-surface); color: var(--ui-text);
@@ -750,12 +750,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 
 .settings-navigation {
   display: flex; gap: 8px; flex-wrap: wrap;
-  margin-bottom: 24px; border-bottom: 1px solid var(--ui-outline); padding-bottom: 12px;
+  margin-bottom: 16px; border-bottom: 1px solid var(--ui-outline); padding-bottom: 8px;
 }
 .settings-navigation button {
   border: 1px solid var(--ui-outline); border-radius: 9px;
   background: var(--ui-surface); color: var(--ui-muted);
-  padding: 10px 15px; font-size: 13px;
+  min-height: 36px; padding: 7px 12px; font-size: 13px;
 }
 .settings-navigation button[aria-pressed="true"] {
   background: var(--ui-selection); border-color: var(--ui-control-border); color: var(--ui-accent-text);
@@ -798,3 +798,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .product-pagination .page-actions { flex-wrap:wrap; align-items:center; }
 .product-pagination input { width:58px; min-height:30px; }
 .product-pagination label { display:flex; align-items:center; gap:4px; }
+
+.desktop-test-updates-toggle { display:inline-flex; align-items:center; gap:8px; min-height:32px; cursor:pointer; font-size:13px; }
+.desktop-test-updates-toggle input { width:16px; height:16px; margin:0; accent-color:var(--ui-accent); }
+.settings-navigation button:hover { border-color:var(--ui-control-border); }

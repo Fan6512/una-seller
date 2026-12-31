@@ -439,7 +439,7 @@
 .product-group-member-list { display: grid; gap: 8px; }
 .product-group-member {
   display: grid; grid-template-columns: 48px minmax(0,1fr) auto; align-items: center;
-  gap: 9px; min-width: 0; padding: 7px; border: 1px solid var(--ui-outline); border-radius: 9px;
+  gap: 12px; min-width: 0; padding: 8px 12px; border: 1px solid var(--ui-outline); border-radius: 9px;
 }
 .product-group-member>img,.product-group-member-image {
   display: grid; place-items: center; width: 48px; height: 48px;
@@ -455,7 +455,7 @@
 .product-group-member button:disabled { opacity: .5; cursor: default; }
 .product-group-member.transferred { background: var(--ui-elevated); }
 .product-group-member.removed { opacity: .65; }
-.product-group-procurement { display: grid; gap: 13px; }
+.product-group-procurement { display: grid; gap: 10px; min-width: 0; }
 .product-group-procurement legend { padding: 0 6px; color: var(--ui-text); font-size: 13px; font-weight: 600; }
 .product-group-fields-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 .product-group-note { margin: 0; color: var(--ui-muted); font-size: 12px; line-height: 1.6; }
@@ -529,7 +529,7 @@
 
 /* WB-02: compact product-library added-time filters. */
 .product-list-filters {
-  display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr);
+  display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,140px),1fr));
   gap: 8px; margin-top: 10px;
 }
 .product-list-filters > label, .product-date-range > label {
@@ -544,7 +544,7 @@
 .product-date-range {
   grid-column: 1 / -1; display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 8px;
 }
-.product-card-tile .product-added-date { color: var(--ui-muted); font-size: 12px; }
+.product-card-tile .product-added-date { margin-top:auto; font-variant-numeric:tabular-nums; color: var(--ui-muted); font-size: 12px; }
 
 /* DS-06A: one view preference, no conditional editor remount. The existing
    detail scroll container keeps draft state; only the visible grid changes. */
@@ -584,9 +584,9 @@
 /* DS-06A source snapshot: read only, collapsed unless the merchant asks. */
 /* The generic product-summary h2 rule also applies to the accessible heading. */
 .product-summary h2.una-visually-hidden { margin:-1px; }
-.source-product-materials { margin:12px 0; border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); }
-.source-product-materials > summary { cursor:pointer; padding:10px 12px; color:var(--ui-text); font-size:13px; font-weight:600; }
-.source-material-section { display:grid; gap:8px; padding:10px 12px 14px; border-top:1px solid var(--ui-outline); min-width:0; }
+.source-product-materials { margin:8px 0; border:1px solid var(--ui-outline); border-radius:var(--ui-radius-control); }
+.source-product-materials > summary { cursor:pointer; padding:8px 12px; line-height:20px; background:var(--ui-elevated); border-radius:inherit; color:var(--ui-text); font-size:13px; font-weight:600; }
+.source-material-section { display:grid; gap:4px; padding:8px 12px 10px; border-top:1px solid var(--ui-outline); min-width:0; }
 .source-material-heading { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
 .source-material-heading h3 { margin:0; font-size:13px; color:var(--ui-text); }
 .source-material-text, .source-material-points li { white-space:pre-wrap; overflow-wrap:anywhere; color:var(--ui-text); font-size:13px; line-height:1.65; user-select:text; }
@@ -690,3 +690,16 @@
   .sku-head { font-size:12px; }
   .sku-section .sku-head>div button { padding:4px 5px; font-weight:400; }
 }
+
+.product-card-tile > label:not(.product-card-check) { display:flex; align-items:center; gap:6px; padding:4px 8px; min-height:30px; font-size:12px; }
+.product-card-tile > label:not(.product-card-check) input { margin:0; accent-color:var(--ui-accent); }
+.product-card-tile:focus-within, .listing-gallery-tile:focus-within { border-color:var(--ui-focus); }
+.listing-gallery-toolbar { padding-bottom:8px; border-bottom:1px solid var(--ui-outline); }
+.listing-gallery-tile:first-child { border-color:var(--ui-control-border); }
+.source-material-heading { min-height:28px; }
+.source-material-heading button { min-height:28px; }
+.product-group-member:hover { border-color:var(--ui-control-border); }
+
+.product-card-tile:has(> label:not(.product-card-check)) { display:flex; flex-direction:column; }
+.product-card-tile:has(> label:not(.product-card-check)) > button { flex:1; height:auto; }
+.product-card-tile:has(> label input:checked) { border-color:var(--ui-accent); }

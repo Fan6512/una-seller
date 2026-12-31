@@ -148,3 +148,11 @@ section.listing-fields {
   .listing-fields .listing-field-grid { grid-template-columns:minmax(0,1fr); }
   .listing-dimension-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
 }
+
+.listing-editor-panel:has(> .localized-title-actions) {
+  min-width:0; margin-inline:0; padding:12px; border:1px solid var(--ui-outline);
+  border-radius:var(--ui-radius-control); background:var(--ui-surface);
+}
+.listing-editor-panel:has(> .localized-title-actions) > legend { font-size:13px; font-weight:600; padding-inline:4px; }
+.listing-editor-panel > .localized-title-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+.listing-editor-panel:has(> .localized-title-actions) .listing-field-grid textarea { padding:8px 10px; line-height:1.5; }
