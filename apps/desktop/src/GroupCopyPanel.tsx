@@ -1,3 +1,4 @@
+import { Button } from "./ui";
 import { useConfirmation } from "./uiInteractions";
 import GroupBatchCandidates from "./GroupBatchCandidates";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
@@ -88,7 +89,8 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
     void performRequest({operation: "adopt_batch", step: "batch", expected_revision: group.revision, targets});
   }
 
-  async function performRequest(input: GroupCopyRequest) {
+  const missingTitles = members.map(member => member.source_product_id!).filter(id => !candidates?.titles?.[id]);
+  async function performRequest(input: GroupCopyRequest, batch?: string[]) {
     const operation = input.operation;
     if (disabled || active.current || readback || !members.length || (input.step === "titles" && !input.source_product_id)) return false;
     const controller = new AbortController();
@@ -96,6 +98,25 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
     active.current = controller;
     setBusy(true); onBusyChange(true); setWritePending(true); setCancelledWait(false); setFailure(""); setNotice("");
     try {
+      if (batch) {
+        let current = group;
+        for (const [index, id] of batch.entries()) {
+          if (controller.signal.aborted || session.aborted) return false;
+          if (candidateSet(current)?.titles?.[id] || !current.members.some(m => m.lifecycle === "active" && m.source_product_id === id))
+            throw new Error("成员或候选已变化，已停止批量生成");
+          setNotice("已保存 " + index + " / " + batch.length + " 个标题候选");
+          const { group: next } = await updateGroupCopy(group.id, { ...input, source_product_id: id, expected_revision: current.revision },
+            AbortSignal.any([controller.signal, session, AbortSignal.timeout(60_000)]));
+          if (controller.signal.aborted || session.aborted) return false;
+          if (next.id !== group.id || next.input_digest !== group.input_digest || next.facts_version !== group.facts_version ||
+              next.revision <= current.revision || !candidateSet(next)?.titles?.[id])
+            throw new Error("无法核实最新版本或标题，已停止批量生成");
+          current = next;
+          onGroup(next);
+        }
+        setNotice("已保存 " + batch.length + " 个三语标题候选，请逐项核对。");
+        return true;
+      }
       const result = await updateGroupCopy(group.id, input, AbortSignal.any([controller.signal, session, AbortSignal.timeout(60_000)]));
       if (controller.signal.aborted || session.aborted) return false;
       onGroup(result.group);
@@ -209,7 +230,7 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
   const locked = disabled || busy || readback;
   return <fieldset className="product-group-procurement" aria-label="同款组 AI 文案">
     <legend>同款组 AI 文案</legend>
-    <p className="product-group-note">每次只生成所选步骤，可能消耗 AI 额度。候选独立保存；人工采纳仅标记组内版本，不会覆盖商品。</p>
+    <p className="product-group-note">按所选步骤生成，可能消耗 AI 额度。候选独立保存；人工采纳仅标记组内版本，不会覆盖商品。</p>
     {disabled && <p className="product-group-note">请先保存采购信息并核实当前组版本。</p>}
     {!members.length ? <p>暂无有效来源。</p> : <>
       <label className="product-group-field">文案步骤<select value={step} disabled={locked || !!edit}
@@ -241,6 +262,11 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
           {candidate.adopted && <button type="button" className="refresh-button" disabled={locked}
             onClick={() => void copyText(candidate)}>复制当前文案</button>}
         </>}
+        {step === "titles" && !stale && missingTitles.length > 1 && <Button variant="secondary" size="compact"
+          disabled={locked || !!edit || cancelledWait} onClick={async () => {
+            if (!await ask("为当前同款组中缺少标题的 " + missingTitles.length + " 个有效来源依次生成三语标题？每个来源可能消耗一次 AI 额度。遇错停止，已保存候选保留。", "批量生成标题")) return;
+            void performRequest({operation:"generate",step:"titles",expected_revision:group.revision,source_product_id:missingTitles[0]}, missingTitles);
+          }}>批量补齐标题（{missingTitles.length}）</Button>}
         {writePending && <button type="button" className="refresh-button" onClick={cancelWait}>停止等待</button>}
         {readback && <button type="button" className="refresh-button" disabled={busy} onClick={() => void reload()}>重新读取云端候选</button>}
       </div>
