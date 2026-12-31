@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createServer } from "vite";
 
 const fixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -369,7 +370,7 @@ const select = (name, value) => {
   field.value = value;
   flushSync(() => field.dispatchEvent(new Event("change", { bubbles: true })));
   assert(document.querySelector('select[aria-label="' + name + '"]') === field, "scope control remounted: " + name);
-  if (!modalOpen) assert(document.activeElement === field, "scope focus lost: " + name);
+  if (!modalOpen && !document.querySelector("dialog[open] .una-confirm-actions")) assert(document.activeElement === field, "scope focus lost: " + name);
 };
 const button = () => [...document.querySelectorAll("button")].find((item) => item.textContent === "同步订单");
 const refreshStoreStatus = () => [...document.querySelectorAll("button")]
@@ -743,10 +744,26 @@ try {
   const purchase = { order_id: "102", purchase_order_id: "12345678", cost_cny: "16",
     source: "manual", warehouse_address: "", purchase_tracking_number: "",
     updated_at: "2026-11-20T00:00:00.123456Z" };
-  currentRead.resolve(Response.json({ purchase:{...purchase, purchase_tracking_number:"SF001"}, buyer_read_enabled:true, hxy_enabled:true }));
+  const sourcing = {supplier:"测试供应商",offer_url:"https://detail.1688.com/offer/123.html",freight_cny:"2",dispatched:false,updated_at:purchase.updated_at};
+  const fillPurchase = (name, value) => flushSync(() => {
+    const input = document.querySelector('.orders-purchase-modal input[aria-label="'+name+'"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  currentRead.resolve(Response.json({ sourcing, purchase:{...purchase, purchase_tracking_number:"SF001"}, buyer_read_enabled:true, hxy_enabled:true }));
   staleRead.resolve(Response.json({ purchase: { ...purchase, purchase_order_id: "87654321" } }));
   const save = () => purchaseButton("保存采购关联");
   await waitFor(() => save() && !save().disabled, "purchase form unavailable after read");
+  const modal = document.querySelector(".orders-purchase-modal");
+  assert(modal.textContent.includes("整单采购 · 已采购") && modal.textContent.includes("Color:Red") &&
+    modal.textContent.includes("采购 1 件") && modal.querySelector('[aria-label="供应商"]').value === sourcing.supplier, "purchase context missing");
+  fillPurchase("国内运费", "16.01");
+  flushSync(() => save().click());
+  await waitFor(() => modal.textContent.includes("不能超过采购总价"), "overstated freight accepted");
+  assert(!purchaseRequests.length, "invalid freight sent");
+  fillPurchase("国内运费", "1.20");
+  fillPurchase("国内采购运单号", "SF123");
+  flushSync(() => modal.querySelector('input[type="checkbox"]').click());
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
   flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
   const buyerRead = await takePurchase("GET");
@@ -768,7 +785,7 @@ try {
   const conflict = await takePurchase("POST");
   const submitted = JSON.parse(conflict.body);
   assert(submitted.cost_cny === purchase.cost_cny && submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
-  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "SF001",
+  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "SF123" && submitted.sourcing.dispatched && submitted.sourcing.freight_cny === "1.20" && submitted.sourcing.updated_at === sourcing.updated_at,
     "compact purchase form must submit explicit forwarding fields");
   assert(submitted.updated_at === purchase.updated_at, "save did not send the full version");
   conflict.resolve(Response.json({ error: "order_purchase_conflict" }, { status: 409 }));
@@ -783,11 +800,27 @@ try {
   const staleSave = await takePurchase("POST");
   assert(JSON.parse(staleSave.body).updated_at === latest.updated_at, "reread version was not used");
   select("站点和物流模式", "MLB|fulfillment");
-  (await openPurchase()).resolve(Response.json({ purchase: null }));
+  const blank = { supplier:"",offer_url:"",freight_cny:"",dispatched:false,updated_at:null };
+  (await openPurchase()).resolve(Response.json({ purchase: null, sourcing:blank }));
   staleSave.resolve(Response.json({ purchase }));
   await waitFor(() => document.querySelector('input[aria-label="1688 采购订单号"]:enabled'), "new purchase form unavailable");
   assert(staleSave.signal.aborted && !document.querySelector(".orders-purchase-success, .orders-purchase-state"),
     "previous purchase save entered current form");
+
+  const pendingModal = document.querySelector(".orders-purchase-modal");
+  assert(pendingModal.textContent.includes("整单采购 · 待采购"), "missing pending state");
+  fillPurchase("供应商", "供货商");
+  fillPurchase("1688 商品链接", sourcing.offer_url+"?spm=discard");
+  flushSync(() => purchaseButton("保存采购来源").click());
+  const pendingWrite = await takePurchase("POST");
+  const pendingBody = JSON.parse(pendingWrite.body);
+  assert(pendingBody.sourcing.offer_url===sourcing.offer_url && !pendingBody.purchase_order_id &&
+    !pendingBody.cost_cny && !pendingBody.sourcing.updated_at && !pendingBody.sourcing.dispatched, "pending source carried previous data");
+  pendingWrite.resolve(Response.json({order_id:"102",purchase:null,sourcing:{...pendingBody.sourcing,updated_at:purchase.updated_at}}));
+  await waitFor(() => !pendingModal.open, "pending purchase save failed");
+
+  (await openPurchase()).resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
+  await waitFor(() => document.querySelector(".orders-purchase-modal").textContent.includes("厂家已发货（人工确认）"), "dispatched sourcing did not reload");
 
   // A verified expired-token store must still be able to start one explicit
   // sync. Show the upstream failure code without leaking any request token.
@@ -1147,7 +1180,12 @@ try {
     document.querySelector(".orders-line-content")?.textContent.includes("原标题：Lemon massage tool"),
     "order details must show the translation and the complete original title");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
-  flushSync(() => document.querySelector(".orders-row-purchase").click());
+  flushSync(() => document.querySelector(".order-product-open").click());
+  const fromProduct = () => [...document.querySelectorAll(".order-purchase-dialog-host button")].find(b=>b.textContent==="关联整单采购");
+  await waitFor(() => fromProduct()&&!fromProduct().disabled,"verified product cannot open purchase");
+  assert(!purchaseRequests.length,"preview triggered purchase");
+  flushSync(() => fromProduct().click());
+  assert(!document.querySelector(".order-purchase-dialog-host"),"overlapping purchase dialogs");
   const crossSitePurchase = await takePurchase("GET");
   assert(new URL(crossSitePurchase.path, location.href).searchParams.get("site") === "MLM" &&
     crossSitePurchase.path.includes("/stores/one/orders/200002/purchase"),
@@ -1650,8 +1688,8 @@ try {
     editor.dispatchEvent(new Event("input", {bubbles: true}));
   });
   let prompts = 0;
-  const oldConfirm = window.confirm;
-  window.confirm = () => { prompts++; return false; };
+  const oldConfirm = window.answerConfirmation;
+  window.answerConfirmation = () => { prompts++; return false; };
   const listingStore = document.querySelector('select[aria-label="刊登店铺"]');
   const listingSite = document.querySelector('select[aria-label="刊登站点和物流模式"]');
   for (const control of [listingStore, listingSite]) {
@@ -1663,7 +1701,9 @@ try {
   }
   const initialStore = listingStore.value, initialSite = listingSite.value;
   select("刊登店铺", initialStore === "one" ? "two" : "one");
+  await waitFor(()=>prompts===1&&document.activeElement===listingStore,"store confirmation missing");
   select("刊登站点和物流模式", "MLB:fulfillment");
+  await waitFor(()=>prompts===2&&document.activeElement===listingSite,"site confirmation missing");
   assert(prompts === 2 && listingStore.value === initialStore && listingSite.value === initialSite &&
     editor.value === "Unsaved listing title", "cancelled listing change lost scope or draft");
   renderShell("published", false);
@@ -1681,7 +1721,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 30));
   assert(cloudSiteReads === 1 && document.querySelector("textarea.published-edit-textarea") === editor &&
     editor.value === "Unsaved listing title", "cloud update on focus discarded the active draft");
-  window.confirm = oldConfirm;
+  window.answerConfirmation = oldConfirm;
   siteSession++;
   cloudSiteUnavailable = true;
   renderShell("published", true);
@@ -1720,7 +1760,7 @@ try {
   flushSync(()=>toggles()[1].click());
   await waitFor(()=>operationWrites.length===1&&toggles()[1].getAttribute("aria-pressed")==="false","message setting not saved");
   assert(toggles()[0].getAttribute("aria-pressed")==="true"&&operationWrites[0].setting==="messages"&&stores[1].messages_enabled,"message switch changed other state");
-  const confirmOperation=window.confirm;window.confirm=()=>true;
+  const confirmOperation=window.answerConfirmation;window.answerConfirmation=()=>true;
   flushSync(()=>toggles()[0].click());
   await waitFor(()=>operationWrites.length===2&&toggles()[0].getAttribute("aria-pressed")==="false","whole store pause not saved");
   assert(toggles()[1].getAttribute("aria-pressed")==="false"&&stores[1].operations_enabled,"store pause affected other store or message selection");
@@ -1741,7 +1781,7 @@ try {
   assert(toggles()[3].getAttribute("aria-pressed")==="false","clearing read-only must not enable publication");
   flushSync(()=>toggles()[3].click());
   await waitFor(()=>operationWrites.length===8&&toggles()[3].getAttribute("aria-pressed")==="true","publication permission not restored");
-  window.confirm=confirmOperation;
+  window.answerConfirmation=confirmOperation;
   const siteButton = row => row.querySelector(".store-site-chip");
   holdSiteWrite = true;
   flushSync(() => siteButton(firstStoreRow).click());

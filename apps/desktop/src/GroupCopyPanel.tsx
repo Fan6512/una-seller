@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import GroupBatchCandidates from "./GroupBatchCandidates";
 import { useEffect, useLayoutEffect, useRef, useState, type MutableRefObject } from "react";
 import { authLifetime } from "./auth";
@@ -41,6 +42,7 @@ const label = (target: Target) => target.step === "titles" ? "三语标题" : ta
 const statusOf = (error: unknown) => typeof error === "object" && error && "status" in error ? Number(error.status) : undefined;
 
 export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange, onBusyChange, saveRef }: Props) {
+  const ask = useConfirmation(group.id + group.input_digest);
   const [selectedSource, setSource] = useState("");
   const [step, setStep] = useState<GroupCopyStep>("titles");
   const [edit, setEdit] = useState<Edit | null>(null);
@@ -154,7 +156,7 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
     if (!editFresh) return false;
     const latest = candidateFor(candidates, edit);
     if (JSON.stringify(latest && withoutAdopted(latest)) !== JSON.stringify(edit.original) &&
-        !window.confirm("此候选已被其他操作更新。确定以当前编辑替换最新云端候选？")) return false;
+        !await ask("此候选已被其他操作更新。确定以当前编辑替换最新云端候选？", "替换候选", true)) return false;
     let value: GroupCopyValue;
     if ("missing_facts" in edit.value) value = {
       description: edit.value.description, missing_facts: edit.value.missing_facts.map(fact => fact.trim()).filter(Boolean),
@@ -223,11 +225,11 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
       {step === "translate" && !candidates?.english && <p>请先生成或保存有效英文详情。</p>}
       <div className="detail-actions">
         <button type="button" className="refresh-button" disabled={locked || !!edit || (step === "translate" && !candidates?.english)}
-          onClick={() => {
+          onClick={async () => {
             const warning = stale ? "重新生成将以当前事实替换过期候选。确定继续？"
               : candidate ? "确定重新生成并替换此步骤的已保存候选？"
               : cancelledWait ? "原请求仍可能完成。重新生成可能消耗额外 AI 额度，确定继续？" : "";
-            if (!warning || window.confirm(warning)) void request("generate", target);
+            if (!warning || await ask(warning, "生成文案")) void request("generate", target);
           }}>
           {candidate || reference ? "重新生成" : "生成"}{label(target)}
         </button>
@@ -260,8 +262,8 @@ export default function GroupCopyPanel({ group, disabled, onGroup, onDirtyChange
         {fields(edit.value, !busy && editFresh)}
         <div className="detail-actions">
           <button type="button" className="refresh-button" disabled={locked || !editFresh || !changed || editInvalid} onClick={() => void save()}>保存候选编辑</button>
-          <button type="button" className="refresh-button" disabled={busy} onClick={() => {
-            if (!changed || window.confirm("放弃当前候选编辑？")) setEdit(null);
+          <button type="button" className="refresh-button" disabled={busy} onClick={async () => {
+            if (!changed || await ask("放弃当前候选编辑？", "放弃编辑", true)) setEdit(null);
           }}>结束编辑</button>
         </div>
       </fieldset>}

@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useEffect, useMemo, useRef, useState } from "react";
 import "./afterSales.css";
 import { ClaimActions } from "./ClaimActions";
@@ -193,6 +194,7 @@ function TranslationControl({source,target,onAdopt}: {source:string;target:After
 function ReplyEditor({ item, recipient, thread, onBusyChange }: {
   item: AfterSalesItem; recipient: string; thread?: ClaimThread; onBusyChange?: (busy: boolean) => void;
 }) {
+  const ask = useConfirmation();
   const lifetime = authLifetime();
   const draftKey = JSON.stringify([item.kind, item.store_id, item.site_id, item.seller_id,
     item.related_id, item.resource_id, recipient, thread?.seller_role, thread?.receiver_role]);
@@ -268,8 +270,8 @@ function ReplyEditor({ item, recipient, thread, onBusyChange }: {
       <span>{length} / 2000 字符 · 关闭当前详情保留未发送草稿（本次登录）</span>
       <div className="after-sales-record-scope">
         <Button disabled={!text.trim() || length > 2000} onClick={() => setStep("review")}>核对回复</Button>
-        <Button variant="ghost" onClick={() => {
-          if (text.trim() && !window.confirm("放弃这条回复草稿？已输入的内容将无法恢复。")) return;
+        <Button variant="ghost" onClick={async () => {
+          if (text.trim() && !await ask("放弃这条回复草稿？已输入的内容将无法恢复。", "放弃草稿", true)) return;
           originalDraftRef.current=""; setOriginalDraft(""); editText(""); setResult(""); setStep("closed");
         }}>{text.trim() ? "放弃草稿" : "取消"}</Button>
       </div>

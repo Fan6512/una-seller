@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useEffect, useId, useState } from "react";
 import { authLifetime } from "./auth";
 import { publicationJobs, queuePublication, type PublicationJob, retryPublicationSite, confirmPublication, publicationHistory, publicationRejectionReason, siteFailureReason } from "./ownProducts";
@@ -27,6 +28,7 @@ function canRetry(r: HistoryRecord) {
 function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props & {
   refresh:()=>void; record: HistoryRecord; selected: boolean; toggle: () => void;
 }) {
+  const ask = useConfirmation();
   const [expanded, setExpanded] = useState(false);
   const [progress,setProgress]=useState("");
   const [working,setWorking]=useState(false);
@@ -34,7 +36,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
   const canRetrySite=r.guidance==="retry_destination_only"&&!r.pending_ups?.length;
   const retry=r.state==="site_failed"&&failures.length>0;
   async function reconcile(add:boolean){
-    if(working||add&&!window.confirm("确认仅补刊 "+r.store_name+" · "+r.site_id+" 的 "+failures.length+" 个失败变体？将沿用原刊登条件。"))return;
+    if(working||add&&!await ask("确认仅补刊 "+r.store_name+" · "+r.site_id+" 的 "+failures.length+" 个失败变体？将沿用原刊登条件。", "补刊变体"))return;
     setWorking(true);setProgress("处理中…");
     const signal=AbortSignal.any([authLifetime(),AbortSignal.timeout(65000)]);
     try{
@@ -91,7 +93,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
         {!r.scope_current && r.state!=="not_submitted" && <small className="history-warning">当前映射未确认</small>}</td>
       <td><strong>{label}</strong>
         {r.skip_reason&&<small className="history-warning">{r.skip_reason}</small>}
-        {reason && <small className="history-warning">{reason}</small>}
+        {reason && reason!==r.skip_reason && <small className="history-warning">{reason}</small>}
         {pending&&!r.verification&&(r.checks??0)>=5&&<small>已达到自动核实上限，请手动核实结果。</small>}
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}
@@ -117,10 +119,12 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
 }
 
 function BatchProgress({onFinished}:{onFinished:()=>void}){
+  const ask = useConfirmation();
   const [jobs,setJobs]=useState<PublicationJob[]>([]);
   const [offset,setOffset]=useState(0);
   const [refresh,reload]=useState(0);
   const [error,setError]=useState("");
+  const [retryNotice,setRetryNotice]=useState("");
   const [busy,setBusy]=useState(false);
   useEffect(()=>{
     const controller=new AbortController();
@@ -152,20 +156,21 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
       item.sites[r.site_id]=r.retry;
       items.set(r.product_id,item);
     }
-    if(!window.confirm((rows.some(r=>r.retry===-2)?"创建结果未确认的目标将重新核实，不会重复创建。":"")+"确认按当前商品版本及原批次设置重试以下目标？\n"+rows.map(r=>r.title+" · "+r.site_id+" · 版本 "+r.revision).join("\n")))return;
+    if(!await ask((rows.some(r=>r.retry===-2)?"创建结果未确认的目标将重新核实，不会重复创建。":"")+"确认按当前商品版本及原批次设置重试以下目标？\n"+rows.map(r=>r.title+" · "+r.site_id+" · 版本 "+r.revision).join("\n"), "重试刊登"))return;
     setBusy(true);
     try{
       await queuePublication({batch_id:rows[0].batch_id,retry:[...items.values()]},AbortSignal.any([authLifetime(),AbortSignal.timeout(15000)]));
       setJobs([]);
       onFinished();
-    }catch{window.alert("批次状态待核实，请先刷新进度，勿重复提交。");}
+    }catch{setRetryNotice("批次状态待核实，请先刷新进度，勿重复提交。");}
     finally{setBusy(false);}
   }
   const labels:Record<string,string>={failed_locked:"刊登失败，仅可核实",queued:"排队中",running:"执行中",resuming:"等待自动恢复",success:"成功",site_failed:"站点失败",confirmed_not_created:"确认未创建，需新审批",not_submitted:"未提交"};
   return <section className="publication-batches" aria-label="后台刊登进度">
     <div className="history-retry">
       <strong>后台刊登批次</strong>
-      <Button size="compact" variant="ghost" disabled={busy} onClick={()=>reload(n=>n+1)}>刷新进度</Button>
+      <Button size="compact" variant="ghost" disabled={busy} onClick={()=>{setRetryNotice("");reload(n=>n+1);}}>刷新进度</Button>
+      {retryNotice&&<span role="alert">{retryNotice}</span>}
       {error&&<span role="alert">{error}</span>}
       {offset>0&&<Button size="compact" disabled={busy} onClick={()=>setOffset(offset-10)}>较新批次</Button>}
       {batches.size===10&&<Button size="compact" disabled={busy} onClick={()=>setOffset(offset+10)}>较早批次</Button>}
@@ -184,6 +189,7 @@ function BatchProgress({onFinished}:{onFinished:()=>void}){
 
 type Editor = Pick<React.ComponentProps<typeof OwnProductsPage>,"onRegisterSave"|"onDirtyChange"|"onRequestLeave"|"copyTaskStore">;
 export default function PublicationHistory({open,editor}: Props & {editor?:Editor}) {
+  const ask = useConfirmation();
   const [editing,setEditing]=useState<HistoryRecord>();
   const [locked,setLocked]=useState(false);
   const [sending,setSending]=useState(false);
@@ -196,7 +202,7 @@ export default function PublicationHistory({open,editor}: Props & {editor?:Edito
     if(locked||sending||failure)return;
     if(canRetry(r)){setEditing(undefined);setQueue([r]);return;}
     if(r.generation==null||!r.batch_id||r.state!=="not_submitted")return;
-    if(!window.confirm("确认沿用原批次设置，仅重新刊登 "+(r.product_number||r.product_title)+" · "+r.store_name+" · "+r.site_id+"（版本 "+revision+"）？"))return;
+    if(!await ask("确认沿用原批次设置，仅重新刊登 "+(r.product_number||r.product_title)+" · "+r.store_name+" · "+r.site_id+"（版本 "+revision+"）？", "重新刊登"))return;
     setSending(true);setFailure("");
     try{
       await queuePublication({batch_id:r.batch_id,retry:[{product_id:r.product_id,generation:r.generation,revision,sites:{[r.site_id]:-1}}]},
@@ -253,8 +259,9 @@ export default function PublicationHistory({open,editor}: Props & {editor?:Edito
         recovery={{record:editing,lock:setLocked,busy:sending||!!failure,retry:canRetry(editing)||(editing.state==="not_submitted"&&editing.generation!=null&&editing.batch_id)
           ?revision=>void resubmit(editing,revision):undefined}}/>
     </Dialog>}
+    {!editing&&failure&&<p role="alert">{failure}</p>}
     {queue.length>0 && <PublicationQueue items={queue.map(retry=>({id:retry.product_id,title:retry.product_title,retry}))}
-      close={()=>{setQueue([]);move(0);}} viewRecords={()=>{setQueue([]);setQuery("");search("",0,"");}}
+      close={(_,error)=>{setFailure(error??"");setQueue([]);move(0);}} viewRecords={()=>{setQueue([]);setQuery("");search("",0,"");}}
       edit={id=>{setQueue([]);open(id,()=>true);}}/>}
     <h1 className="una-visually-hidden">刊登记录</h1>
     <BatchProgress onFinished={()=>setFilter(current=>({...current}))}/>

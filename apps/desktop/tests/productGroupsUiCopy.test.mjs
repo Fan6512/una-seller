@@ -24,6 +24,7 @@ import { createServer } from "vite";
 import { requireChrome } from "./chromeExecutable.mjs";
 
 const groupCopyFixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import ProductGroupsPage from "/src/ProductGroupsPage.tsx";
@@ -49,7 +50,7 @@ const confirms = [];
 let confirmResult = true;
 const auth = window.__groupAuth;
 const getGroup = () => Response.json({group:structuredClone(group)});
-window.confirm = message => { confirms.push(message); return confirmResult; };
+window.answerConfirmation = message => { confirms.push(message); return confirmResult; };
 window.fetch = async (input, init) => {
   const {pathname:path,searchParams}=new URL(input);
   if (init.method === "GET" && path === "/api/v1/product-groups") {
@@ -251,6 +252,7 @@ async function run() {
   confirmResult=false;
   const beforeRegenerate=calls.length;
   btn("重新生成三语标题").click();
+  await new Promise(resolve=>setTimeout(resolve,0));
   if (calls.length!==beforeRegenerate || !confirms.at(-1).includes("替换过期候选")) throw Error("stale replacement unconfirmed");
   confirmResult=true;
   holdGeneration=Promise.withResolvers();

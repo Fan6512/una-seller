@@ -1,3 +1,4 @@
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import OwnProductsPage,{publicationCopyPreview} from "/src/OwnProductsPage.tsx";
 import { OperationFeedbackContext } from "/src/operationFeedbackContext.ts";
@@ -118,7 +119,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   flushSync(()=>tile().click());
   const notes=()=>[...document.querySelectorAll("textarea")].find(t=>t.value==="preserve");
   await wait(()=>notes()&&button("准备刊登"),"active editable details missing");
-  let confirm=false;window.confirm=()=>confirm;
+  let confirm=false;window.answerConfirmation=()=>confirm;
   flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
   await wait(()=>button("移入回收站（1）"),"no batch archive action");
   flushSync(()=>button("上传（1）").click());
@@ -250,6 +251,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   await wait(()=>!document.querySelector(".up-page")&&button("准备刊登")&&!button("准备刊登").disabled&&!document.querySelector('[aria-label="选择 Cleaner 200ml"]').disabled,"UP close failed");
   if(!document.querySelector('[aria-label="选择 Cleaner 200ml"]').checked)flushSync(()=>document.querySelector('[aria-label="选择 Cleaner 200ml"]').click());
   flushSync(()=>button("移入回收站（1）").click());
+  await new Promise(resolve=>setTimeout(resolve,0));
   assert(writes.length===0,"cancelled archive wrote a product");
   confirm=true;
   // A pending publish confirmation must also close the other direction.

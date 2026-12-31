@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { ProductPagination,lastProductPageOffset,validProductTotal } from "./ProductPagination";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -97,6 +98,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
   onRequestLeave: WorkbenchLeaveRequest;
   headerActions?: HTMLDivElement|null;
 }) {
+  const ask = useConfirmation();
   const [groups, setGroups] = useState<ProductGroup[]>([]);
   const [groupOffset,setGroupOffset]=useState(0);
   const [groupTotal,setGroupTotal]=useState<number|null>(null);
@@ -295,14 +297,14 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
     : "";
   const valid = !validation;
 
-  const refresh = () => {
+  const refresh = async () => {
     if (aiBusy) return;
     const reloadFromServer = () => {
       setUnknown(false);
       setReload(value => value + 1);
     };
     if (unknown) {
-      if (!window.confirm("当前操作需要重新读取服务器状态。重新读取会覆盖本地未保存修改，是否继续？")) return;
+      if (!await ask("当前操作需要重新读取服务器状态。重新读取会覆盖本地未保存修改，是否继续？", "重新读取")) return;
       reloadFromServer();
       return;
     }
@@ -457,7 +459,7 @@ export default function ProductGroupsPage({ onDirtyChange, onRegisterSave, onReq
       const latest = currentGroupRef.current;
       if (!latest) return;
       setEditor(editorFromGroup(latest));
-      if (!window.confirm("确定删除同款组“" + latest.name + "”吗？只会删除同款关系，不会删除采集商品、工作稿或已转入产品箱的独立商品。")) return;
+      if (!await ask("确定删除同款组“" + latest.name + "”吗？只会删除同款关系，不会删除采集商品、工作稿或已转入产品箱的独立商品。", "删除同款组", true)) return;
       setSaving(true);
       setStatus("");
       try {

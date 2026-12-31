@@ -8,8 +8,8 @@
   gap:4px;
   min-width:0;
   padding:4px;
-  color:var(--ui-muted, #657181);
-  font-size:11px;
+  color:var(--ui-muted);
+  font-size:12px;
   line-height:1.35;
   text-align:center;
 }
@@ -19,10 +19,10 @@
   border:0;
   border-radius:6px;
   background:transparent;
-  color:var(--ui-accent-text, #0066cc);
+  color:var(--ui-accent-text);
   font:inherit;
   white-space:nowrap;
   cursor:pointer;
 }
-.product-image-retry:hover { background:var(--ui-hover, #eef2f7); }
+.product-image-retry:hover { background:var(--ui-hover); }
 .product-image-retry:focus-visible { outline:2px solid var(--ui-focus); outline-offset:2px; }
