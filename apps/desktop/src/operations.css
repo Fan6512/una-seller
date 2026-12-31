@@ -75,7 +75,7 @@
 .operations-product-rank li div { min-width:0; }
 .operations-product-rank li strong,.operations-product-rank li small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .operations-product-rank li strong { font-size:13px; }
-.operations-product-rank li small { font-size:11px; color:var(--ui-muted); margin-top:3px; }
+.operations-product-rank li small { font-size:12px; color:var(--ui-muted); margin-top:3px; }
 .operations-product-rank li > span:not(:first-child) { text-align:right; overflow-wrap:anywhere; }
 .operations-product-rank + small { display:block; margin-top:8px; }
 .operations-financial-footnote { margin:8px 0; }
@@ -107,5 +107,5 @@ dialog.una-dialog:has(.operations-finance) { width:min(1200px,calc(100% - 32px))
 .operations-finance-table th,.operations-finance-table td { border-bottom:1px solid var(--ui-outline); padding:8px; vertical-align:top; text-align:right; }
 .operations-finance-table th:first-child { text-align:left; min-width:100px; overflow-wrap:anywhere; }
 .operations-finance-table td { min-width:100px; }
-.operations-finance-table small { display:block; color:var(--ui-muted); font-size:11px; margin-top:3px; }
+.operations-finance-table small { display:block; color:var(--ui-muted); font-size:12px; margin-top:3px; }
 .operations-finance-table tbody tr:first-child { background:var(--ui-neutral-bg); }

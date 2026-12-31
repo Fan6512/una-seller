@@ -730,8 +730,10 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       <legend>多语言标题与描述</legend>
       <p className="listing-fields-note">自定义站点标题：分别编辑英文、西语和葡语；最终能否提交站点级标题取决于 CBT 账号与官方接口。</p>
       {languageTabs}
-      {renderTitle(activeLanguage,selectedLanguage.full)}
-      {renderDescription(activeLanguage)}
+      <div className="listing-copy-pair">
+        <div>{renderTitle(activeLanguage,selectedLanguage.full)}</div>
+        <div>{renderDescription(activeLanguage)}</div>
+      </div>
     </fieldset>}
     {copyMessage&&<p className="listing-fields-note" role="status">{copyMessage}</p>}
     {!chosenTitle&&<p className="listing-validation">至少需要一个语言标题，才能保存。</p>}

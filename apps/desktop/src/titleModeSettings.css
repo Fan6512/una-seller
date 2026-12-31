@@ -16,15 +16,15 @@
   gap: 12px;
   cursor: pointer;
   padding: 12px 14px;
-  border: 1px solid var(--ui-outline, #dbe1e8);
+  border: 1px solid var(--ui-outline);
   border-radius: 9px;
   font-size: 13px;
   font-weight: 600;
-  background: var(--ui-surface, #fff);
+  background: var(--ui-surface);
 }
 .title-mode-option.is-selected {
   border-color: var(--ui-accent);
-  background: var(--ui-elevated, #f2f5f9);
+  background: var(--ui-elevated);
 }
 .title-mode-option input[type="radio"] {
   width: 16px;

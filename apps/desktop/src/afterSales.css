@@ -15,18 +15,18 @@
 .after-sales-record-list { display: grid; gap: 10px; }
 .after-sales-record { min-width: 0; display: grid; gap: 10px; padding: 16px; border: 1px solid var(--ui-outline); border-radius: 13px; background: var(--ui-surface); }
 .after-sales-record-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
-.after-sales-record-top time { flex: 0 0 auto; color: var(--ui-muted); font-size: 11px; }
+.after-sales-record-top time { flex: 0 0 auto; color: var(--ui-muted); font-size: 12px; }
 .after-sales-record-tags { display: flex; flex-wrap: wrap; gap: 6px; }
-.after-sales-kind-tag, .after-sales-status-tag, .after-sales-direction-tag { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 7px; background: var(--ui-elevated); color: var(--ui-text); font-size: 11px; }
+.after-sales-kind-tag, .after-sales-status-tag, .after-sales-direction-tag { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 7px; background: var(--ui-elevated); color: var(--ui-text); font-size: 12px; }
 .after-sales-status-tag { color: var(--ui-accent-text); }
-.after-sales-record-scope { display: flex; flex-wrap: wrap; gap: 10px; color: var(--ui-muted); font-size: 11px; }
+.after-sales-record-scope { display: flex; flex-wrap: wrap; gap: 10px; color: var(--ui-muted); font-size: 12px; }
 .after-sales-record-scope span { overflow-wrap: anywhere; }
 .after-sales-record-body { margin: 0; color: var(--ui-text); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .after-sales-record-translation { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
 .after-sales-record-answer { display: grid; min-width: 0; grid-template-columns: minmax(0, 1fr); gap: 8px; padding-top: 9px; border-top: 1px solid var(--ui-outline); }
 .after-sales-record-answer span { overflow-wrap: anywhere; color: var(--ui-muted); font-size: 12px; font-weight: 600; }
 .after-sales-record-answer p { margin: 0; color: var(--ui-text); font-size: 12px; line-height: 1.6; white-space: pre-wrap; }
-.after-sales-claim-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--ui-muted); font-size: 11px; }
+.after-sales-claim-meta { display: flex; flex-wrap: wrap; gap: 8px 14px; color: var(--ui-muted); font-size: 12px; }
 .after-sales-load-more { display: flex; justify-content: center; padding: 4px 0 16px; }
 @media (max-width: 700px) {
   .after-sales-filters { display: grid; grid-template-columns: 1fr; }

@@ -40,7 +40,7 @@
 .history-market-item { display:grid; grid-template-columns:54px minmax(0,1fr); gap:14px; align-items:center; padding:10px 0; }
 .history-market-item + .history-market-item { border-top:1px solid var(--ui-outline); }
 .history-market-thumb { width:54px; height:54px; object-fit:contain; border-radius:6px; }
-.history-market-placeholder { display:grid; place-items:center; background:var(--ui-surface); color:var(--ui-muted); font-size:11px; }
+.history-market-placeholder { display:grid; place-items:center; background:var(--ui-surface); color:var(--ui-muted); font-size:12px; }
 .history-market-item strong + small { display:inline; margin-left:10px; }
 .history-market-item dl { display:grid; grid-template-columns:2fr 1fr 1fr 2fr; gap:2px 12px; margin:8px 0; }
 .history-market-item dt { grid-row:1; color:var(--ui-muted); font-size:12px; }

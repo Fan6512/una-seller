@@ -119,3 +119,41 @@ section.listing-fields {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
 }
+
+/* Use the actual editor width, including split views inside the workbench. */
+#listing-basic-panel { container: listing / inline-size; }
+.listing-copy-pair, .listing-copy-pair > div {
+  display:grid;
+  min-width:0;
+  gap:8px 16px;
+}
+.listing-copy-pair .localized-title-actions {
+  align-items:center;
+  font-variant-numeric:tabular-nums;
+}
+.listing-copy-pair .localized-title-actions small { color:var(--ui-muted); }
+.listing-copy-pair .localized-title-actions .title-over-limit { color:var(--ui-danger); }
+.listing-copy-pair .localized-title-actions button {
+  flex:none;
+  margin-inline-start:auto;
+  min-height:28px;
+  border-color:var(--ui-outline);
+  color:var(--ui-accent-text);
+  background:var(--ui-elevated);
+}
+.listing-copy-pair .localized-title-actions button:hover:enabled { background:var(--ui-selection); }
+@container listing (min-width: 760px) {
+  .listing-copy-pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
+  .listing-copy-pair > div { grid-template-rows: 1fr auto; }
+  .listing-copy-pair textarea { flex:1; min-height:112px; line-height:1.55; }
+  .listing-copy-pair .localized-title-actions { align-self:start; }
+  @supports (grid-template-rows:subgrid) {
+    .listing-copy-pair > div { grid-row:span 3; grid-template-rows:subgrid; }
+    .listing-copy-pair .listing-field { display:grid; grid-row:span 2; grid-template-rows:subgrid; }
+    .listing-copy-pair textarea { height:100%; }
+  }
+}
+@container listing (max-width: 500px) {
+  .listing-fields .listing-field-grid { grid-template-columns:minmax(0,1fr); }
+  .listing-dimension-row { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
