@@ -1493,7 +1493,11 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           </div>
         </dialog>
       </>}
-      {productSelection&&visible&&<OrderPurchaseProductDialog selection={productSelection} onClose={()=>setProductSelection(null)} onNotice={setNotice}/>}
+      {productSelection&&visible&&<OrderPurchaseProductDialog selection={productSelection}
+        onPurchase={!stores.some(row=>row.id===productSelection.scope.storeId)||manualProtected(productSelection.scope)?undefined:()=>{
+          setProductSelection(null);
+          openPurchase(productSelection.orderId,productSelection.scope);
+        }} onClose={()=>setProductSelection(null)} onNotice={setNotice}/>}
     </div>
   );
 }

@@ -1132,7 +1132,12 @@ try {
     document.querySelector(".orders-line-content")?.textContent.includes("原标题：Lemon massage tool"),
     "order details must show the translation and the complete original title");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
-  flushSync(() => document.querySelector(".orders-row-purchase").click());
+  flushSync(() => document.querySelector(".order-product-open").click());
+  const fromProduct = () => [...document.querySelectorAll(".order-purchase-dialog-host button")].find(b=>b.textContent==="关联整单采购");
+  await waitFor(() => fromProduct()&&!fromProduct().disabled,"verified product cannot open purchase");
+  assert(!purchaseRequests.length,"preview triggered purchase");
+  flushSync(() => fromProduct().click());
+  assert(!document.querySelector(".order-purchase-dialog-host"),"overlapping purchase dialogs");
   const crossSitePurchase = await takePurchase("GET");
   assert(new URL(crossSitePurchase.path, location.href).searchParams.get("site") === "MLM" &&
     crossSitePurchase.path.includes("/stores/one/orders/200002/purchase"),
