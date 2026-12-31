@@ -126,7 +126,8 @@ function ProductGallery({ images, title }: { images: CollectionDetail["images"];
   );
 }
 
-function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyChange, onRegisterDraftSave, onRequestLeave, approving }: {
+function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyChange, onRegisterDraftSave, onRequestLeave, approving, openProduct }: {
+  openProduct:(id:string)=>void;
   product: CollectionDetail; onDelete: () => void; deleting: boolean; deleteError: string | null;
   onDraftDirtyChange: (dirty:boolean)=>void; onRegisterDraftSave: (save: WorkbenchSaveAction | null)=>void;
   onRequestLeave: WorkbenchLeaveRequest; approving: boolean;
@@ -155,7 +156,8 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
       </div>
 
       {product.own_product_id
-        ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
+        ? <div className="converted-draft-hint">此商品已移入产品箱，原工作稿停止编辑。
+          <button type="button" disabled={deleting||approving} onClick={()=>openProduct(product.own_product_id!)}>编辑并准备刊登</button></div>
         : <WorkingDraftEditor key={product.id} collectionId={product.id}
             sourceTitle={product.title} sourceDescription={product.description} sourceProduct={product} locked={approving}
             onDirtyChange={onDraftDirtyChange} onRegisterSave={onRegisterDraftSave} onRequestLeave={onRequestLeave} />}
@@ -249,6 +251,7 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
   const [approving,setApproving] = useState(false);
   const [processed,setProcessed] = useState(0);
   const [approveNotice,setApproveNotice] = useState("");
+  const [transferred,setTransferred]=useState<{id:string;title:string}[]>([]);
   const [draftDirty,setDraftDirty] = useState(false);
   const [ownDirty,setOwnDirty] = useState(false);
   const [groupDirty,setGroupDirty] = useState(false);
@@ -586,9 +589,10 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
     const reason=approvalBlockReason(checked.size,draftDirtyRef.current);
     if(reason){setApproveNotice(reason);return;}
     closeGuardState.current.approving = true;
-    setProcessed(0);setApproving(true);setApproveNotice("");
+    setProcessed(0);setApproving(true);setApproveNotice("");setTransferred([]);
     try {
       const outcomes:ApprovalOutcome[]=[];
+      const confirmed:{id:string;title:string}[]=[];
       const errors:string[]=[];
       const failed=new Set<string>();
       for(const id of checked) {
@@ -597,7 +601,10 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
           // retried automatically and a concurrent edit is rejected by the API.
           const {draft}=await getWorkingDraft(id,AbortSignal.timeout(15_000));
           const result=await approveCollection(id,draft?.revision??0,AbortSignal.timeout(20_000));
+          if(!result.product?.id||result.product.source_product_id!==id||!["created","already_approved"].includes(result.result))
+            throw new Error("转入结果不匹配，请在产品箱核实");
           outcomes.push(result.result);
+          if(!result.product.archived)confirmed.push({id:result.product.id,title:result.product.title});
         } catch(e) {
           outcomes.push("failed");
           failed.add(id);
@@ -607,7 +614,7 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
         setProcessed(outcomes.length);
       }
       const summary=countApprovalOutcomes(outcomes);
-      setChecked(failed);
+      setChecked(failed);setTransferred(confirmed);
       setApproveNotice(`本次新转入 ${summary.created} 件；此前已转入 ${summary.alreadyApproved} 件；${summary.failed} 件未确认。`+(errors.length?" "+errors.join("；"):""));
       if(summary.created>0||summary.alreadyApproved>0)reload();
     } finally {
@@ -847,7 +854,10 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
             disabled={!checked.size || draftDirty || approving || listLoading || deletingId !== null}
             onClick={()=>void approveSelected()}>{approving?"转入中…":"通过并移入产品箱"}</button>
         </div>
-        {approveNotice&&<p className="workspace-feedback" role="status">{approveNotice}</p>}
+        {approveNotice&&<div className="workspace-feedback"><span role="status">{approveNotice}</span>
+          {transferred.map(item=><button key={item.id} type="button" className="approval-select-current" disabled={approving||!!deletingId}
+            onClick={()=>openOwnProduct(item.id,()=>true)}>编辑并准备刊登 · {item.title.slice(0,32)}</button>)}
+        </div>}
         <div ref={inboxWorkspaceRef} className={"workspace " + (!showDetail ? "workspace-single" : "")} data-workbench-view={effectiveWorkbenchView(inboxSplit.view,detailAvailable)}
           style={{ gridTemplateColumns: showDetail ? workbenchGridTemplateColumns(inboxSplit.ratio,275,300) : "minmax(0,1fr)", columnGap: 0, rowGap: 0 }}>
           <section className="list-pane" aria-label="采集商品列表">
@@ -903,7 +913,7 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
               ) : detailLoading || !detail || detail.id !== selectedId ? (
                 <div className="loading-state detail-loading" role="status"><span className="spinner" />正在加载详情…</div>
               ) : (
-                <ProductDetail key={detail.id} product={detail} onDelete={() => void removeCollection(detail)} deleting={deletingId !== null} deleteError={deleteError} onDraftDirtyChange={updateDraftDirty} onRegisterDraftSave={registerInboxSave} onRequestLeave={requestLeave} approving={approving} />
+                <ProductDetail key={detail.id} product={detail} onDelete={() => void removeCollection(detail)} deleting={deletingId !== null} deleteError={deleteError} onDraftDirtyChange={updateDraftDirty} onRegisterDraftSave={registerInboxSave} onRequestLeave={requestLeave} approving={approving} openProduct={id=>openOwnProduct(id,()=>true)} />
               )}
             </section>
           )}

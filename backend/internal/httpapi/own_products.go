@@ -325,7 +325,7 @@ func (a collectionAPI) productPublication(service *meli.Service, assets *media.A
 					return
 				}
 			}
-			writeJSON(w, 200, map[string]any{"targets": targets, "records": records, "picture_targets": pictures})
+			writeJSON(w, 200, map[string]any{"targets": targets, "records": records, "picture_targets": pictures, "draft_issues": meli.PublicationDraftIssues(p.ListingFields), "product_revision": p.Revision})
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
