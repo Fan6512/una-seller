@@ -650,9 +650,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           return !next.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected"&&other.state!=="success");
         });
       }
-      setLoadMessage(next.length?"":product.managed_copy_images
+      if(!next.length)setLoadMessage(current=>current||(product.managed_copy_images
           ?"暂无获批目标。请在图片页检查原图和规格图并完成来源复核，再核对当前版本的目标店铺图片审批。"
-          :"暂无获批目标。请核对店铺权限及当前版本的图片审批，来源图片链接不能直接用于刊登。");
+          :"暂无获批目标。请核对店铺权限及当前版本的图片审批，来源图片链接不能直接用于刊登。"));
       setTargets(next);
       setRecords(history??[]);
       // Historical records never unlock a locally uncertain request.
