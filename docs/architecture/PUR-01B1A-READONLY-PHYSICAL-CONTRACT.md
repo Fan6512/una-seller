@@ -104,3 +104,7 @@ stock、available、locked、on_way 各 bigint? CHECK 非负，严格解析 JSON
 ## 9. R1 最小整改 / R2 联合阻断
 
 前一精确 HEAD ee7cac40 的 CI 50437185567 PASS，采购专项 4/4 顶层、12/12 分页、零跳过。R1 将剩余账号写入、查询及回执读取统一接入 beginBounded（250ms 获取、1s 事务、700ms SQL、写入 commitBounded 预留 250ms）；读取以 rollback 结束，写入提交不确定仍返回 UNKNOWN，不盲重试。新增 11 条池耗尽路径断言，待新 HEAD CI。R2 明确为 B1A+D1 联合退出硬阻断：同连接撤权再授权必须具备 Core 授权代际 fencing，旧映射不可自动恢复，必须实际测试后才允许生产接线。此次不修改 Core、DDL、D1、B1B、D2 或 CI 工作流。独立复审仍须完成。
+
+## 10. R2 · Core 授权代次隔离源码候选（2026-12-30）
+
+[0073 Core 代次合同](PUR-CORE-AUTHORIZATION-GENERATION.md) 提供真实 Core 字段/触发器及 OAuth、refresh 最小接线，隔离夹具不再重复安装原模拟 trigger；没有建立正式采购四表或 HXY/1688 入口。R2 的源码及合成验收不代表生产合流完成，仍须真实运行角色、实际授权与版本切换验收，B1A+D1 生产退出与 B1B/D2 写入 HOLD。

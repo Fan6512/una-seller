@@ -329,11 +329,14 @@ func (s *Service) rotate(ctx context.Context, owner, storeID string, force bool)
 	}
 	// Persist even if the original HTTP caller disconnected. A transient database
 	// failure after a successful remote rotation must NOT retry the old token.
+	// NULL is a transient generation-preserve request, handled only by the
+	// 0073 trigger on an exact, still-live refresh lease. Unknown/expired
+	// transitions rotate instead; the existing token CAS is unchanged.
 	saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	cmd, err := s.db.Exec(saveCtx, `UPDATE app.meli_store_connections SET access_token_ciphertext=$1,
  refresh_token_ciphertext=$2,access_token_expires_at=now()+($3::bigint*interval '1 second'),
- status='connected',refresh_lock=NULL,refresh_lease_until=NULL,updated_at=now()
+ status='connected',refresh_lock=NULL,refresh_lease_until=NULL,updated_at=now(),procurement_generation=NULL
  WHERE id=$4::uuid AND owner_user_id=$5::uuid AND refresh_lock=$6::uuid AND status='connected'`,
 		access, refresh, token.ExpiresIn, storeID, owner, leaseID)
 	if err != nil || cmd.RowsAffected() != 1 {
