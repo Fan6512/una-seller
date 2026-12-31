@@ -20,7 +20,7 @@ import ListingFieldsEditor from "./ListingFieldsEditor";
 import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { publicationBatchReceipt, validPublicationBatchReceipt, type PublicationBatchReceipt, queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
-import { storePublicationRules,type PublicationRules,confirmPublication, getPublicationTargets, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
+import { storePublicationRules,type PublicationRules,confirmPublication, getPublicationTargets, uploadPublicationPictures, type PictureTarget, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
 import { publicationTargetKey, publicationRecordLabel } from "./publicationRecords";
 import { getTitlePreferenceSnapshot,reloadTitlePreference,useTitlePreference,type SiteTitleMode } from "./titleModePreference";
 import { formatOwnProductAddedAt, resolveOwnProductDateRange, type OwnProductDatePreset, type OwnProductSort } from "./productDateFilters";
@@ -537,6 +537,8 @@ function publicationReceiptFailureMessage(error:unknown):string {
 export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string|Record<string,string>)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
   const ask = useConfirmation();
   const [open,setOpen]=useState(Boolean(complete));
+  const [pictures,setPictures]=useState<PictureTarget[]>([]);
+  const [pictureMessage,setPictureMessage]=useState("");
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
   const [selection,setSelection]=useState("");
@@ -633,7 +635,8 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     if(!open||batch)return;
     const controller=new AbortController();
     setLoading(true);
-    void getPublicationTargets(product.id,controller.signal).then(({targets:next,records:history})=>{
+    setPictures([]);
+    void getPublicationTargets(product.id,controller.signal).then(({targets:next,records:history,picture_targets})=>{
       if(controller.signal.aborted)return;
       if(complete){
         if(retry){
@@ -650,7 +653,9 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           return !next.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected"&&other.state!=="success");
         });
       }
-      if(!next.length)setLoadMessage(current=>current||(product.managed_copy_images
+      const grants=(picture_targets??[]).filter(g=>!retry||(g.store_id===retry.store_id&&g.site_id===retry.site_id));
+      setPictures(grants);
+      if(!next.length&&!grants.length)setLoadMessage(current=>current||(product.managed_copy_images
           ?"暂无获批目标。请在图片页检查原图和规格图并完成来源复核，再核对当前版本的目标店铺图片审批。"
           :"暂无获批目标。请核对店铺权限及当前版本的图片审批，来源图片链接不能直接用于刊登。"));
       setTargets(next);
@@ -662,6 +667,21 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,product.managed_copy_images,open,refresh]);
+  const upload=async(g:PictureTarget)=>{
+    const life=authLifetime();
+    if(!await ask("将当前版本的已审批图片上传到 "+g.store_name+" · "+marketplaceSiteLabel(g.site_id)+"？上传后仍需单独确认刊登。","上传商品图片")||life.aborted)return;
+    if(onMutation&&!onMutation(true))return;
+    setBusy(true);setPictureMessage("");setLoadMessage("");
+    try{
+      const result=await uploadPublicationPictures(product.id,product.revision,g.id,AbortSignal.any([life,AbortSignal.timeout(55000)]));
+      if(!life.aborted)setPictureMessage(result.ready?"图片已就绪，请选择刊登目标。":"图片状态待核实。");
+    }catch(e){
+      if(!life.aborted)setPictureMessage(e instanceof Error?e.message:"上传结果待核实，请刷新。");
+    }finally{
+      if(!life.aborted)setRefresh(n=>n+1);
+      setBusy(false);onMutation?.(false);
+    }
+  };
   const submit=async()=>{
     if(suspended||!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||siblingReserved||staleRevision||!mode||rulesBlocked)))return;
     const life=authLifetime();
@@ -796,6 +816,11 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   };
   if(!open)return <button type="button" disabled={disabled||suspended} onClick={()=>{if(suspended)return;setManualMode(null);setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
+    {pictureMessage&&<p role="status">{pictureMessage}</p>}
+    {visibility.ready&&!visibility.loadError&&pictures.filter(g=>isStoreSiteVisible(visibility.hidden,g.store_id,g.site_id)).map(g=>
+      <Button key={g.id} disabled={busy||loading||disabled||suspended||g.pending||staleRevision} onClick={()=>void upload(g)}>
+        {g.store_name} · {marketplaceSiteLabel(g.site_id)} · {g.pending?"图片待核实":busy?"处理中…":"上传已审批图片"}
+      </Button>)}
     {!complete&&records.length>0&&<section aria-label="刊登记录">
       <strong>各站点刊登记录（只读）</strong>
       <p>记录不等于刊登授权；同一店铺的新建锁仍然生效。</p>

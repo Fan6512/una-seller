@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"os"
@@ -91,10 +92,11 @@ func main() {
 		log.Print("source collections migration applied")
 		return
 	}
+	pictureCommand := len(os.Args) == 3 && os.Args[1] == "approve-publication-pictures" && os.Args[2] == "after-offline-review"
 	replayCommand := len(os.Args) > 1 && os.Args[1] == "missed-feeds-replay"
 	billingProbeCommand := len(os.Args) > 1 && os.Args[1] == "billing-probe"
 	billingPackGroupCommand := len(os.Args) > 1 && os.Args[1] == "billing-pack-group-probe"
-	if len(os.Args) > 1 && !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
+	if len(os.Args) > 1 && !pictureCommand && !replayCommand && !billingProbeCommand && !billingPackGroupCommand {
 		log.Fatal("usage: api [migrate | cbt-categories update [-max-batches N] | cbt-categories review | cbt-categories incremental {plan|build|assemble|publish|rollback} | missed-feeds-replay OWNER_UUID STORE_UUID TOPIC | billing-probe OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID | billing-pack-group-probe {inventory | OWNER_UUID STORE_UUID SITE LOGISTIC PACK_ID}]")
 	}
 	if os.Getenv("UNA_SELLER_CLOUD") == "1" && (dsn == "" || supabaseURL == "" || publishableKey == "") {
@@ -156,6 +158,7 @@ func main() {
 			TokenEncryptionKey:                key,
 			PublicationWorkerEnabled:          os.Getenv("MELI_PUBLICATION_WORKER_ENABLED") == "1",
 			ListingTasksEnabled:               os.Getenv("MELI_LISTING_SYNC_WORKER_ENABLED") == "1",
+			PictureUploadsEnabled:             os.Getenv("MELI_PUBLICATION_PICTURE_UPLOADS_ENABLED") == "1",
 			ListingActionsEnabled:             os.Getenv("MELI_LISTING_ACTIONS_ENABLED") == "1",
 			ListingContinuityEnabled:          os.Getenv("MELI_LISTING_CONTINUITY_ENABLED") == "1",
 			CopyTasksEnabled:                  copyTasksRequested,
@@ -179,6 +182,30 @@ func main() {
 				copyTasksRequested = false
 			}
 		}
+	}
+	if pictureCommand {
+		if store == nil || meliService == nil {
+			log.Fatal("picture approval needs configured services")
+		}
+		defer store.DB.Close()
+		assets, err := configuredMediaAssets(store.DB)
+		if err != nil || assets == nil {
+			log.Fatal("private originals unavailable")
+		}
+		var a meli.PictureApproval
+		input := &io.LimitedReader{R: os.Stdin, N: 64 << 20}
+		dec := json.NewDecoder(input)
+		dec.DisallowUnknownFields()
+		if dec.Decode(&a) != nil || dec.Decode(new(any)) != io.EOF || input.N == 0 {
+			log.Fatal("invalid picture review")
+		}
+		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer stop()
+		if meliService.RegisterPictureApproval(ctx, a, assets) != nil {
+			log.Fatal("cannot confirm picture approval; check the original scope before retrying")
+		}
+		log.Print("picture approval saved; no platform upload performed")
+		return
 	}
 	copyTasksSchemaReady := false
 	if copyTasksRequested && meliService != nil {

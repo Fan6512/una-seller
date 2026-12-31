@@ -427,7 +427,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal("invalid receipt accepted")
 					}
 				}
-				if e := s.acceptReviewedUploads(ctx, receipt); e != nil {
+				if managed || scenario.name == "queue_collected" {
+					testPictureGrant(t, s, db, receipt, true)
+					testPictureGrant(t, s, db, receipt, false)
+				} else if e := s.acceptReviewedUploads(ctx, receipt); e != nil {
 					t.Fatal("valid handoff", e)
 				}
 				if e := s.acceptReviewedUploads(ctx, receipt); !errors.Is(e, ErrPublicationConflict) {

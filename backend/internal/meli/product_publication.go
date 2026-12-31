@@ -1905,6 +1905,10 @@ type reviewedUploads struct {
 }
 
 func (s *Service) acceptReviewedUploads(ctx context.Context, r reviewedUploads) error {
+	return s.reviewPictureSet(ctx, r, nil)
+}
+
+func (s *Service) reviewPictureSet(ctx context.Context, r reviewedUploads, g *pictureGrant) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -1970,6 +1974,14 @@ func (s *Service) acceptReviewedUploads(ctx context.Context, r reviewedUploads) 
 	}
 	if len(groups[""]) == 0 {
 		return ErrPublicationNotReady
+	}
+	if g != nil {
+		if err = g.lock(ctx, tx, r, groups, managed); err != nil {
+			return err
+		}
+		if g.id == "" || g.next != "" {
+			return tx.Commit(ctx)
+		}
 	}
 	pictures := publicationPictures{}
 	used := map[string]bool{}

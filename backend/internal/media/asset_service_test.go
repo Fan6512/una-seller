@@ -68,6 +68,21 @@ func TestAssetSignedReadOwnerScope(t *testing.T) {
 	if err != nil || result.ExpiresInSeconds != 60 || objects.signs != 1 || objects.key != key {
 		t.Fatalf("owner read failed: %v", err)
 	}
+	data := testStorePNG(t)
+	meta, _, err := InspectOriginal(bytes.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest = meta.SHA256
+	key, _ = OriginalObjectKey(owner, digest)
+	objects.testPrivateObjects = &testPrivateObjects{data: map[string][]byte{key: data}}
+	if b, e := service.PublicationOriginal(context.Background(), owner, asset); e != nil || !bytes.Equal(b, data) {
+		t.Fatal(e)
+	}
+	objects.readOverride = []byte("damaged")
+	if _, e := service.PublicationOriginal(context.Background(), owner, asset); !errors.Is(e, ErrOriginalMismatch) {
+		t.Fatal("digest mismatch accepted")
+	}
 	profile = "unconfigured"
 	if _, err := service.SignedRead(context.Background(), owner, asset); !errors.Is(err, ErrOriginalStorage) || objects.signs != 1 {
 		t.Fatal("asset profile silently remapped")
