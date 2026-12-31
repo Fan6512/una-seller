@@ -142,15 +142,16 @@ section.listing-fields {
   background:var(--ui-elevated);
 }
 .listing-copy-pair .localized-title-actions button:hover:enabled { background:var(--ui-selection); }
-@container listing (min-width: 760px) {
-  .listing-copy-pair { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); }
-  .listing-copy-pair > div { grid-template-rows: 1fr auto; }
-  .listing-copy-pair textarea { flex:1; min-height:112px; line-height:1.55; }
-  .listing-copy-pair .localized-title-actions { align-self:start; }
-  @supports (grid-template-rows:subgrid) {
-    .listing-copy-pair > div { grid-row:span 3; grid-template-rows:subgrid; }
-    .listing-copy-pair .listing-field { display:grid; grid-row:span 2; grid-template-rows:subgrid; }
-    .listing-copy-pair textarea { height:100%; }
+.listing-copy-pair textarea { line-height:1.55; }
+.listing-copy-pair .listing-active-title textarea { min-height:72px; height:72px; }
+@container listing (min-width: 520px) {
+  .listing-copy-pair > div:first-child {
+    grid-template-columns:minmax(0, 360px) minmax(130px, 1fr);
+    align-items:end;
+  }
+  .listing-copy-pair > div:first-child .localized-title-actions {
+    align-content:center;
+    min-height:72px;
   }
 }
 @container listing (max-width: 500px) {
