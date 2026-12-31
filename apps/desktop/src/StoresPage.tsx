@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { Dialog } from "./uiInteractions";
 import { authLifetime } from "./auth";
 import StorePerformancePanel from "./StorePerformancePanel";
@@ -19,6 +20,7 @@ const statusText: Record<StoreConnection["status"], string> = {
 };
 
 export default function StoresPage({ onConnectionChecked }: { onConnectionChecked?: (storeId: string) => void }) {
+  const ask = useConfirmation();
   const { hidden, ready, busy: siteBusy, loadError, loadOnce: loadSitesOnce, setVisible, confirmVisible } = useStoreSitePreferences();
   const [siteErrors, setSiteErrors] = useState<Record<string, { siteId: string; result: Exclude<StoreSiteWriteResult, "ok"> }>>({});
   const [items, setItems] = useState<StoreConnection[]>(() => cachedStores() ?? []);
@@ -41,8 +43,8 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
 
   async function changeOperation(item: StoreConnection, setting: StoreOperationSetting, enabled: boolean) {
     if(operationWriting.current.has(item.id) || operationUnknown[item.id]) return;
-    if(setting==="operations" && !enabled && !window.confirm("暂停此店铺的全部同步、复制、刊登及售后操作？已授权和历史保留。暂停期间可能错过新订单和索赔时限。")) return;
-    if(setting==="read_only" && enabled && !window.confirm("开启只读保护？商品、订单等可继续同步和查看；禁止刊登、回复、退款及可能改变已读状态的主动操作。已获许可的在途请求可能继续完成。")) return;
+    if(setting==="operations" && !enabled && !await ask("暂停此店铺的全部同步、复制、刊登及售后操作？已授权和历史保留。暂停期间可能错过新订单和索赔时限。", "暂停店铺")) return;
+    if(setting==="read_only" && enabled && !await ask("开启只读保护？商品、订单等可继续同步和查看；禁止刊登、回复、退款及可能改变已读状态的主动操作。已获许可的在途请求可能继续完成。", "开启只读")) return;
     const life=authLifetime();
     operationWriting.current.add(item.id);
     setOperationBusy(current=>({...current,[item.id]:true}));
@@ -231,7 +233,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   async function syncMarketplaces(item: StoreConnection) {
     if (mappingSyncActive.current || busy || item.operations_enabled === false ||
       item.status !== "connected" || item.marketplaces_status !== "verified") return;
-    if (!window.confirm("同步官方新增站点？仅保留原授权映射不变时更新本地站点。新增站点不代表获准刊登，不会修改凭据或店铺开关。")) return;
+    if (!await ask("同步官方新增站点？仅保留原授权映射不变时更新本地站点。新增站点不代表获准刊登，不会修改凭据或店铺开关。", "同步站点")) return;
     const life = authLifetime();
     mappingSyncActive.current = true;
     setBusy(true);
@@ -344,7 +346,7 @@ export default function StoresPage({ onConnectionChecked }: { onConnectionChecke
   }
 
   async function disconnect(item: StoreConnection) {
-    if (!window.confirm("确定断开店铺“" + storeDisplayName(item) + "”？之后需重新授权才能访问该店铺数据。")) return;
+    if (!await ask("确定断开店铺“" + storeDisplayName(item) + "”？之后需重新授权才能访问该店铺数据。", "断开店铺", true)) return;
     setBusy(true);
     setError("");
     try {

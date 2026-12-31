@@ -7,6 +7,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createServer} from "vite";
 const fixture=String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
@@ -17,7 +18,7 @@ const btn=text=>[...document.querySelectorAll("button")].find(b=>b.textContent==
 const rule={enabled:false,hours:24};
 let saved={enabled:false,stores:[],daily_minute:540,urgent:false,question:rule,message:rule,claim:rule,claim_deadline_hours:6,procurement:rule,dispatch:rule,available:false,key_configured:false,needs_rebind:false,last_state:""};
 let puts=0,tests=0,robotTests=0,channelWrites=0;let nextStatus=0,lastWechatBody; const channels={wechat:{enabled:true,configured:true},feishu:{enabled:false,configured:true},wecom:{enabled:false,configured:true}};
-window.confirm=()=>true;
+window.answerConfirmation=()=>true;
 window.fetch=async(url,opt={})=>{
  const u=String(url);
  if(u.endsWith("/api/v1/stores"))return Response.json({items:[{id:"shop-1",nickname:"一号店",status:"connected",marketplaces_status:"verified",marketplaces:[]}]});

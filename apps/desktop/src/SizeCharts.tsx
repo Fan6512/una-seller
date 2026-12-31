@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import {useState} from "react";
 import {Button} from "./ui";
 import {authLifetime} from "./auth";
@@ -9,6 +10,7 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
   product:OwnProduct;store:string;storeName:string;sites:string[];brand?:string;state:ChartState;
   change:(next:ChartState)=>void;locked:boolean;mutation:(start:boolean)=>boolean;
 }){
+  const ask = useConfirmation();
   const [pending,setPending]=useState("");
   const [view,setView]=useState("");
   const {catalog,selection,draft}=state;
@@ -23,7 +25,7 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
   const items=variants?.length?variants.map(v=>({key:v.variant_id??"",sku:v.seller_sku})):[{key:"single",sku:product.listing_fields.seller_sku}];
   const run=async(create?:ChartDraft)=>{
     if(locked||pending||create&&state.unknown)return;
-    if(create&&!window.confirm("确认向 "+storeName+"（"+sites.map(marketplaceSiteLabel).join("、")+"）上传新尺码表「"+create.name+"」？"))return;
+    if(create&&!await ask("确认向 "+storeName+"（"+sites.map(marketplaceSiteLabel).join("、")+"）上传新尺码表「"+create.name+"」？", "上传尺码表"))return;
     if(!mutation(true))return;
     setPending(create?"上传中…":"同步中…");
     const life=authLifetime();

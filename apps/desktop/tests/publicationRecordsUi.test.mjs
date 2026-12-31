@@ -8,6 +8,7 @@ import {tmpdir} from "node:os";
 import {join} from "node:path";
 import {createServer} from "vite";
 const fixture=String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import {flushSync} from "react-dom";
 import {createRoot} from "react-dom/client";
@@ -24,7 +25,7 @@ let batchRetry,progressReads=0;
 let posts=0,reads=0,pending=false,manualExercise=false;
 const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
 const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
-window.confirm=()=>true;
+window.answerConfirmation=()=>true;
 window.fetch=async(url,opt={})=>{
  if(String(url).includes("/products/publication-batches/")){
    const batch_id=new URL(String(url),location.href).searchParams.get("batch_id");
@@ -194,7 +195,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  historyRows.push({...failure,request_id:"blocked",batch_id:"batch-block",generation:0,state:"not_submitted",scope_current:false,site_id:"MLM",skip_reason:"MLM · CBT416197 · 美客多禁止刊登，请修改类目后重新刊登"});
  let siteCalls=0,queued,edited;
  let retryWrites=0,stale=true,accept=false;
- window.confirm=()=>accept;
+ window.answerConfirmation=()=>accept;
  window.fetch=async(url,opt={})=>{
  if(String(url).includes("/products/publication-batches/")){
    const batch_id=new URL(String(url),location.href).searchParams.get("batch_id");

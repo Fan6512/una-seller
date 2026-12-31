@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useState } from "react";
 import type { GroupCopyBatchTarget, GroupCopyCandidates, ProductGroup } from "./collections";
 
@@ -36,6 +37,7 @@ export default function GroupBatchCandidates({ group, candidates, locked, onAdop
   group: ProductGroup; candidates: GroupCopyCandidates; locked: boolean;
   onAdopt: (targets: GroupCopyBatchTarget[]) => void;
 }) {
+  const ask = useConfirmation(group.id + group.input_digest);
   const [selected, setSelected] = useState<string[]>([]);
   const available = rows(group, candidates);
   const chosen = available.filter(row => !row.adopted && selected.includes(row.id));
@@ -59,9 +61,9 @@ export default function GroupBatchCandidates({ group, candidates, locked, onAdop
     <p className="product-group-note">已确认属性（仅供核对，不自动填入类目属性）：</p>
     {attributes.length ? attributes.map(({name,value}) => <p className="product-group-note" key={name}>{name}：{value}</p>) :
       <p className="product-group-note">暂无可明确读取的已确认属性文本；不从原文或 AI 猜测。</p>}
-    <button type="button" className="refresh-button" disabled={locked || chosen.length < 2 || chosen.length > 7} onClick={() => {
+    <button type="button" className="refresh-button" disabled={locked || chosen.length < 2 || chosen.length > 7} onClick={async () => {
       if (locked || chosen.length < 2 || chosen.length > 7 ||
-          !window.confirm("确认在同款组采纳选中的 " + chosen.length + " 项已保存文案候选？不会修改商品或刊登。")) return;
+          !await ask("确认在同款组采纳选中的 " + chosen.length + " 项已保存文案候选？不会修改商品或刊登。", "采纳所选文案")) return;
       onAdopt(chosen.map(row => row.target));
     }}>采纳选中组候选</button>
   </details>;

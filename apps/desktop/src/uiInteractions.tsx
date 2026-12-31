@@ -1,4 +1,5 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState,
+import { createRoot } from "react-dom/client";
+import { createRef, useCallback, useEffect, useId, useLayoutEffect, useRef, useState,
   type ComponentPropsWithoutRef, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import Icon, { type IconName, type IconSize } from "./Icon";
@@ -359,4 +360,53 @@ export function Dialog({ open, title, description, children, onRequestClose, clo
     {description && <p id={id + "-description"} className="una-dialog-description">{description}</p>}
     <div className="una-dialog-body">{children}</div>
   </dialog>;
+}
+
+let confirming = false;
+
+// The caller owns the request. Navigating away cancels it even if another
+// native dialog was underneath it. Never queue a second destructive action.
+export function useConfirmation(scope?: unknown) {
+  const owner = useRef<AbortController | null>(null);
+  useLayoutEffect(() => {
+    const controller = new AbortController();
+    owner.current = controller;
+    return () => controller.abort();
+  }, [scope]);
+
+  return useCallback((message: string, label: string, destructive = false) => {
+    if (confirming || !owner.current || owner.current.signal.aborted) return Promise.resolve(false);
+    const { signal } = owner.current;
+    confirming = true;
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = createRoot(host);
+    const cancelRef = createRef<HTMLButtonElement>();
+    return new Promise<boolean>(resolve => {
+      let settled = false;
+      let failed = false;
+      const cancel = () => finish(false);
+      function finish(accepted: boolean) {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener("abort", cancel);
+        // The owner may be unmounting during a React commit.
+        queueMicrotask(() => {
+          root.unmount();
+          host.remove();
+          confirming = false;
+          resolve(accepted && !failed && !signal.aborted);
+        });
+      }
+      signal.addEventListener("abort", cancel, { once: true });
+      root.render(<Dialog open title={label} description={message} initialFocusRef={cancelRef}
+        onRequestClose={cancel} onUnavailable={cancel}
+        onCloseFailure={() => { failed = true; cancel(); }}>
+        <div className="una-confirm-actions">
+          <Button ref={cancelRef} variant="outline" onClick={cancel}>取消</Button>
+          <Button variant={destructive ? "destructive" : "primary"} onClick={() => finish(true)}>确认{label}</Button>
+        </div>
+      </Dialog>);
+    });
+  }, []);
 }

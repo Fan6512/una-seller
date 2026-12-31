@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useCloudTitlePreference } from "./titleModeCloud";
 import { StoreSitePreferences } from "./StoreSitePreferences";
 import Icon from "./Icon";
@@ -224,11 +225,12 @@ function LoadError({ detail, onRetry, isDetail = false }: { detail: string; onRe
   );
 }
 
-function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, syncCount, feedbackSound, setFeedbackSound }: {
-  accountId: string; email: string; onLogout: () => void; updates: ReturnType<typeof useDesktopUpdates>;
+function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, updates, beginSync, syncCount, feedbackSound, setFeedbackSound }: {
+  accountId: string; email: string; onPasswordChanged: () => void; onLogout: () => void; updates: ReturnType<typeof useDesktopUpdates>;
   beginSync: () => (() => void) | undefined; syncCount: number;
   feedbackSound: boolean; setFeedbackSound: (enabled: boolean) => void;
 }) {
+  const ask = useConfirmation();
   const sidebar = useDesktopSidebar();
   const [backgroundTasks] = useState(createBackgroundTaskStore);
   const [copyTasks] = useState(() => createCopyTaskStore(accountId));
@@ -630,7 +632,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
       requestLeave(() => { void removeCollection(product, true); }, true);
       return;
     }
-    if (!window.confirm("确定永久删除采集商品“" + product.title + "”吗？采集图片、规格以及该商品尚未转库的人工整理工作稿都会一并永久删除，无法恢复。")) return;
+    if (!await ask("确定永久删除采集商品“" + product.title + "”吗？采集图片、规格以及该商品尚未转库的人工整理工作稿都会一并永久删除，无法恢复。", "永久删除", true)) return;
     setDeletingId(product.id);
     setDeleteError(null);
     try {
@@ -791,7 +793,7 @@ function CollectionWorkspace({ accountId, email, onLogout, updates, beginSync, s
             {diagnosticsEnabled && <DevelopmentDiagnostics />}
           </>}
           {settingsSection === "account" && <>
-            <AccountSettingsPage email={email} />
+            <AccountSettingsPage email={email} onPasswordChanged={onPasswordChanged} />
             <div className="desktop-account-actions"><button type="button" className="logout-action" onClick={() => requestLeave(onLogout)}>退出登录</button></div>
           </>}
           {settingsSection === "titles" && <TitleModeSettingsPage />}
@@ -1008,6 +1010,7 @@ export default function App() {
   }
   if (!session) return <Login notice={loginNotice} onSignedIn={next => { setLoginNotice(""); setSession(next); }} />;
   return <PublicationOwner.Provider value={session.user.id}><AuthenticatedWorkspace key={session.user.id} accountId={session.user.id} email={session.user.email}
+    onPasswordChanged={() => setLoginNotice("密码修改成功。为保护账号，请用新密码重新登录。")}
     updates={updates} beginSync={beginSync} syncCount={syncCount} onLogout={() => {
     setSession(null);
     void signOut();

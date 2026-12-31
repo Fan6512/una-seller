@@ -103,6 +103,14 @@
   .account-form { grid-template-columns: minmax(0, 1fr); }
 }
 
-.account-form select[multiple] {
-  height: 120px;
+.account-form .reminder-shops { grid-row:span 2; }
+.account-form select[multiple] { flex:1; min-height:120px; }
+.reminder-rule {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(78px, 32%);
+  gap:10px;
+  align-items:end;
+}
+@media (max-width:720px) {
+  .account-form .reminder-shops { grid-row:auto; }
 }

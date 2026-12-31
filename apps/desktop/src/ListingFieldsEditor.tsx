@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { Button } from "./ui";
 import Icon from "./Icon";
 import CategoryAttributesForm, { choicesFor, enumOnly, requiredAttribute, unitsFor, variantRuleEditable } from "./CategoryAttributesForm";
@@ -153,6 +154,7 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
 });
 type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>;renderManagedImages?:(active:boolean)=>ReactNode};
 function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManagedImages}:Props) {
+  const ask = useConfirmation(store);
   const managedImages=Boolean(renderManagedImages);
   const feedback=useOperationFeedback();
   const imageFeedbackScope=useId();
@@ -311,11 +313,11 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     setReuseMessage("");
     closeBatch();
   },[closeBatch,skuIds,managedImages]);
-  const removeVariant=useCallback((index:number)=>{
+  const removeVariant=useCallback(async (index:number)=>{
     const uid=skuIds[index];
-    if(!uid||!window.confirm("确认删除第 "+(index+1)+" 个 SKU 及其草稿数据？")||!store.removeSku(uid))return;
+    if(!uid||!await ask("确认删除第 "+(index+1)+" 个 SKU 及其草稿数据？", "删除 SKU", true)||!store.removeSku(uid))return;
     setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();
-  },[store,skuIds,closeBatch]);
+  },[store,skuIds,closeBatch,ask]);
   const categoryId=value.category_id;
   const childRuleIds=useMemo(()=>new Set(childRules.map(rule=>rule.id)),[childRules]);
   const firstChildRuleById=useMemo(()=>{
@@ -354,7 +356,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     setReuseTargets(mode==="single"&&target!==undefined?[target]:current.map((_,i)=>i).filter(i=>i!==index&&(!selected.length||selected.includes(skuIds[i]))));
     setReuseMessage("");
   },[store,managedImages,selected,skuIds]);
-  const applyReuse=()=>{
+  const applyReuse=async ()=>{
     if(managedImages||disabled||reuseSource==="")return;
     if(reuseIds!==store.getSkuIds()){setReuseMessage("SKU 已变化，请重新选择。");return;}
     const sourceIndex=Number(reuseSource);
@@ -363,7 +365,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     if(!source)return;
     const plans=new Map(reuseTargets.filter(i=>i!==sourceIndex&&currentVariants[i]).map(i=>[i,planSecondaryImageReuse(source.image_urls,currentVariants[i].image_urls)] as const));
     const changed=[...plans].filter(([,p])=>p.changed);
-    if(changed.some(([i])=>currentVariants[i].image_urls.length>1)&&!window.confirm("将覆盖 "+changed.filter(([i])=>currentVariants[i].image_urls.length>1).length+" 个变体已有副图，保留主图。是否继续？"))return;
+    if(changed.some(([i])=>currentVariants[i].image_urls.length>1)&&!await ask("将覆盖 "+changed.filter(([i])=>currentVariants[i].image_urls.length>1).length+" 个变体已有副图，保留主图。是否继续？", "覆盖副图", true))return;
     if(changed.length&&!store.applySkuPlan(currentVariants,currentVariants.map((v,i)=>plans.get(i)?.changed?{...v,image_urls:plans.get(i)!.urls}:v))){setReuseMessage("SKU 已变化，请重新选择。");return;}
     if (reuseMode === "bulk" && plans.size) {
       const batch = feedback.batch({ scope: imageFeedbackScope, key: "reuse-secondary-images" }, "批量复用副图", plans.size);
@@ -463,6 +465,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
   useEffect(()=>{
     if(!colorOpen)return;
     const dismiss=(event:MouseEvent)=>{
+      if(event.target instanceof Element && event.target.closest("dialog")?.querySelector(".una-confirm-actions"))return;
       if(colorEditor.current&&!event.composedPath().includes(colorEditor.current)){
         setCollapsedColor(option?.value?option:null);
         setOption(null);
@@ -528,13 +531,13 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     setMatrixError("");
     setPendingSpecs([]);setImageUid(null);setReuseMode(null);setReuseMessage("");closeBatch();return true;
   };
-  const removeSpec=(rule:CBTAttributeRule,key?:string)=>{
+  const removeSpec=async (rule:CBTAttributeRule,key?:string)=>{
     const matches=(f:CategoryAttributeValue)=>f.category_id===categoryId&&f.id===rule.id&&(!key||specKey(rule,f)===key);
     const affected=variants.flatMap((v,i)=>v.category_attributes?.some(matches)?[i]:[]);
     if(affected.length){
       const prompt=key?"将删除以下 "+affected.length+" 个 SKU 及其草稿数据：\n"+affected.map(i=>variantLabels[i]).join("\n"):
         "将从 "+affected.length+" 个 SKU 移除 "+bilingual(rule.name)+"，保留各行及其他数据。";
-      if(!window.confirm(prompt+"\n确认继续？"))return;
+      if(!await ask(prompt+"\n确认继续？", "移除规格", true))return;
       if(!applyMatrix(variants.flatMap((v,index)=>key&&affected.includes(index)?[]:[{index,fields:key?v.category_attributes:v.category_attributes?.filter(f=>!matches(f))}]),[]))return;
     }
     setPendingSpecs(pendingSpecs.filter(f=>!matches(f)));
@@ -737,20 +740,20 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </fieldset>}
     {copyMessage&&<p className="listing-fields-note" role="status">{copyMessage}</p>}
     {!chosenTitle&&<p className="listing-validation">至少需要一个语言标题，才能保存。</p>}
-    {aiProduct&&<AICopyPanel product={aiProduct} value={value} saved={aiSaved} disabled={disabled} englishOnly={platformAuto} onAdoptPoints={points=>{
+    {aiProduct&&<AICopyPanel product={aiProduct} value={value} saved={aiSaved} disabled={disabled} englishOnly={platformAuto} onAdoptPoints={async points=>{
       if(value.bullet_points.some(text=>text.trim()) &&
         JSON.stringify(value.bullet_points)!==JSON.stringify(points) &&
-        !window.confirm("采纳 AI 卖点会替换当前全部商品卖点，是否继续？"))return;
+        !await ask("采纳 AI 卖点会替换当前全部商品卖点，是否继续？", "替换卖点"))return;
       set("bullet_points",points);
-    }} onAdopt={(field,lang,text,sourceDigest)=>{
+    }} onAdopt={async (field,lang,text,sourceDigest)=>{
       if(platformAuto&&lang!=="en")return;
       if(field==="descriptions"){
         setLocalizedDescription(lang,text,sourceDigest);
         return;
       }
-      if(lang==="en"&&value.category_id&&text!==value.titles.en.normalize("NFC")&&!window.confirm(
+      if(lang==="en"&&value.category_id&&text!==value.titles.en.normalize("NFC")&&!await ask(
         "采纳新的英文标题会清空当前 CBT 类目及路径，但已填写属性会保留为历史参考。"
-      ))return;
+      , "采纳英文标题"))return;
       setLocalizedTitle(lang,text);
     }}/>}
     <h4 className="listing-editor-section-title">基础信息</h4>

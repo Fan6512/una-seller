@@ -460,6 +460,7 @@ test("CS-02 conversation page", async (t) => {
 });
 
 const claimFixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import { createRoot } from "react-dom/client";
 import { ClaimActions } from "/src/ClaimActions.tsx";
@@ -480,7 +481,7 @@ const calls = [];
 const unexpected = [];
 const postBarrier = Promise.withResolvers();
 const oldRead = Promise.withResolvers();
-window.confirm = message => {
+window.answerConfirmation = message => {
   confirmCount++;
   if (!message.includes("50.125%") || !message.includes("10.10125 USD")) unexpected.push("confirmation differs");
   return allowConfirm;

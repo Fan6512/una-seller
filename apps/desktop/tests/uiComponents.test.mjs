@@ -1500,8 +1500,8 @@ test("DS-05B preserves real page scope handlers, hidden page boundary, non-overl
   assert.doesNotMatch(css, /desktop-toolbar-actions/);
   assert.doesNotMatch(read("src/DesktopToolbar.tsx"), /店铺管理/);
   assert.match(published, /<DesktopToolbarScope visible=\{visible\}>/);
-  assert.match(published, /if \(allowDiscard\(\)\) \{ setStoreId\(event.target.value\); setScope\(""\); \}/);
-  assert.match(published, /if \(allowDiscard\(\)\) setScope\(event.target.value\)/);
+  assert.match(published, /if \(!hasUnsaved\(\) \|\| await allowDiscard\(\)\) \{ setStoreId\(next\); setScope\(""\); \}/);
+  assert.match(published, /if \(!hasUnsaved\(\) \|\| await allowDiscard\(\)\) setScope\(next\)/);
   assert.match(orders, /<DesktopToolbarScope visible=\{visible\} inlineClassName=/);
   assert.match(orders, /setStoreChoice\(id\); setScopeChoice\(id === "all" \? "all" : ""\)/);
   assert.match(orders, /setScopeChoice\(event.target.value\)/);
@@ -1527,7 +1527,7 @@ test("WB-06D single listing copy binds the selected source, durable task and pro
   const listingCss=read("src/publishedListings.css");
   assert.match(view,/item_id:selected\.id/);
   assert.match(view,/taskStore=\{copyTaskStore\}/);
-  assert.match(view,/onOpenProduct=\{id=>onOpenOwnProduct\(id,allowDiscard\)\}/);
+  assert.match(view,/onOpenProduct=\{onOpenOwnProduct\}/);
   assert.match(action,/taskStore\.begin\(selection,sourceTitle,againFrom\)/);
   assert.match(action,/setConfirmAgain\(entry\.request_id\)/);
   assert.match(action,/确认创建新副本/);

@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { ProductPagination, lastProductPageOffset, validProductTotal } from "./ProductPagination";
 import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "./productDraftStore";
@@ -39,6 +40,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
   onDirtyChange?: (dirty:boolean)=>void; onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
   initialSelectedId?: string | null; onInitialSelectionHandled?: () => void; copyTaskStore?:CopyTaskStore;
 }) {
+  const ask = useConfirmation();
   const [query,setQuery]=useState("");
   const [queryDraft,setQueryDraft]=useState("");
   const [composing,setComposing]=useState(false);
@@ -161,7 +163,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
   const moveProducts=async(rows:{id:string;revision?:number}[],archive:boolean)=>{
     if(!rows.length||rows.some(r=>!r.revision)||store.getDirty()||saving||imageBusy||mutation.current||publicationInFlight.current||
       loading||detailLoading||unknown||archiveNeedsReadback)return;
-    if(!window.confirm(archive?"将选中的 "+rows.length+" 件商品移入回收站？不会下架商品或删除刊登记录。":"恢复选中的 "+rows.length+" 件商品？编号和编辑内容保持不变。"))return;
+    if(!await ask(archive?"将选中的 "+rows.length+" 件商品移入回收站？不会下架商品或删除刊登记录。":"恢复选中的 "+rows.length+" 件商品？编号和编辑内容保持不变。", archive ? "移入回收站" : "恢复商品", archive))return;
     const lifetime=authLifetime();
     mutation.current=true;isArchiving.current=true;setArchiveBusy(true);setArchiveMessage("");
     try{
@@ -382,8 +384,8 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
                <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
                <textarea readOnly rows={4} value={fields.description} aria-label="超长历史描述，只读"/>
                <p>请先复制需要保留的历史文本。清空仅修改本地工作稿，保存后才写入；正常历史描述不会显示或被删除。</p>
-               <button type="button" disabled={editorLocked} onClick={()=>{
-                 if(listAction()&&!archiveNeedsReadback&&window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))store.updateBase(v=>({...v,description:""}));
+               <button type="button" disabled={editorLocked} onClick={async ()=>{
+                 if(listAction()&&!archiveNeedsReadback&&await ask("确认清空超长历史描述？正式多语言商品描述不受影响。", "清空历史描述", true))store.updateBase(v=>({...v,description:""}));
                }}>清空超长历史描述</button>
              </details>}
              <label>内部整理备注<textarea rows={4} value={fields.notes} onChange={e=>{if(listAction()&&!archiveNeedsReadback)store.updateBase(v=>({...v,notes:e.target.value}));}} disabled={editorLocked}/><small>{count(fields.notes)} / 5000</small></label>
@@ -533,6 +535,7 @@ function publicationReceiptFailureMessage(error:unknown):string {
 }
 
 export function ProductPublication({product,disabled,suspended=false,onMutation,retry,complete,scope}: {scope?:UploadScope;retry?:ProductPublicationRecord;complete?:(message:string|Record<string,string>)=>void;product:OwnProduct;disabled:boolean;suspended?:boolean;onMutation?:(start:boolean)=>boolean}) {
+  const ask = useConfirmation();
   const [open,setOpen]=useState(Boolean(complete));
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
@@ -667,7 +670,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       stock_override:overrides.stockOn?Number(overrides.stock):undefined,
       brand_override:brand,
       warranty:overrides.warranty?{type:overrides.warranty,days:overrides.warranty==="none"?undefined:Number(overrides.warrantyDays)}:undefined};
-    if(!scope&&!target.state&&!window.confirm("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+marketplaceSiteLabel(target.site_id)+" / 自发货？"))return;
+    if(!scope&&!target.state&&!await ask("确认将“"+product.title+"”刊登到 "+target.store_name+" · "+marketplaceSiteLabel(target.site_id)+" / 自发货？", "刊登商品"))return;
     if(onMutation&&!onMutation(true))return;
     const selectedKey=key(target);
     setBusy(true);setLoadMessage("");
@@ -739,7 +742,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const verifyReceipt=async(seal=false,signal?:AbortSignal)=>{
     if(!receipt?.id)return;
     const life=authLifetime();
-    if(seal&&!window.confirm("确认封存原批次 "+receipt.id+"？仅当服务器确认未登记才会阻止迟到的原请求；已有登记不会撤销或重新刊登。"))return;
+    if(seal&&!await ask("确认封存原批次 "+receipt.id+"？仅当服务器确认未登记才会阻止迟到的原请求；已有登记不会撤销或重新刊登。", "封存批次"))return;
     const current=await publicationBatchReceipt(receipt.id,AbortSignal.any([life,...(signal?[signal]:[]),AbortSignal.timeout(15000)]),seal);
     if(life.aborted||signal?.aborted||receipts.get(receiptKey)?.id!==receipt.id)return;
     const storeId=recoverStore;
@@ -947,7 +950,7 @@ type QueueItem = {
 
 export function PublicationQueue({items, close, viewRecords, edit, onMutation}: {
   items: QueueItem[];
-  close: (submitted: boolean) => void;
+  close: (submitted: boolean, error?: string) => void;
   viewRecords: () => void;
   edit: (id: string) => void;
   onMutation?: (start: boolean) => boolean;
@@ -1041,8 +1044,8 @@ export function PublicationQueue({items, close, viewRecords, edit, onMutation}: 
     </div>
   );
   if (item.retry) return <Dialog open title="UP 刊登" closeDisabled={busy} onRequestClose={()=>exit(()=>close(Object.keys(outcomes).length>0))}
-    onUnavailable={()=>{ window.alert("无法打开刊登页，请重试。"); close(false); }}
-    onCloseFailure={()=>window.alert("刊登页未能关闭，请重试。")}>
+    onUnavailable={()=>{ close(false, "无法打开刊登页，请重试。"); }}
+    onCloseFailure={()=>close(false, "刊登页未能关闭，请重试。")}>
     {content}
   </Dialog>;
   return <section className="up-page" aria-label="批量刊登">

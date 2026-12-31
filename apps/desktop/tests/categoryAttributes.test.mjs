@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 const DS06C_BASELINE_BLOBS = {editor:"2ce00c5870c853531699c2d728371b6bc0293d0f",ux:"5122b6d273516dac450dfba66d7330b1c643876b",parent:"92dc5dd5363aedc1641c0b4dccc1e5373451a43c"};
 
 const fixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React, { useLayoutEffect, useState, useSyncExternalStore } from "react";
 import { createProductDraftStore } from "/src/productDraftStore.ts";
 import { createRoot } from "react-dom/client";
@@ -237,9 +238,11 @@ const switchCategory = id => input(document.querySelector('input[placeholder="�
 try {
   const root = createRoot(document.querySelector("main"));
   const feedback = createFeedback(() => {});
+  const settleDialog = () => new Promise(resolve=>setTimeout(resolve,0));
   const click = async (selector, text) => {
     const button = await loaded(selector, text);
     flushSync(() => button.click());
+    await settleDialog();
   };
   const published = { id: "MLB1", category_id: "MLB771", description: "Fixture details",
     attributes: [{ id: "BRAND", value_name: "Generic" }, { id: "ITEM_CONDITION", value_name: "Novo" }],
@@ -372,7 +375,7 @@ try {
   input((await loaded("label", "候选标题")).querySelector("textarea"), "Refined Glass Pitcher");
   const history = JSON.stringify(editor.category_attributes);
   let confirmed = false, dialogCount = 0;
-  window.confirm = message => {
+  window.answerConfirmation = message => {
     dialogCount++;
     assert(message === "采纳新的英文标题会清空当前 CBT 类目及路径，但已填写属性会保留为历史参考。", "wrong confirmation message");
     return confirmed;
@@ -558,12 +561,13 @@ try {
     return field;
   };
   const collapseOptionalColor=()=>flushSync(()=>document.querySelector(".sku-section").click());
-  const oldConfirm=window.confirm;
-  window.confirm=()=>true;
+  const oldConfirm=window.answerConfirmation;
+  window.answerConfirmation=()=>true;
   await openOptionalColor();
   await click(".sku-common-colors button","蓝 Blue");
   collapseOptionalColor();
   flushSync(()=>document.querySelector('[aria-label="移除 Color Black"]').click());
+  await settleDialog();
   assert(!editor.variants.length&&document.querySelector('[aria-label="移除 Color Blue"]'),"last linked option hid pending color");
   input(await openOptionalColor(),"Old before apply");
   collapseOptionalColor();
@@ -577,10 +581,11 @@ try {
   input(await openOptionalColor(),"Old before removal");
   collapseOptionalColor();
   flushSync(()=>document.querySelector('[aria-label="删除属性 Color"]').click());
+  await settleDialog();
   input(document.querySelector('select[aria-label="添加规格属性"]'),"COLOR");
   await openOptionalColor();
   collapseOptionalColor();
-  window.confirm=oldConfirm;
+  window.answerConfirmation=oldConfirm;
   flushSync(()=>setEditorValue({...editor,variants:beforeVariants}));
   await click('[role="tab"]',"基础与类目属性");
   switchCategory("CBT1066");
@@ -711,15 +716,16 @@ try {
   await click("button","应用组合（新增 3）");
   assert(editor.variants.length===6&&new Set(editor.variants.map(v=>v.category_attributes.map(f=>f.value).join("_"))).size===6,
     "three colors and two capacities did not generate six combinations");
-  window.confirm=()=>true;
+  window.answerConfirmation=()=>true;
   flushSync(()=>document.querySelector('[aria-label="移除 Internal memory 128GB"]').click());
+  await settleDialog();
   assert(editor.variants.length===3&&editor.variants[2].purchase_cost_cny==="23.45","matrix expansion lost existing SKU data");
   await click(".sku-axis button","+ 添加选项");
   const linkedBlue=await loaded(".sku-common-colors button","蓝 Blue");
   const removeBlue=()=>flushSync(()=>linkedBlue.click());
-  window.confirm=()=>false;removeBlue();
+  window.answerConfirmation=()=>false;removeBlue();await settleDialog();
   assert(editor.variants.length===3&&linkedBlue.getAttribute("aria-pressed")==="true","cancelled deletion removed SKU");
-  window.confirm=()=>true;removeBlue();
+  window.answerConfirmation=()=>true;removeBlue();await settleDialog();
   assert(linkedBlue.isConnected&&linkedBlue.getAttribute("aria-pressed")==="false","confirmed removal closed picker or left color selected");
   assert(JSON.stringify(editor.variants)===existingRows,"option deletion damaged retained rows");
   await click('[role="tab"]', "基础与类目属性");
@@ -755,14 +761,14 @@ try {
   await loaded('[aria-label="复用副图"] option',"Black（黑色） / 64.0 GB");
   assert(![...document.querySelectorAll('[aria-label="复用副图"] option')].some(o=>o.textContent.includes("未命名")),"official-only variants lost display names");
   let overwriteCount=0;
-  window.confirm=message=>{assert(message.includes("覆盖 1 个变体已有副图"),"unexpected overwrite confirmation");overwriteCount++;return false;};
+  window.answerConfirmation=message=>{assert(message.includes("覆盖 1 个变体已有副图"),"unexpected overwrite confirmation");overwriteCount++;return false;};
   await click("button","应用复用副图");
   assert(overwriteCount===1&&editor.variants[1].image_urls[1]===img("old"),"cancelled reuse removed existing secondaries");
   flushSync(()=>setEditorDisabled(true));
   assert((await loaded("button","应用复用副图")).disabled&&document.querySelector('select[aria-label="变体 1 Color"]').disabled,
     "locked workbench permits reuse or official spec edits");
   flushSync(()=>setEditorDisabled(false));
-  window.confirm=()=>true;
+  window.answerConfirmation=()=>true;
   await click("button","应用复用副图");
   assert(JSON.stringify(editor.variants[1].image_urls)===JSON.stringify([img("white"),img("shared"),img("shared2")]),"single reuse changed main or lost secondaries");
   await click(".listing-variant-image-picker-head button","完成");
@@ -969,8 +975,8 @@ try {
     const guard = usePublishedDraftGuard();
     return React.createElement(PublishedListingView, {
       items, selectedId, onSelect, mode, onModeChange, site: "MLB", logistic: "remote",
-      store: "guard-fixture", onUpdated:()=>{}, allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
-      copyTaskStore:copyStore,onOpenOwnProduct:(id,canLeave)=>{if(canLeave())openedProduct=id;},
+      store: "guard-fixture", onUpdated:()=>{}, hasUnsaved: guard.hasUnsaved, allowDiscard: guard.allowDiscard, onDirtyChange: guard.onDirtyChange,
+      copyTaskStore:copyStore,onOpenOwnProduct:async id=>{if(await guard.allowDiscard())openedProduct=id;},
     });
   }
   flushSync(() => root.render(React.createElement(GalleryFixture)));
@@ -1043,22 +1049,22 @@ try {
   await click(".published-detail-toolbar button", "关闭");
   assert(!document.querySelector(".published-detail-wrap"), "clean close failed");
   await click(".published-cover-button", "Guard A");
-  sendEscape();
+  sendEscape();await settleDialog();
   assert(!document.querySelector(".published-detail-wrap"), "Escape did not close clean detail");
   await click(".published-cover-button", "Guard A");
   const titleField = () => document.querySelector('textarea[placeholder="根据真实商品信息填写标题"]');
   input(titleField(), "unsaved A");
   flushSync(() => rerenderGallery());
   let confirms = 0;
-  window.confirm = message => { assert(message.includes("未保存修改"), "unexpected dialog"); confirms++; return false; };
+  window.answerConfirmation = message => { assert(message.includes("未保存修改"), "unexpected dialog"); confirms++; return false; };
   await click(".published-cover-button", "Guard B");
   assert(confirms === 1 && titleField().value === "unsaved A" && document.querySelector(".published-detail-header h2").textContent === "Guard A",
     "cancelled card switch lost unsaved editor");
   await click(".published-detail-toolbar button", "关闭");
   assert(confirms === 2 && titleField().value === "unsaved A", "cancelled close lost draft");
-  sendEscape();
+  sendEscape();await settleDialog();
   assert(confirms === 3 && titleField().value === "unsaved A", "Escape bypassed cancelled dirty guard");
-  window.confirm = () => { confirms++; return true; };
+  window.answerConfirmation = () => { confirms++; return true; };
   await click(".published-cover-button", "Guard B");
   assert(confirms === 4 && titleField().value === "Guard B", "confirmed switch did not replace detail");
   input(titleField(), "unsaved B");
@@ -1075,10 +1081,10 @@ try {
   await click(".published-cover-button", "Guard A");
   assert(titleField().value === "saved A", "saved draft failed to reload");
   input(titleField(),"copy jump unsaved");
-  window.confirm=()=>false;
+  window.answerConfirmation=()=>false;
   await click(".copy-product-open","查看产品库");
   assert(openedProduct===null&&titleField().value==="copy jump unsaved","copy jump bypassed dirty guard");
-  window.confirm=()=>true;
+  window.answerConfirmation=()=>true;
   await click(".copy-product-open","查看产品库");
   assert(openedProduct==="own-copy-target","confirmed copy jump failed exact identity");
   // Actual product-box page, not a synthetic layout. Existing API is mocked

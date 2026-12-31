@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import ListingFieldsEditor from "./ListingFieldsEditor";
@@ -23,6 +24,7 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
   sourceProduct: ListingSource; locked: boolean; onDirtyChange?: (dirty: boolean) => void;
   onRegisterSave: WorkbenchSaveRegistration; onRequestLeave: WorkbenchLeaveRequest;
 }) {
+  const ask = useConfirmation();
   const [store]=useState(()=>createProductDraftStore({
     title:sourceTitle,description:sourceDescription??"",notes:"",
     listing_fields:initialListingFields(null,sourceProduct,sourceTitle),
@@ -162,8 +164,8 @@ export default function WorkingDraftEditor({ collectionId, sourceTitle, sourceDe
       <summary>历史描述过长 · 查看及处理（非刊登描述）</summary>
       <textarea rows={4} readOnly value={fields.description} aria-label="超长历史描述，只读"/>
       <p>请先复制需要保留的历史文本。正常历史描述不会显示或被删除。</p>
-      <button type="button" disabled={!editable} onClick={()=>{
-        if(window.confirm("确认清空超长历史描述？正式多语言商品描述不受影响。"))change("description","");
+      <button type="button" disabled={!editable} onClick={async ()=>{
+        if(await ask("确认清空超长历史描述？正式多语言商品描述不受影响。", "清空历史描述", true))change("description","");
       }}>清空超长历史描述</button>
     </details>}
     <label>供应商 / 规格 / 包装等整理备注（仅内部使用，不直接刊登）

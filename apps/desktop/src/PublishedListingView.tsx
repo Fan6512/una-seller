@@ -40,7 +40,7 @@ export type Listing = {
 };
 type Group = { key: string; familyId?: string; members: Listing[] };
 export type PublishedViewMode = "family" | "listing";
-type Props = { onUpdated?:()=>void; listingGrid: boolean; onGridChange: (grid: boolean) => void; mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string, guard:()=>boolean)=>void; allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void };
+type Props = { onUpdated?:()=>void; listingGrid: boolean; onGridChange: (grid: boolean) => void; mode: PublishedViewMode; onModeChange: (mode: PublishedViewMode) => void; selectionDisabled?: boolean; copyDisabled?: boolean; items: Listing[]; selectedId: string; onSelect: (id: string) => void; site: string; logistic: string; store: string; storeLabel?: string; copyTaskStore?: CopyTaskStore; onOpenOwnProduct?: (id:string)=>void; hasUnsaved: () => boolean; allowDiscard: () => Promise<boolean>; onDirtyChange: (dirty: boolean) => void };
 type SkuRow = { key: string; sku?: string; name: string; pictures: Picture[]; stock?: number | null; fromItem: Listing };
 
 function getFamily(item: Listing): { key: string; id?: string } {
@@ -172,7 +172,7 @@ function ListingFacts({ item, site }: { item: Listing; site: string }) {
   </span>;
 }
 
-export default function PublishedListingView({ onUpdated, listingGrid, onGridChange, items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, allowDiscard, onDirtyChange }: Props) {
+export default function PublishedListingView({ onUpdated, listingGrid, onGridChange, items, selectedId, onSelect, mode, onModeChange, selectionDisabled, copyDisabled, site, logistic, store, storeLabel, copyTaskStore, onOpenOwnProduct, hasUnsaved, allowDiscard, onDirtyChange }: Props) {
   const [expandedKey, setExpandedKey] = useState("");
   const [variantKey, setVariantKey] = useState("");
   const gridRef = useRef<HTMLDivElement>(null);
@@ -220,14 +220,14 @@ export default function PublishedListingView({ onUpdated, listingGrid, onGridCha
     setExpandedKey("");
     expansionTrigger.current?.focus({ preventScroll: true });
   }
-  function select(item: Listing, key = item.id) {
+  async function select(item: Listing, key = item.id) {
     if (selectionDisabled) return;
-    if (item.id !== selectedId && !allowDiscard()) return;
+    if (item.id !== selectedId && hasUnsaved() && !await allowDiscard()) return;
     setVariantKey(key);
     onSelect(item.id);
   }
-  function closeDetail() {
-    if (!allowDiscard()) return;
+  async function closeDetail() {
+    if (hasUnsaved() && !await allowDiscard()) return;
     onSelect("");
     setVariantKey("");
   }
@@ -244,9 +244,9 @@ export default function PublishedListingView({ onUpdated, listingGrid, onGridCha
     };
     window.addEventListener("keydown", closeOnEscape);
     return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [selected, allowDiscard, onSelect]);
-  function switchMode(next: PublishedViewMode) {
-    if (next === mode || !allowDiscard()) return;
+  }, [selected, hasUnsaved, allowDiscard, onSelect]);
+  async function switchMode(next: PublishedViewMode) {
+    if (next === mode || (hasUnsaved() && !await allowDiscard())) return;
     onModeChange(next);
     setExpandedKey("");
     setVariantKey("");
@@ -340,11 +340,11 @@ export default function PublishedListingView({ onUpdated, listingGrid, onGridCha
         <div className="published-detail-toolbar"><strong>商品详情</strong>
           <div className="published-detail-actions">{onOpenOwnProduct&&site!=="CBT"&&logistic&&<ImportPublishedDraftAction key={"draft:"+store+":"+site+":"+logistic+":"+selected.id}
             store={store} site={site} logistic={logistic} item={selected.id} disabled={!!copyDisabled}
-            onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
+            onOpenProduct={onOpenOwnProduct}/>}
           {copyTaskStore&&onOpenOwnProduct&&<CopyToOwnProductAction key={store+":"+site+":"+logistic+":"+selected.id} taskStore={copyTaskStore}
             selection={{store_id:store,site_id:site,logistic_type:logistic,item_id:selected.id}}
             sourceTitle={selected.title||selected.family_name||selected.id} storeLabel={storeLabel??store}
-            disabled={!!copyDisabled} onOpenProduct={id=>onOpenOwnProduct(id,allowDiscard)}/>}
+            disabled={!!copyDisabled} onOpenProduct={onOpenOwnProduct}/>}
           <button type="button" aria-label="关闭商品详情" title="关闭商品详情 (Esc)" onClick={closeDetail}>关闭 <Icon name="close" size={14}/></button></div></div>
         <Detail onUpdated={onUpdated} key={selected.id + ":" + site} group={active} selected={selected} site={site} logistic={logistic} store={store}
           familyMode={mode === "family"} onDirtyChange={onDirtyChange}/>

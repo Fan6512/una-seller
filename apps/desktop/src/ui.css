@@ -164,3 +164,18 @@
   .product-group-fields-grid > .product-group-field,
   .listing-dimension-row > .listing-field { grid-row: span 2; }
 }
+.una-dialog:has(.una-confirm-actions) {
+  width:min(420px, calc(100vw - 32px));
+  box-shadow:var(--tone-glass-dialog-shadow, var(--ui-shadow-dialog));
+}
+.una-dialog:has(.una-confirm-actions) .una-dialog-description {
+  white-space:pre-wrap;
+  overflow-wrap:anywhere;
+  line-height:1.65;
+  max-height:48vh;
+  overflow:auto;
+  color:var(--ui-text);
+}
+.una-dialog:has(.una-confirm-actions) .una-dialog-body { padding-bottom:0; }
+.una-confirm-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:var(--ui-space-8); }
+.una-confirm-actions .una-button { min-width:80px; }

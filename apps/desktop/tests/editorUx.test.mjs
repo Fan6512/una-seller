@@ -219,7 +219,7 @@ test("workbench keeps one editable selling-points area at the bottom of the basi
   assert.doesNotMatch(own,/旧版商品描述（历史参考，非默认刊登）/);
   assert.match(own,/legacyDescriptionOversize&&<details/);
   assert.match(own,/清空超长历史描述/);
-  assert.match(own,/window\.confirm\("确认清空超长历史描述/);
+  assert.match(own,/await ask\("确认清空超长历史描述/);
   assert.match(own,/description:p\.description/);
   assert.match(own,/updateOwnProduct\(product\.id,\{\.\.\.current,revision:product\.revision\}/);
   const app=readFileSync(new URL("../src/App.tsx",import.meta.url),"utf8");
@@ -1095,6 +1095,7 @@ test("DS-06C working draft first-save state and validation gate agree across but
 });
 
 const incompleteOwnProductFixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import {createRoot} from "react-dom/client";
 import {flushSync} from "react-dom";
@@ -1168,7 +1169,7 @@ window.fetch=async(path,options={})=>{
   }
   throw Error("unexpected fixture fetch "+url.pathname);
 };
-window.confirm=()=>true;
+window.answerConfirmation=()=>true;
 let resolvePreference;
 bindTitlePreference({read:()=>new Promise(resolve=>resolvePreference=resolve),write:async()=>{throw Error("unexpected title setting write")}});
 localStorage.removeItem("una-seller:workbench-split:products");
