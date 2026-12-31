@@ -744,16 +744,32 @@ try {
   const purchase = { order_id: "102", purchase_order_id: "12345678", cost_cny: "16",
     source: "manual", warehouse_address: "", purchase_tracking_number: "",
     updated_at: "2026-11-20T00:00:00.123456Z" };
-  currentRead.resolve(Response.json({ purchase }));
+  const sourcing = {supplier:"测试供应商",offer_url:"https://detail.1688.com/offer/123.html",freight_cny:"2",dispatched:false,updated_at:purchase.updated_at};
+  const fillPurchase = (name, value) => flushSync(() => {
+    const input = document.querySelector('.orders-purchase-modal input[aria-label="'+name+'"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  currentRead.resolve(Response.json({ purchase, sourcing }));
   staleRead.resolve(Response.json({ purchase: { ...purchase, purchase_order_id: "87654321" } }));
   const save = () => purchaseButton("保存采购关联");
   await waitFor(() => save() && !save().disabled, "purchase form unavailable after read");
+  const modal = document.querySelector(".orders-purchase-modal");
+  assert(modal.textContent.includes("整单采购 · 已采购") && modal.textContent.includes("Color:Red") &&
+    modal.textContent.includes("采购 1 件") && modal.querySelector('[aria-label="供应商"]').value === sourcing.supplier, "purchase context missing");
+  fillPurchase("国内运费", "16.01");
+  flushSync(() => save().click());
+  await waitFor(() => modal.textContent.includes("不能超过采购总价"), "overstated freight accepted");
+  assert(!purchaseRequests.length, "invalid freight sent");
+  fillPurchase("国内运费", "1.20");
+  fillPurchase("国内采购运单号", "SF123");
+  flushSync(() => modal.querySelector('input[type="checkbox"]').click());
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
   flushSync(() => save().click());
   const conflict = await takePurchase("POST");
   const submitted = JSON.parse(conflict.body);
   assert(submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
-  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "",
+  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "SF123" && submitted.sourcing.dispatched && submitted.sourcing.freight_cny === "1.20" && submitted.sourcing.updated_at === sourcing.updated_at,
     "compact purchase form must submit explicit forwarding fields");
   assert(submitted.updated_at === purchase.updated_at, "save did not send the full version");
   conflict.resolve(Response.json({ error: "order_purchase_conflict" }, { status: 409 }));
@@ -768,11 +784,27 @@ try {
   const staleSave = await takePurchase("POST");
   assert(JSON.parse(staleSave.body).updated_at === latest.updated_at, "reread version was not used");
   select("站点和物流模式", "MLB|fulfillment");
-  (await openPurchase()).resolve(Response.json({ purchase: null }));
+  const blank = { supplier:"",offer_url:"",freight_cny:"",dispatched:false,updated_at:null };
+  (await openPurchase()).resolve(Response.json({ purchase: null, sourcing:blank }));
   staleSave.resolve(Response.json({ purchase }));
   await waitFor(() => document.querySelector('input[aria-label="1688 采购订单号"]:enabled'), "new purchase form unavailable");
   assert(staleSave.signal.aborted && !document.querySelector(".orders-purchase-success, .orders-purchase-state"),
     "previous purchase save entered current form");
+
+  const pendingModal = document.querySelector(".orders-purchase-modal");
+  assert(pendingModal.textContent.includes("整单采购 · 待采购"), "missing pending state");
+  fillPurchase("供应商", "供货商");
+  fillPurchase("1688 商品链接", sourcing.offer_url+"?spm=discard");
+  flushSync(() => purchaseButton("保存采购来源").click());
+  const pendingWrite = await takePurchase("POST");
+  const pendingBody = JSON.parse(pendingWrite.body);
+  assert(pendingBody.sourcing.offer_url===sourcing.offer_url && !pendingBody.purchase_order_id &&
+    !pendingBody.cost_cny && !pendingBody.sourcing.updated_at && !pendingBody.sourcing.dispatched, "pending source carried previous data");
+  pendingWrite.resolve(Response.json({order_id:"102",purchase:null,sourcing:{...pendingBody.sourcing,updated_at:purchase.updated_at}}));
+  await waitFor(() => !pendingModal.open, "pending purchase save failed");
+
+  (await openPurchase()).resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
+  await waitFor(() => document.querySelector(".orders-purchase-modal").textContent.includes("厂家已发货（人工确认）"), "dispatched sourcing did not reload");
 
   // A verified expired-token store must still be able to start one explicit
   // sync. Show the upstream failure code without leaking any request token.

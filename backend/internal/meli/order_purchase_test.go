@@ -274,3 +274,65 @@ func TestManualTrackingPurchasePG17(t *testing.T) {
 		t.Fatal("multi", e)
 	}
 }
+
+func TestManualProcurementPG17(t *testing.T) {
+	s, db, owner, store := setupRefreshTest(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	scope := OrderScope{Site: "MLB", Logistic: "remote"}
+	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated)
+	VALUES($1::uuid,'MLB','remote','987654','556','paid','USD',12.34,now(),now())`, store); err != nil {
+		t.Fatal(err)
+	}
+	const link = "https://detail.1688.com/offer/12345678.html"
+	const order = "123456789"
+	notes := ManualSourcing{Supplier: "供货商", OfferURL: link}
+	save := func(id, cost, tracking string, expected *time.Time, v *ManualSourcing) (*OrderPurchase, error) {
+		return s.SaveManualProcurement(ctx, owner, store, scope, "556", id, cost, "", tracking, expected, v)
+	}
+	for _, bad := range []ManualSourcing{{OfferURL: link + "?token=x"}, {OfferURL: "https://detail.1688.com.evil/offer/123.html"}, {Supplier: "bad\nname"}, {FreightCNY: "10.01"}, {FreightCNY: "-1"}, {Dispatched: true}} {
+		if _, err := save(order, "10", "", nil, &bad); !errors.Is(err, ErrOrderPurchaseInvalid) {
+			t.Fatalf("invalid notes accepted %+v %v", bad, err)
+		}
+	}
+	if p, err := save("", "", "", nil, &notes); err != nil || p != nil || notes.UpdatedAt == nil {
+		t.Fatal("pending", p, err)
+	}
+	var read ManualSourcing
+	if p, err := s.GetOrderPurchaseDetails(ctx, owner, store, scope, "556", &read); err != nil || p != nil || read.Supplier != notes.Supplier || read.OfferURL != link {
+		t.Fatal("pending affected purchased state", p, read, err)
+	}
+	if _, err := s.GetOrderPurchaseDetails(ctx, "550e8400-e29b-41d4-a716-446655440000", store, scope, "556", new(ManualSourcing)); !errors.Is(err, ErrOrderNotFound) {
+		t.Fatal("cross owner read", err)
+	}
+	stale := notes
+	notes.FreightCNY = "2.30"
+	notes.Dispatched = true
+	first, err := save(order, "12.00", "SF123", nil, &notes)
+	if err != nil || first == nil || *first.CostCNY != "12" || notes.FreightCNY != "2.3" {
+		t.Fatal("link", first, notes, err)
+	}
+	replay := notes
+	replay.UpdatedAt = stale.UpdatedAt
+	if p, err := save(order, "12", "SF123", nil, &replay); err != nil || !p.UpdatedAt.Equal(first.UpdatedAt) || !replay.UpdatedAt.Equal(*notes.UpdatedAt) {
+		t.Fatal("replay", p, err)
+	}
+	if _, err := save("", "", "", nil, &stale); !errors.Is(err, ErrOrderPurchaseConflict) {
+		t.Fatal("stale pending", err)
+	}
+	stale.Supplier = "stale"
+	if _, err := save(order, "13", "SF123", &first.UpdatedAt, &stale); !errors.Is(err, ErrOrderPurchaseConflict) {
+		t.Fatal("stale notes", err)
+	}
+	changed := notes
+	changed.Supplier = "wrong"
+	if _, err := save("", "10", "SF123", &first.UpdatedAt, &changed); !errors.Is(err, ErrTrackingUnavailable) {
+		t.Fatal("multiline guard", err)
+	}
+	if _, err := s.SaveOrderPurchase(ctx, owner, store, scope, "556", order, "1", &first.UpdatedAt); !errors.Is(err, ErrOrderPurchaseConflict) {
+		t.Fatal("old client destroyed freight", err)
+	}
+	if p, err := s.GetOrderPurchaseDetails(ctx, owner, store, scope, "556", &read); err != nil || !read.Dispatched || read.Supplier != notes.Supplier || !read.UpdatedAt.Equal(*notes.UpdatedAt) || *p.CostCNY != "12" || p.PurchaseTrackingNumber != "SF123" {
+		t.Fatal("atomic purchase", p, read, err)
+	}
+}
