@@ -124,6 +124,59 @@ func TestPublicationBatchReceiptPostgres(t *testing.T) {
 		}
 	})
 
+	for _, retry := range []bool{false, true} {
+		t.Run(fmt.Sprintf("archive_wins_against_admission_retry_%t", retry), func(t *testing.T) {
+			id, p := uuid(), product()
+			b := newBatch(id, p)
+			if retry {
+				if err := s.QueuePublication(ctx, owner, &b); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=true WHERE owner_user_id=$1 AND batch_id=$2`, owner, id); err != nil {
+					t.Fatal(err)
+				}
+				b = PublicationBatch{}
+				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"retry":[{"product_id":%q,"generation":0,"revision":1,"sites":{"MLB":-1}}]}`, id, p)), &b); err != nil {
+					t.Fatal(err)
+				}
+			}
+			archiver, err := db.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer archiver.Rollback(ctx)
+			if _, err = archiver.Exec(ctx, `UPDATE app.own_products SET archived_at=now(),revision=revision+1 WHERE id=$1`, p); err != nil {
+				t.Fatal(err)
+			}
+			result := make(chan error, 1)
+			go func() { result <- s.QueuePublication(ctx, owner, &b) }()
+			deadline := time.Now().Add(3 * time.Second)
+			for {
+				var waiting bool
+				if err = archiver.QueryRow(ctx, `SELECT EXISTS(SELECT FROM pg_locks l WHERE NOT granted AND pg_backend_pid()=ANY(pg_blocking_pids(l.pid)))`).Scan(&waiting); err != nil {
+					t.Fatal(err)
+				}
+				if waiting {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("admission did not wait for archive")
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err = archiver.Commit(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if err = <-result; !errors.Is(err, ErrPublicationConflict) {
+				t.Fatal("admitted archived product", err)
+			}
+			var jobs int
+			if err = db.QueryRow(ctx, `SELECT count(*) FROM app.cbt_publication_jobs WHERE batch_id=$1 AND (NOT done OR generation<>0)`, id).Scan(&jobs); err != nil || jobs != 0 {
+				t.Fatal("archive left runnable jobs", jobs, err)
+			}
+		})
+	}
+
 	t.Run("close_wins_against_request_waiting_for_store", func(t *testing.T) {
 		id, p := uuid(), product()
 		b := newBatch(id, p)

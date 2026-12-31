@@ -52,6 +52,12 @@ func (s *Store) SetProductArchive(ctx context.Context, owner string, selection [
 		defer stop()
 		_ = tx.Rollback(rollbackCtx)
 	}()
+	if archive {
+		// A filtered-out job or attempt cannot prove that a product is idle.
+		if _, err = tx.Exec(ctx, "SET LOCAL row_security = off"); err != nil {
+			return err
+		}
+	}
 	for _, v := range rows {
 		var revision int64
 		var archived bool
@@ -68,6 +74,7 @@ func (s *Store) SetProductArchive(ctx context.Context, owner string, selection [
 		if archive {
 			var busy bool
 			err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_publication_attempts WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND released_at IS NULL AND state<>'success')
+ OR EXISTS(SELECT FROM app.cbt_publication_jobs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND NOT done)
  OR EXISTS(SELECT FROM app.media_refs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND state='pending')
  OR EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$1::uuid AND product_id=$2::uuid AND state NOT IN ('completed','cancelled'))`, owner, v.ID).Scan(&busy)
 			if err != nil {
