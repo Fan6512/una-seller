@@ -19,6 +19,7 @@ import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
 import { Button, Select } from "./ui";
 import { storeDisplayName } from "./storeDisplayName";
 import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
+import OrderEvidence from "./OrderEvidence";
 import OrderPurchaseProductDialog,{type OrderProductSelection} from "./OrderPurchaseProductDialog";
 import {copyVerifiedOrderImage,copyOrderText,trustedOrderImage,verifiedOriginalDimensions} from "./orderImageClipboard";
 import "./orders.css";
@@ -370,6 +371,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const reviewAbort = useRef<AbortController | null>(null);
   const purchaseRequest = useRef<AbortController | null>(null);
+  const [buyerEnabled, setBuyerEnabled] = useState(false);
   const [purchaseReady, setPurchaseReady] = useState(false);
   const [purchaseReload, setPurchaseReload] = useState(0);
   const [clockNow, setClockNow] = useState(() => Date.now());
@@ -580,6 +582,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     void loadPurchase(target, purchaseSelectedId, controller.signal).then((value) => {
       if (controller.signal.aborted) return;
       setTrackingEnabled(value.tracking_purchase_enabled===true && !value.purchase?.purchase_order_id);
+      setBuyerEnabled(value.buyer_read_enabled === true);
       setPurchase(value.purchase);
       setPurchaseNumber(value.purchase?.purchase_order_id ?? "");
       setPurchaseCost(value.purchase?.cost_cny ?? "");
@@ -1479,6 +1482,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               {purchaseMessage && <p className="orders-purchase-success" role="status">{purchaseMessage}</p>}
               {purchase && <p className="orders-purchase-state">已关联：{purchase.purchase_order_id || purchase.purchase_tracking_number}
                 {purchase.cost_cny !== null ? " · ¥" + purchase.cost_cny : " · 金额待补"}</p>}
+              {purchaseReady && purchase && (purchaseRowScope ?? scope) && !purchaseBusy &&
+                <OrderEvidence key={purchase.updated_at} scope={(purchaseRowScope ?? scope)!} saved={purchase} enabled={buyerEnabled} />}
               <div className="orders-purchase-actions">
                 <button type="button" className="orders-main-button"
                   disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || (trackingEnabled && !purchaseNumber ? !purchaseTracking.trim() || !purchaseCost.trim() : !/^\d{8,40}$/.test(purchaseNumber))}

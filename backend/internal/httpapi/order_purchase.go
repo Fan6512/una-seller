@@ -31,6 +31,19 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 		return
 	}
 	scope := meli.OrderScope{Site: q.Get("site"), Logistic: q.Get("logistic_type")}
+	if q.Has("evidence") {
+		if len(q["evidence"]) != 1 || q.Get("evidence") != "buyer" || r.Method != http.MethodGet || !a.service.BuyerReadEnabled() {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
+			return
+		}
+		result, err := a.service.ReadBuyerOrder(r.Context(), owner, store, scope, orderID)
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	var record *meli.OrderPurchase
 	var err error
 	if r.Method == http.MethodGet {
@@ -78,7 +91,7 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
+			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "buyer_read_enabled": a.service.BuyerReadEnabled(), "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"purchase": record})

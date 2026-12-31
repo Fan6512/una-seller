@@ -18,6 +18,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/procurement"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"golang.org/x/sync/singleflight"
@@ -32,6 +33,7 @@ var ErrSellerOwned = errors.New("seller account already belongs to another user"
 var ErrStoreNotFound = errors.New("store not found")
 
 type Config struct {
+	BuyerReader                       procurement.BuyerReader
 	StoreUnbindEnabled                bool // Off until archive cleanup and all consumer gates are approved.
 	ClientID                          string
 	ClientSecret                      string
