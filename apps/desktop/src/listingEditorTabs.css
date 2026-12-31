@@ -1,14 +1,21 @@
-.listing-editor-tabs {
-  display:flex; flex-wrap:wrap; gap:4px; margin:0; padding:4px 0;
+.listing-editor-navigation {
+  display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  gap:4px 12px; padding:4px 0;
   border-bottom:1px solid var(--ui-outline); position:sticky; top:0;
   z-index:3; background:var(--ui-surface);
+}
+.listing-editor-tabs, .listing-jumps { display:flex; flex-wrap:wrap; gap:4px; }
+.listing-jumps .una-button { padding-inline:8px; font-size:12px; color:var(--ui-accent-text); }
+.listing-editor-tab-panel > fieldset[tabindex]:focus-visible {
+  outline:2px solid var(--ui-focus);
+  outline-offset:2px;
 }
 .listing-editor-tabs button {
   border:1px solid transparent; border-radius:var(--tone-radius-sm, var(--ui-radius-control)); padding:8px 12px;
   color:var(--ui-muted); background:transparent; font-size:12px; font-weight:600;
 }
 .listing-editor-tabs button[aria-selected="true"] {
-  color:var(--ui-text); background:var(--ui-canvas); box-shadow:inset 0 -2px var(--ui-accent);
+  color:var(--ui-accent-text); background:var(--ui-selection); box-shadow:inset 0 -2px var(--ui-accent);
 }
 .listing-editor-tabs button:focus-visible {
   outline:2px solid var(--ui-focus); outline-offset:2px;
@@ -51,6 +58,57 @@
 }
 .listing-fields .listing-variant-card:focus-within { border-color: var(--ui-focus); }
 
+.listing-fields .listing-field-grid { align-items:start; }
+.listing-pricing-mode {
+  display:flex;
+  grid-column:1 / -1;
+  flex-wrap:wrap;
+  align-items:center;
+  gap:8px;
+  font-size:12px;
+}
+.listing-fields .listing-active-title textarea { border-color:var(--ui-control-border); }
+.listing-fields .listing-active-title textarea:focus { border-color:var(--ui-focus); }
+.listing-fields :is(.listing-dimension-row, .listing-field-grid) .listing-field :is(input, select) { height:38px; }
+.listing-attribute-group .listing-field-grid > div { min-width:0; }
+.listing-attribute-group .listing-field-grid label {
+  display:grid;
+  gap:6px;
+  min-width:0;
+  overflow-wrap:anywhere;
+}
+.listing-attribute-group .listing-field-grid :is(input,select) {
+  box-sizing:border-box;
+  width:100%;
+  min-width:0;
+  height:38px;
+  padding:6px 9px;
+  border:1px solid var(--ui-control-border);
+  border-radius:var(--tone-radius-sm, var(--ui-radius-control));
+  background:var(--ui-surface);
+  color:var(--ui-text);
+}
+.listing-attribute-group .listing-field-grid [aria-invalid="true"] { border-color:var(--ui-danger); }
+@supports (grid-template-rows:subgrid) {
+  .listing-attribute-group .listing-field-grid { row-gap:0; }
+  .listing-attribute-group .listing-field-grid > div {
+    margin-bottom:10px;
+    display:grid;
+    grid-row:span 6;
+    grid-template-rows:subgrid;
+    grid-template-columns:minmax(0,1fr);
+    align-self:stretch;
+    row-gap:0;
+  }
+  .listing-attribute-group .listing-field-grid label:first-child {
+    grid-row:span 3;
+    grid-template-rows:subgrid;
+    align-items:start;
+  }
+}
+.listing-fields .listing-field:focus-within { color:var(--ui-accent-text); }
+.listing-fields .listing-editor-panel textarea[readonly] { background:var(--ui-canvas); }
+.listing-fields .listing-editor-panel textarea:not([readonly]):focus { border-color:var(--ui-focus); }
 section.listing-fields {
   margin-top: var(--ui-space-8);
   gap: var(--ui-space-8);

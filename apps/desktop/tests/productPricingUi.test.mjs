@@ -130,6 +130,9 @@ try {
   document.querySelector(".product-pricing-tier-heading").style.width="220px";
   check(add.getBoundingClientRect().height<=40,"narrow layout wrapped the add-tier button text");
   const select=document.querySelector("select");
+  const hint=select.closest(".account-field").querySelector("small");
+  check(hint.getBoundingClientRect().top >= select.getBoundingClientRect().bottom,
+    "currency hint overlaps the exchange-rate selector");
   flushSync(()=>{select.value="manual";select.dispatchEvent(new Event("change",{bubbles:true}));});
   const fields=[...document.querySelectorAll("input")];
   check(fields.length===5&&fields[0].value==="2.50","loaded decimal values lost");

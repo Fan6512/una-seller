@@ -840,6 +840,17 @@ try {
   await loaded(".published-price-automation-status", "未配置平台自动调价");
   assert(!document.querySelector('input[min="0.01"]').disabled,
     "verified inactive automation should leave the local price draft editable");
+  const priceControl = document.querySelector('input[min="0.01"]');
+  const stockControl = priceControl.closest(".published-edit-grid").querySelector('input[min="0"]');
+  const hint = document.createElement("small");
+  hint.textContent = "当前站点";
+  priceControl.parentElement.append(hint);
+  const priceRect = priceControl.getBoundingClientRect();
+  const stockRect = stockControl.getBoundingClientRect();
+  assert(priceRect.width > 0 && priceRect.left !== stockRect.left &&
+    Math.abs(priceRect.top - stockRect.top) < 1 && priceRect.height === stockRect.height,
+    "one-sided hint shifted price or stock input");
+  hint.remove();
   await loaded(".published-category-path", "Home / Other");
   await loaded(".published-hint", "家居 / 其他");
   await loaded(".published-category-path", "Jarras");
@@ -1125,6 +1136,15 @@ try {
   chooseView("editor");
   assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===2,"wide editor did not restore two columns");
   grid.style.width="";
+  const jumps = pane.querySelectorAll(".listing-jumps button");
+  assert(jumps.length === 5, "missing product editor shortcuts");
+  for (const index of [1,2,3,4,0]) {
+    jumps[index].click();
+    const target = document.activeElement;
+    assert(target.matches("fieldset") && target.getBoundingClientRect().top >=
+      pane.querySelector(".listing-editor-navigation").getBoundingClientRect().bottom - 1,
+      "jump target hidden by field navigation");
+  }
   const saveBar=pane.querySelector(".workbench-save-bar");
   assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
   title.focus();
