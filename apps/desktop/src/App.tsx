@@ -26,7 +26,7 @@ import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./w
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
 import SourceProductLink, { SourceProductHeading } from "./SourceProductMaterials";
-import { sourceSiteLabel } from "./marketplaceLabels";
+import { siteName } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
 import { PublicationOwner } from "./publicationReceipts";
@@ -53,11 +53,6 @@ import {
 } from "./collections";
 
 type ServiceStatus = "checking" | "online" | "offline";
-
-function siteName(platform: string, site: string) {
-  const brand = platform === "mercadolibre" ? "Mercado Libre" : platform === "amazon" ? "Amazon" : platform;
-  return brand + " · " + sourceSiteLabel(site);
-}
 
 function CapturePill({ status }: { status: string }) {
   const label = status === "complete" ? "已采集" : status === "partial" ? "部分采集" : "状态待确认";

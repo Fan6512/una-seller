@@ -1,4 +1,4 @@
-.product-excel-panel{display:grid;gap:12px;max-width:100%;overflow-wrap:anywhere}
+.product-excel-panel{display:grid;gap:8px;max-width:100%;overflow-wrap:anywhere}
 .product-excel-panel form,.product-excel-panel section[aria-label="导出"]{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .product-excel-panel fieldset,.product-excel-diff{min-width:0;max-height:27vh;overflow:auto;border:1px solid var(--ui-control-border);padding:8px}
 .product-excel-item,.product-excel-panel small{display:block}
@@ -10,7 +10,7 @@
 .una-dialog:has(.product-excel-panel) {width:min(720px,calc(100vw - 32px));}
 .product-excel-panel {font-size:13px;line-height:1.5;}
 .product-excel-panel fieldset {border-radius:var(--ui-radius-control);}
-.product-excel-panel label {display:inline-flex;align-items:center;gap:6px;min-height:32px;}
+.product-excel-panel label {max-width:100%;min-width:0;display:inline-flex;align-items:center;gap:6px;min-height:32px;}
 .product-excel-panel input:not([type=checkbox],[type=file]), .product-excel-panel select,
 .product-excel-panel input::file-selector-button {
   min-height:36px;max-width:100%;padding:6px 10px;border:1px solid var(--ui-control-border);
@@ -18,3 +18,12 @@
 }
 .product-excel-panel input[type=file] {min-width:0;max-width:100%;}
 .product-excel-panel input[type=checkbox] {margin:0;accent-color:var(--ui-accent);}
+
+.product-excel-panel section[aria-label="差异预览"] {display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.product-excel-panel input[type=file] {flex:1 1 180px}
+.product-excel-panel .product-excel-item {display:flex;margin:0}
+.product-excel-diff table {table-layout:fixed;font-variant-numeric:tabular-nums}
+.product-excel-diff th {position:sticky;top:-8px;background:var(--ui-elevated)}
+.product-excel-diff th:nth-child(2) {width:16%}
+.product-excel-diff td:last-child {background:var(--ui-selection);font-weight:600}
+.product-excel-panel > [role=status]:empty {position:absolute}

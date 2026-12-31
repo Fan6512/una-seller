@@ -838,7 +838,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </fieldset>
 
     <fieldset ref={packageSection} tabIndex={-1} className="listing-editor-plain"><legend>重量与包装尺寸</legend>
-      <small className="listing-fields-note">这里是包装数据的唯一输入入口。刊登准备时按当前 CBT 类目官方规则自动映射到 PACKAGE_WEIGHT / PACKAGE_LENGTH / PACKAGE_WIDTH / PACKAGE_HEIGHT；不需要在上方官方属性区重复填写。</small>
+      <small className="listing-fields-note">这里是包装数据的唯一输入入口。刊登时按 CBT 类目规则映射到 PACKAGE_WEIGHT 等包装属性，无需重复填写。</small>
       <div className="listing-dimension-row">
         <label className="listing-field">{"重量（g）"+(packageRequired("PACKAGE_WEIGHT")?" · 必填":"")}
           <span className="listing-weight-input">

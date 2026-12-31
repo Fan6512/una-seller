@@ -9,7 +9,8 @@ import { Dialog, SegmentedControl } from "./uiInteractions";
 import { Button, Checkbox } from "./ui";
 import { useStoreSitePreferences } from "./StoreSitePreferences";
 import { isStoreSiteVisible } from "./storeSiteVisibility";
-import { marketplaceSiteLabel } from "./marketplaceLabels";
+import SourceProductLink from "./SourceProductMaterials";
+import { marketplaceSiteLabel, siteName } from "./marketplaceLabels";
 import { PublicationOwner,publicationReceipts } from "./publicationReceipts";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
@@ -349,9 +350,8 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
             <button className="refresh-button" type="button" disabled={lifecycleLocked} onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
             <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />
-            <div><strong>{product.source_title}</strong><small>来源：{product.source_platform} · {product.source_site}</small>
+            <div><strong>{product.source_title}</strong><small><SourceProductLink url={product.source_url} label={siteName(product.source_platform, product.source_site)}/></small>
               <small>来源参考价：{formatMoney(product.published_listing_source?.source_price??product.price,product.published_listing_source?.source_currency??product.currency)}</small>
-              {product.source_url&&<a href={product.source_url} target="_blank" rel="noopener noreferrer">查看原商品</a>}
               {product.published_listing_source&&<details><summary>已刊登来源与待完善资料</summary>
                 <small>刊登 {product.published_listing_source.listing_id} · {product.published_listing_source.site_id} · {product.published_listing_source.logistic_type}</small>
                 <small>店铺 {product.published_listing_source.store_name||product.published_listing_source.store_id} · 卖家 {product.published_listing_source.seller_id}</small>

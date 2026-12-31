@@ -82,13 +82,13 @@ export default function SizeCharts({product,store,storeName,sites,brand,state,ch
     {catalog&&<>
       {focused&&(!focused.rows?.length||!focused.main_attribute_id)&&<p role="alert">此表缺少主尺码或尺码行，暂不能选用。</p>}
       {catalog.creation_issue&&<p role="alert">{catalog.creation_issue}</p>}
-      <p>{catalog.domain} · {catalog.headers?.map(a=>a.id+" "+a.values[0]?.name).join(" · ")}</p>
+      <p>{[catalog.domain,...(catalog.headers??[]).map(a=>a.id+" "+(a.values[0]?.name??""))].filter(Boolean).join(" · ")}</p>
       <label>查看尺码表<select aria-label="查看尺码表" value={focused?.id??""} onChange={e=>setView(e.target.value)}>
         <option value="" disabled>请选择要查看的尺码表</option>
         {catalog.charts.map(c=><option key={c.id} value={c.id}>{title(c)} · {c.type==="SPECIFIC"?"店铺":"品牌"} · {c.id}</option>)}
       </select></label>
       {focused&&<>
-        <p>主尺码 {focused.main_attribute_id} · {focused.measure_type} · {focused.attributes?.map(a=>a.values?.map(valueText).join(" / ")).join(" · ")}</p>
+        <p>主尺码 {[focused.main_attribute_id,focused.measure_type,...(focused.attributes??[]).map(a=>a.values?.map(valueText).join(" / "))].filter(Boolean).join(" · ")}</p>
         <div className="up-chart-scroll"><table><thead><tr><th>尺码行</th><th>适用站点</th><th>属性与测量值</th></tr></thead>
           <tbody>{focused.rows?.map(row=><tr key={row.id}><td>{row.id}</td><td>{row.sites?.join("、")}</td>
             <td>{row.attributes?.map(a=>a.id+" "+a.values?.map(valueText).join(" / ")).join(" · ")}</td></tr>)}</tbody>

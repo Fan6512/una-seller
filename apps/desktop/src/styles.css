@@ -330,7 +330,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .error-details code { display: block; margin-top: 9px; padding: 9px; border-radius: 6px; color: var(--ui-muted); background: var(--ui-elevated); overflow-wrap: anywhere; }
 
 .product-detail { padding: 24px 27px 28px; }
-.detail-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 22px; }
+.detail-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; }
 .detail-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; flex-wrap: wrap; }
 .delete-source-button { border: 1px solid var(--ui-outline); border-radius: 7px; background: var(--ui-surface); color: var(--ui-danger); padding: 7px 10px; font-size: 12px; cursor: pointer; }
 .delete-source-button:hover:not(:disabled) { background: var(--ui-danger-bg); border-color: var(--ui-outline); }
@@ -369,7 +369,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .gallery-stage { position: relative; overflow: hidden; border: 1px solid var(--ui-outline); border-radius: 10px; background: var(--ui-elevated); }
 .gallery-main {
   width: 100%;
-  height: 280px;
+  height: clamp(180px,26vh,260px);
   object-fit: contain;
   display: flex;
   justify-content: center;
@@ -425,7 +425,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .notice-hint { margin-left: auto; color: var(--ui-warning); font-size: 12px; }
 .capture-notice ul { margin: 0 15px 14px; padding: 12px 0 0 20px; border-top: 1px solid color-mix(in srgb, var(--ui-warning) 28%, transparent); font-size: 12px; line-height: 1.8; overflow-wrap: anywhere; }
 
-.detail-section { border-top: 1px solid var(--ui-outline); margin-top: 26px; padding-top: 22px; }
+.detail-section { border-top: 1px solid var(--ui-outline); margin-top: 14px; padding-top: 12px; }
 .detail-section h3 { margin: 0 0 15px; font-size: 14px; color: var(--ui-text); font-weight: 600; }
 .section-count { margin-left: 7px; color: var(--ui-muted); font-size: 12px; font-weight: 400; }
 .variant-list { display: grid; gap: 9px; }
@@ -448,7 +448,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 
 @container (max-width: 660px) {
   .product-top { grid-template-columns: minmax(0, 1fr); gap: 20px; }
-  .gallery-main { height: 250px; }
+  .gallery-main { height: 180px; }
   .product-summary h2 { margin-bottom: 12px; }
   .product-price { margin-bottom: 10px; }
 }
@@ -556,7 +556,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   box-shadow: var(--ui-shadow-popover);
 }
 .list-toolbar { padding: 20px 20px 14px; border-color: var(--ui-outline); }
-.product-detail { padding: 26px 28px 30px; }
+.product-detail { padding: 16px 20px 20px; }
 .page-heading { margin-bottom: 16px; }
 .page-heading h1 { color: var(--ui-text); }
 .page-heading p, .date-note, .detail-footer, .empty-state p, .list-meta,
@@ -697,7 +697,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .store-alias-row label small { justify-self: end; color: var(--ui-muted); font-size: 12px; }
 .store-alias-row label small.store-alias-count-over { color: var(--ui-danger); font-weight: 600; }
 .store-alias-actions { justify-content: flex-end; align-self: start; margin-top: 22px; }
-.store-site-summary { display: grid; gap: 7px; }
+.store-site-summary { display: grid; gap: 5px; min-width:0; }
 .store-section-label { font-size: 12px; font-weight: 600; color: var(--ui-muted); }
 .store-site-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .store-site-chip, .store-operation-toggle { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 4px 8px; border: 1px solid var(--ui-outline); border-radius: 7px; background: var(--ui-neutral-bg); color: var(--ui-neutral); font-size: 12px; }
@@ -706,7 +706,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .store-evidence-details .store-card-actions { margin-top: 8px; }
 .store-evidence-details { border-top: 1px solid var(--ui-outline); padding-top: 10px; }
 .store-evidence-details summary { color: var(--ui-muted); font-size: 12px; cursor: pointer; }
-.store-evidence-details .store-note { margin-top: 8px; }
+.store-evidence-details .store-note { margin-top: 4px; font-variant-numeric:tabular-nums; }
 .store-card-actions { padding-top: 2px; }
 @media (max-width: 700px) {
   .stores-page .page-heading { align-items: flex-start; flex-direction: column; gap: 12px; }
@@ -803,3 +803,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .desktop-test-updates-toggle { display:inline-flex; align-items:center; gap:8px; min-height:32px; cursor:pointer; font-size:13px; }
 .desktop-test-updates-toggle input { width:16px; height:16px; margin:0; accent-color:var(--ui-accent); }
 .settings-navigation button:hover { border-color:var(--ui-control-border); }
+
+.store-site-summary:has(> div.store-evidence-details) {
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,280px),1fr)); column-gap:16px;
+}
+.store-site-summary > :is(.store-card-actions,.store-note) { grid-column:1/-1; }

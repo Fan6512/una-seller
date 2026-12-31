@@ -19,7 +19,7 @@
 .after-sales-record-tags { display: flex; flex-wrap: wrap; gap: 6px; }
 .after-sales-kind-tag, .after-sales-status-tag, .after-sales-direction-tag { display: inline-flex; align-items: center; padding: 4px 8px; border-radius: 7px; background: var(--ui-elevated); color: var(--ui-text); font-size: 12px; }
 .after-sales-status-tag { color: var(--ui-accent-text); }
-.after-sales-record-scope { display: flex; flex-wrap: wrap; gap: 10px; color: var(--ui-muted); font-size: 12px; }
+.after-sales-record-scope { display: flex; align-items:center; flex-wrap: wrap; gap: 6px 10px; color: var(--ui-muted); font-size: 12px; }
 .after-sales-record-scope span { overflow-wrap: anywhere; }
 .after-sales-record-body { margin: 0; color: var(--ui-text); font-size: 13px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
 .after-sales-record-translation { margin: 0; padding: 10px 12px; border-radius: 9px; background: var(--ui-elevated); color: var(--ui-muted); font-size: 12px; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -98,3 +98,8 @@
 .after-sales-summary:focus-within { background:var(--ui-hover); }
 .after-sales-filters select { min-height:36px; }
 .after-sales-claim-details dd { overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
+
+.after-sales-record-answer[aria-label="索赔处理操作"] { justify-items:start; }
+.after-sales-record-answer > .after-sales-record-scope { width:100%; min-width:0; }
+.after-sales-record-scope select.una-input { flex:1 1 190px; min-width:0; max-width:320px; }
+.after-sales-record-scope strong { color:var(--ui-text); }

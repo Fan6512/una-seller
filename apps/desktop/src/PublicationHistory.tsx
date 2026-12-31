@@ -93,7 +93,7 @@ function HistoryRow({ record: r, open, edit, selected, toggle, refresh }: Props 
         {!r.scope_current && r.state!=="not_submitted" && <small className="history-warning">当前映射未确认</small>}</td>
       <td><strong>{label}</strong>
         {r.skip_reason&&<small className="history-warning">{r.skip_reason}</small>}
-        {reason && <small className="history-warning">{reason}</small>}
+        {reason && reason!==r.skip_reason && <small className="history-warning">{reason}</small>}
         {pending&&!r.verification&&(r.checks??0)>=5&&<small>已达到自动核实上限，请手动核实结果。</small>}
         {pending&&r.verification&&<small>{checks[r.verification]}{(r.checks??0)>=5&&r.verification!=="missing"?"。已停止自动查询，请点击核实结果":""}</small>}
         {failures.map(([id,code])=><small key={id}>{id} · {siteFailureReason(code)}</small>)}

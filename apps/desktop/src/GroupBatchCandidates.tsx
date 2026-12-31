@@ -50,12 +50,12 @@ export default function GroupBatchCandidates({ group, candidates, locked, onAdop
   return <details className="product-group-procurement">
     <summary>批量核对与采纳组候选（{available.filter(row => !row.adopted).length} 项待采纳）</summary>
     <p className="product-group-note">仅选择已保存的文案候选。采纳标记保存在同款组，不覆盖商品草稿、不刊登、不调用 AI 服务。产品库批量更新需后续独立确认。</p>
-    {available.map(row => <div className="product-group-members" key={row.id}>
+    {available.map(row => <div className="product-group-members group-candidate" key={row.id}>
       <label><input type="checkbox" checked={row.adopted || selected.includes(row.id)} disabled={locked || row.adopted}
         onChange={event => setSelected(prev => event.target.checked ? [...prev, row.id] : prev.filter(id => id !== row.id))}/>
         {row.label} · {row.adopted ? "已采纳" : "未采纳"}</label>
       <label className="product-group-field">{row.before}
-        <textarea readOnly rows={row.target.step === "titles" ? 3 : 7} value={row.after.join("\n\n")} aria-label={row.label + " 候选内容"}/>
+        <textarea readOnly rows={row.target.step === "titles" ? 3 : 7} value={row.after.join(row.target.step === "titles" ? "\n" : "\n\n")} aria-label={row.label + " 候选内容"}/>
       </label>
     </div>)}
     <p className="product-group-note">已确认属性（仅供核对，不自动填入类目属性）：</p>
