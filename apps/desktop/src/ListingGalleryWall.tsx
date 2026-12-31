@@ -1,3 +1,4 @@
+import LocalBackgroundEditor from "./LocalBackgroundEditor";
 import LocalImageEditor from "./LocalImageEditor";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -43,9 +44,9 @@ function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:
     <span className="image-fallback">{failed?"图片加载失败":"待填图片"}</span>;
 }
 
-export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed}:{
+export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed,onApply}:{
   images:CollectionImage[];onChange:(next:CollectionImage[])=>void;disabled:boolean;active:boolean;
-  extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
+  onApply?:(file:File)=>boolean;extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
 }) {
   const wall=useRef<HTMLDivElement>(null);
   const gesture=useRef<Gesture|null>(null);
@@ -253,7 +254,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     <div className="listing-gallery-toolbar">
       <strong>{images.length} 张图片</strong>
       {extraAction}
-      {active&&<LocalImageEditor/>}
+      {active&&<LocalImageEditor onApply={onApply}/>}
+      {active&&managed&&<LocalBackgroundEditor onApply={onApply}/>}
       {duplicates>0&&<Button variant="secondary" size="compact" disabled={disabled} onClick={()=>onChange(removeDuplicateGalleryLinks(images))}>清理重复链接（{duplicates}）</Button>}
       {!managed&&<Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>}
     </div>

@@ -18,15 +18,15 @@ function parseForm(f:Form):Edit {
   return {...f,x:number(f.x),y:number(f.y),cropW:number(f.cropW),cropH:number(f.cropH),width:number(f.width),height:number(f.height)};
 }
 
-export default function LocalImageEditor() {
+export default function LocalImageEditor({onApply}:{onApply?:(file:File)=>boolean}) {
   const trigger=useRef<HTMLButtonElement>(null);
   const [open,setOpen]=useState(false),[error,setError]=useState("");
   return <><Button ref={trigger} size="compact" variant="secondary" onClick={()=>{setError("");setOpen(true);}}>本地图片编辑</Button>
     {error&&<span role="alert">{error}</span>}
-    {open&&<Editor trigger={trigger} onClose={()=>setOpen(false)} onUnavailable={()=>{setOpen(false);setError("无法打开本地图片编辑器。");}}/>}</>;
+    {open&&<Editor onApply={onApply} trigger={trigger} onClose={()=>setOpen(false)} onUnavailable={()=>{setOpen(false);setError("无法打开本地图片编辑器。");}}/>}</>;
 }
 
-function Editor({trigger,onClose,onUnavailable}:{trigger:RefObject<HTMLButtonElement|null>;onClose:()=>void;onUnavailable:()=>void}) {
+function Editor({onApply,trigger,onClose,onUnavailable}:{onApply?:(file:File)=>boolean;trigger:RefObject<HTMLButtonElement|null>;onClose:()=>void;onUnavailable:()=>void}) {
   const [source,setSource]=useState<ImageBitmap|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
   const [dirty,setDirty]=useState(false),[confirm,setConfirm]=useState(false);
   const alive=useRef(true), active=useRef<ImageBitmap|null>(null), reading=useRef(false);
@@ -42,7 +42,7 @@ function Editor({trigger,onClose,onUnavailable}:{trigger:RefObject<HTMLButtonEle
     } catch(e){if(alive.current)setError(e instanceof Error?e.message:"无法读取本地原图。");}
     finally{reading.current=false;if(alive.current)setLoading(false);}
   }
-  return <Dialog open title="本地图片编辑" description="从本机原图生成 PNG 副本。不上传、不改商品或原文件；透明底不会移除照片里的背景。"
+  return <Dialog open title="本地图片编辑" description="从本机原图生成 PNG 副本。本地处理，保留原图；透明底不会移除照片里的背景。"
     returnFocusRef={trigger} onRequestClose={()=>{if(dirty)setConfirm(true);else onClose();}} onUnavailable={onUnavailable}
     onCloseFailure={()=>setError("窗口未关闭，请重试。")}>
     <section className="local-image-studio">
@@ -53,21 +53,21 @@ function Editor({trigger,onClose,onUnavailable}:{trigger:RefObject<HTMLButtonEle
       {!source?<Field label="选择本机 PNG / JPEG 原图" hint="最大 16 MiB，边长不超过 4096 像素，最多 1200 万像素。">
         {bind=><input {...bind} type="file" accept="image/png,image/jpeg" disabled={loading||processing} onChange={e=>{
           const f=e.currentTarget.files?.[0];e.currentTarget.value="";void select(f);
-        }}/>}</Field>:<Studio bitmap={source} disabled={confirm} onDirty={setDirty}/>}
+        }}/>}</Field>:<Studio onApply={onApply} onClose={onClose} bitmap={source} disabled={confirm} onDirty={setDirty}/>}
       {!source&&processing&&<p role="status">{loading?"正在读取本机文件…":"上一次图片处理尚未结束，请稍候。"}</p>}
       {error&&<p role="alert">{error}</p>}
     </section>
   </Dialog>;
 }
 
-function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;onDirty:(value:boolean)=>void}) {
+function Studio({onApply,onClose,bitmap,disabled,onDirty}:{onApply?:(file:File)=>boolean;onClose:()=>void;bitmap:ImageBitmap;disabled:boolean;onDirty:(value:boolean)=>void}) {
   const base=original(bitmap);
   const [h,setH]=useState<History>(()=>({past:[],current:base,future:[]}));
   const [form,setForm]=useState(()=>editForm(base));
   const [before,setBefore]=useState(false),[hold,setHold]=useState(false);
   const busy=useSyncExternalStore(subscribeImageProcessing,imageProcessing);
   const [fault,setFault]=useState(""),[paintFault,setPaintFault]=useState("");
-  const [candidate,setCandidate]=useState<{url:string;name:string}|null>(null);
+  const [candidate,setCandidate]=useState<{blob:Blob;url:string;name:string}|null>(null);
   const encoded=useRef<string|null>(null), epoch=useRef(0), canvas=useRef<HTMLCanvasElement>(null);
   const draft=parseForm(form), pending=!sameEdit(draft,h.current), issue=invalidEdit(draft,bitmap);
   const changed=pending||!sameEdit(base,h.current);
@@ -97,7 +97,7 @@ function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;o
       const blob=await exportPng(bitmap,h.current);
       if(epoch.current!==token)return;
       const url=URL.createObjectURL(blob);encoded.current=url;
-      setCandidate({url,name:"una-edited-"+Date.now()+".png"});
+      setCandidate({blob,url,name:"una-edited-"+Date.now()+".png"});
     } catch(e){if(epoch.current===token)setFault(e instanceof Error?e.message:"无法生成 PNG 副本。");}
   }
   return <fieldset disabled={disabled} className="local-image-session" onKeyDown={e=>{
@@ -137,7 +137,10 @@ function Studio({bitmap,disabled,onDirty}:{bitmap:ImageBitmap;disabled:boolean;o
     <div className="local-image-toolbar">
       {!candidate||compare?<Button size="compact" disabled={compare||pending||!!issue||!!paintFault||busy} loading={busy} onClick={()=>void encode()}>生成 PNG 副本</Button>:
         <a href={candidate.url} download={candidate.name} onClick={e=>{if(disabled)e.preventDefault();}}>下载 PNG 副本</a>}
-      <small role="status">{busy?"正在处理本地图片；修改参数会作废旧结果。":compare?"当前查看原图；切回编辑结果后可导出。":pending?"参数尚未应用到预览。":candidate?"副本已生成，由系统处理下载；请确认文件已保存。":"仅导出本地副本，不替换图库图片。"}</small>
+        {candidate&&!compare&&!disabled&&!pending&&!paintFault&&!issue&&onApply&&<Button size="compact" disabled={busy} onClick={()=>{
+          if(onApply(new File([candidate.blob],candidate.name,{type:"image/png"})))onClose();
+        }}>添加到商品</Button>}
+      <small role="status">{busy?"正在处理本地图片；修改参数会作废旧结果。":compare?"当前查看原图；切回编辑结果后可导出。":pending?"参数尚未应用到预览。":candidate?"副本已生成，可下载到本机。":"仅导出本地副本，不替换图库图片。"}</small>
     </div>
     {(fault||paintFault)&&<p role="alert">{fault||paintFault}</p>}
   </fieldset>;

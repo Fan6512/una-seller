@@ -24,10 +24,10 @@ const preview=()=>document.querySelector<HTMLCanvasElement>("dialog[open] canvas
 const rgba=(c:HTMLCanvasElement,x:number,y:number)=>[...c.getContext("2d")!.getImageData(x,y,1,1).data].join(",");
 const blob=(c:HTMLCanvasElement,t="image/png")=>new Promise<Blob>(r=>c.toBlob(b=>r(b!),t));
 async function run(){
-  let writes=0;
+  let applied:File|undefined;let writes=0;
   // Module imports are complete. A product read, upload or implicit network path is not allowed.
   window.fetch=(async()=>{writes++;throw Error("unexpected network");}) as typeof fetch;
-  flushSync(()=>root.render(<ListingGalleryWall images={[]} onChange={()=>writes++} active disabled={false}/>));
+  flushSync(()=>root.render(<ListingGalleryWall onApply={file=>{applied=file;return false;}} images={[]} onChange={()=>writes++} active disabled={false}/>));
   const launcher=button("本地图片编辑");launcher.focus();click("本地图片编辑");
   choose(new File(["<svg/>"],"fake.png",{type:"image/png"}));
   await wait(()=>document.querySelector("dialog[open] [role=alert]"),"invalid source was not rejected");
@@ -56,6 +56,9 @@ async function run(){
   const png=await (await report(a.href)).blob(), decoded=await createImageBitmap(png), check=document.createElement("canvas");
   check.width=decoded.width;check.height=decoded.height;check.getContext("2d")!.drawImage(decoded,0,0);decoded.close();
   assert(check.width===5&&check.height===2&&rgba(check,0,0)==="0,0,0,0"&&rgba(check,2,0)==="255,0,0,255","roundtrip dimensions/alpha/color");
+  click("添加到商品");
+  assert(applied?.type==="image/png"&&applied.size===png.size&&applied.name===a.download,"wrong gallery file");
+  assert(document.querySelector("dialog[open]"),"cancel discarded edit");
   a.click();const name=a.download;assert(/^una-edited-\d+\.png$/.test(name),"name");
   field("输出宽","6");assert(!document.querySelector("a[download]"),"stale export retained");
   const d=document.querySelector("dialog[open]")!;

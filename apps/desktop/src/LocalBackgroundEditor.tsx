@@ -6,20 +6,20 @@ import { analyzeBackground, decodeBackground, encodeBackground, limits, renderBa
   sampleCorner, type Background, type Corner, type Pixels, type Selection } from "./localBackground";
 import "./localBackgroundEditor.css";
 
-export default function LocalBackgroundEditor(){
+export default function LocalBackgroundEditor({onApply}:{onApply?:(file:File)=>boolean}){
   const trigger=useRef<HTMLButtonElement>(null);
   const [open,setOpen]=useState(false),[fault,setFault]=useState("");
   return <><Button ref={trigger} variant="secondary" size="compact" onClick={()=>{setFault("");setOpen(true);}}>本地背景去除</Button>
     {fault&&<small role="alert">{fault}</small>}
-    {open&&<BackgroundSession trigger={trigger} close={()=>setOpen(false)} unavailable={()=>{setOpen(false);setFault("无法打开本地背景处理窗口。");}}/>}</>;
+    {open&&<BackgroundSession onApply={onApply} trigger={trigger} close={()=>setOpen(false)} unavailable={()=>{setOpen(false);setFault("无法打开本地背景处理窗口。");}}/>}</>;
 }
 
-function BackgroundSession({trigger,close,unavailable}:{trigger:RefObject<HTMLButtonElement|null>;close:()=>void;unavailable:()=>void}){
+function BackgroundSession({onApply,trigger,close,unavailable}:{onApply?:(file:File)=>boolean;trigger:RefObject<HTMLButtonElement|null>;close:()=>void;unavailable:()=>void}){
   const busy=useSyncExternalStore(subscribeImageProcessing,imageProcessing);
   const reading=useRef(false),epoch=useRef(0),url=useRef<string|null>(null),originalCanvas=useRef<HTMLCanvasElement>(null),resultCanvas=useRef<HTMLCanvasElement>(null);
   const [source,setSource]=useState<Pixels|null>(null),[corner,setCorner]=useState<Corner>("tl"),[tolerance,setTolerance]=useState("12");
   const [background,setBackground]=useState<Background>("transparent"),[selection,setSelection]=useState<Selection|null>(null);
-  const [download,setDownload]=useState<{url:string;name:string}|null>(null),[error,setError]=useState(""),[showConfirm,setShowConfirm]=useState(false);
+  const [download,setDownload]=useState<{blob:Blob;url:string;name:string}|null>(null),[error,setError]=useState(""),[showConfirm,setShowConfirm]=useState(false);
   const [paintError,setPaintError]=useState("");
   function invalidate(){
     ++epoch.current;
@@ -52,7 +52,7 @@ function BackgroundSession({trigger,close,unavailable}:{trigger:RefObject<HTMLBu
       const blob=await encodeBackground(source,selection,background,()=>epoch.current===token);
       if(epoch.current!==token)return;
       const next=URL.createObjectURL(blob);url.current=next;
-      setDownload({url:next,name:"una-background-"+Date.now()+".png"});
+      setDownload({blob,url:next,name:"una-background-"+Date.now()+".png"});
     }catch(e){if(epoch.current===token)setError(e instanceof Error?e.message:"无法生成 PNG 副本。");}
   }
   useLayoutEffect(()=>{
@@ -73,7 +73,7 @@ function BackgroundSession({trigger,close,unavailable}:{trigger:RefObject<HTMLBu
       </div>}
       <fieldset disabled={showConfirm} className="background-session">
         <legend className="una-visually-hidden">本地背景处理</legend>
-        {!source?<Field label="选择本机 PNG / JPEG 原图" hint="不上传、不修改原文件和商品。最大 16 MiB、2048 × 2048 像素。">
+        {!source?<Field label="选择本机 PNG / JPEG 原图" hint="本地处理，保留原文件。最大 16 MiB、2048 × 2048 像素。">
           {bind=><input {...bind} type="file" accept="image/png,image/jpeg" disabled={busy} onChange={e=>{
             const file=e.currentTarget.files?.[0];e.currentTarget.value="";void choose(file);
           }}/>}</Field>:<>
@@ -98,10 +98,13 @@ function BackgroundSession({trigger,close,unavailable}:{trigger:RefObject<HTMLBu
             <Button size="compact" variant="secondary" disabled={busy||!sample||!validThreshold} onClick={()=>void analyze()}>分析背景</Button>
             {!download?<Button size="compact" disabled={busy||!selection?.removed||!selection?.remaining||!!paintError} onClick={()=>void generate()}>生成 PNG 副本</Button>
               :<a href={download.url} download={download.name} onClick={e=>{if(showConfirm)e.preventDefault();}}>下载 PNG 副本</a>}
+        {download&&!showConfirm&&!paintError&&onApply&&<Button size="compact" disabled={busy} onClick={()=>{
+          if(onApply(new File([download.blob],download.name,{type:"image/png"})))close();
+        }}>添加到商品</Button>}
           </div>
           {selection&&<p role="status">{!selection.remaining?"未保留可见主体，请减小容差或换角落。":
             !selection.removed?"没有可去除的不透明纯色区域。": "拟去除 "+selection.removed+" 个不透明像素。请对照原图确认没有误删商品，再导出。"} </p>}
-          {download&&<p role="status">副本已生成，请点击下载并确认文件已保存；不会自动替换商品图片。</p>}
+          {download&&<p role="status">副本已生成，可下载到本机。</p>}
           <small>四邻接，仅去除颜色匹配的不透明像素；原有半透明边缘及内部不连通颜色保持。白底会将透明区域合成为白色。</small>
         </>}
       </fieldset>

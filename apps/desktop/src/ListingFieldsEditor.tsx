@@ -851,7 +851,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
-      {activeTab==="images"&&<LocalBackgroundEditor/>}
+      {activeTab==="images"&&!renderManagedImages&&<LocalBackgroundEditor/>}
       {renderManagedImages?renderManagedImages(activeTab==="images"):
         <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
           active={activeTab==="images"}/>}

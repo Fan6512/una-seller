@@ -156,7 +156,13 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
     {actionError&&<p role="alert">{actionError}</p>}
     {loading&&!current&&<p role="status">读取图片槽位…</p>}
     {current&&<>
-      <ListingGalleryWall key={groupKey} images={placeholders} onChange={()=>{}} active={active} disabled={blocked}
+      <ListingGalleryWall key={JSON.stringify([groupKey,current?.revision])} images={placeholders}
+        onApply={blocked||slots.length>=(groupKey?30:60)?undefined:file=>{
+          const target=groupKey?(groups.find(v=>v.variant_id===groupKey)?.seller_sku||"所选 SKU"):"商品图片";
+          if(!window.confirm("上传 PNG 副本并追加到「"+target+"」？原图会保留。"))return false;
+          void addLocalFile(file);
+          return true;
+        }} onChange={()=>{}} active={active} disabled={blocked}
         managed={{
           keys:slots.map(s=>String(s.position)),
           renderPicture:(index,label,large)=>slots[index]?<AssetPicture key={slots[index].asset_id??slots[index].position} slot={slots[index]} label={label} large={large} epoch={epoch}/>:null,
