@@ -25,7 +25,7 @@ import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
-import SourceProductMaterials, { SourceProductHeading } from "./SourceProductMaterials";
+import SourceProductLink, { SourceProductHeading } from "./SourceProductMaterials";
 import { sourceSiteLabel } from "./marketplaceLabels";
 import { cachedStores, checkStoreConnection, listStores, watchStoreList, type AfterSalesConversation } from "./stores";
 import { checkStoresOnLogin, resolveManualStoreCheck, storeHealthFromList, type StoreHealth } from "./storeLoginCheck";
@@ -142,7 +142,6 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         <span className="detail-eyebrow">商品详情</span>
         <div className="detail-actions">
           <button type="button" className="delete-source-button" onClick={onDelete} disabled={deleting || approving}>{deleting ? "删除中…" : "删除商品"}</button>
-          <a href={product.source_url} target="_blank" rel="noopener noreferrer" className="source-link">查看原商品 <Icon name="external" size={14} /></a>
         </div>
       </div>
       {deleteError && <p className="delete-source-error" role="alert">{deleteError}</p>}
@@ -158,7 +157,7 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
         </div>
       </div>
 
-      <SourceProductMaterials key={product.id} title={product.title} description={product.description} points={product.bullet_points} showTitle={!product.own_product_id}/>
+      <SourceProductLink url={product.source_url}/>
 
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
