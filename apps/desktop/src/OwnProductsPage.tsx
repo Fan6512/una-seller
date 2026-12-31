@@ -397,10 +397,10 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
           </div>
           {recovery?<div className="detail-toolbar">
             <span>产品库版本 {product.revision} · 保存修改不会自动更新已成功站点</span>
-            {recovery.retry&&<Button disabled={dirty||editorLocked||!!product.managed_copy_images||
+            {recovery.retry&&<Button disabled={dirty||editorLocked||
               (recovery.record.state==="confirmed_not_created"&&product.revision<=recovery.record.product_revision)}
               onClick={()=>recovery.retry?.(product.revision)}>重新刊登至 {recovery.record.site_id}</Button>}
-          </div>:product.managed_copy_images?<p className="listing-fields-note">官方刊登暂未开放</p>:
+          </div>:
             <ProductPublication key={product.id+":"+product.revision} product={product} disabled={dirty||editorLocked} suspended={archiveBusy||archiveNeedsReadback} onMutation={publicationMutation} />}
           <p className="listing-fields-note">来源图片、原价格及原始规格始终保留在源快照中；上方编辑区修改的是你自己的产品数据。</p>
         </div>}
@@ -649,8 +649,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
           if(retry&&(t.store_id!==retry.store_id||t.site_id!==retry.site_id))return false;
           return !next.some(other=>other.store_id===t.store_id&&other.state&&other.state!=="rejected"&&other.state!=="success");
         });
-        setLoadMessage(next.length?"":"暂无获批目标，请核对商品资料、店铺权限及当前版本的刊登授权。");
       }
+      if(!next.length)setLoadMessage(current=>current||(product.managed_copy_images
+          ?"暂无获批目标。请在图片页检查原图和规格图并完成来源复核，再核对当前版本的目标店铺图片审批。"
+          :"暂无获批目标。请核对店铺权限及当前版本的图片审批，来源图片链接不能直接用于刊登。"));
       setTargets(next);
       setRecords(history??[]);
       // Historical records never unlock a locally uncertain request.
@@ -659,7 +661,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
       if(!controller.signal.aborted){setTargets([]);setSelection("");setLoadMessage(e instanceof Error?e.message:"读取刊登目标失败");}
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
-  },[product.id,open,refresh]);
+  },[product.id,product.managed_copy_images,open,refresh]);
   const submit=async()=>{
     if(suspended||!target||target.state==="rejected"||busy||loading||(!target.state&&(disabled||siblingReserved||staleRevision||!mode||rulesBlocked)))return;
     const life=authLifetime();
@@ -1070,7 +1072,6 @@ function QueueProduct({item,mutation,complete,scope}: {
       if(controller.signal.aborted || life.aborted) return;
       if(p.id!==item.id || p.archived || !Number.isSafeInteger(p.revision) || !p.listing_fields)
         setError("商品不可用，请返回产品库核实。");
-      else if(p.managed_copy_images) setError("此商品暂未开放官方刊登。");
       else if(item.retry && !(p.revision>item.retry.product_revision)) setError("请先修正商品资料，保存新版本并取得刊登授权。");
       else setProduct(p);
     }).catch(()=>{if(!controller.signal.aborted) setError("无法读取商品，请关闭后重试。");});
