@@ -8,7 +8,7 @@
 .after-sales-tabs button:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 2px; }
 .after-sales-tabs button.active { border-color: var(--ui-outline); background: var(--ui-surface); color: var(--ui-text); font-weight: 600; }
 .after-sales-data-note { margin: 0; color: var(--ui-muted); font-size: 13px; line-height: 1.6; }
-.after-sales-error { margin: 0; color: var(--ui-danger); font-size: 13px; }
+.after-sales-error { overflow-wrap:anywhere; margin: 0; color: var(--ui-danger); font-size: 13px; }
 .after-sales-empty { min-height: 150px; display: grid; align-content: center; justify-items: center; gap: 8px; padding: 24px; border: 1px dashed var(--ui-outline); border-radius: 14px; color: var(--ui-muted); text-align: center; font-size: 13px; line-height: 1.6; }
 .after-sales-empty strong { color: var(--ui-text); font-size: 15px; }
 .after-sales-empty span { max-width: 560px; }
@@ -101,5 +101,6 @@
 
 .after-sales-record-answer[aria-label="索赔处理操作"] { justify-items:start; }
 .after-sales-record-answer > .after-sales-record-scope { width:100%; min-width:0; }
-.after-sales-record-scope select.una-input { flex:1 1 190px; min-width:0; max-width:320px; }
+.after-sales-record-scope select.una-input { flex:1 1 190px; min-width:0; max-width:260px; font-variant-numeric:tabular-nums; }
+.after-sales-record-scope:has(select) > :is(select.una-input, .una-button) { min-height:34px; }
 .after-sales-record-scope strong { color:var(--ui-text); }

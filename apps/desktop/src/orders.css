@@ -130,7 +130,7 @@
   border-radius: 6px; padding: 6px 11px; font-size: 12px; }
 .orders-pagination button:disabled { opacity: .45; }
 .orders-alert, .orders-notice, .orders-review {
-  margin: 10px 0; border-radius: 9px; padding: 13px 15px; line-height: 1.6; font-size: 12px;
+  overflow-wrap:anywhere; margin: 8px 0; border-radius: var(--ui-radius-control); padding: 8px 12px; line-height: 1.55; font-size: 12px;
 }
 .orders-alert { color: var(--ui-danger); background: var(--ui-danger-bg); border: 1px solid var(--ui-outline); }
 .orders-notice { display: flex; align-items: center; justify-content: space-between; gap: 10px;
@@ -207,8 +207,8 @@
 .orders-detail-block-title > span { color: var(--ui-warning); background: var(--ui-warning-bg); border-radius: 5px;
   padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 .orders-purchase-form { display: grid; gap: 8px; }
-.orders-purchase-form label { display: grid; gap: 6px; font-size: 12px; font-weight: 600; color: var(--ui-muted); }
-.orders-purchase-form input, .orders-purchase-form select { width: 100%; min-width: 0; height: 38px; border: 1px solid var(--ui-outline);
+.orders-purchase-form label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ui-muted); }
+.orders-purchase-form input, .orders-purchase-form select { width: 100%; min-width: 0; height: 36px; border: 1px solid var(--ui-control-border);
   border-radius: 7px; background: var(--ui-surface); padding: 0 11px; color: var(--ui-text); font-size: 12px; }
 .orders-purchase-form :is(input,select):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .orders-purchase-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -306,7 +306,8 @@
 }
 .orders-search-toolbar{display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;padding:0;border:0;align-items:center}
 .orders-search-toolbar .orders-filter-search{flex:1 1 300px;max-width:480px}
-.orders-search-toolbar .orders-heading-actions{margin-left:auto;justify-content:flex-end}
+.orders-search-toolbar .orders-heading-actions{margin-left:auto;justify-content:flex-end;align-items:stretch;gap:6px}
+.orders-search-toolbar .orders-heading-actions button {min-height:36px;padding-block:4px}
 .orders-image-control{position:relative;display:inline-flex;flex:none}
 .orders-image-control .orders-image{padding:0;cursor:pointer}
 .orders-image-menu{position:fixed;max-width:260px;z-index:15;background:var(--ui-surface);border:1px solid var(--ui-outline);border-radius:6px;box-shadow:0 4px 12px var(--ui-outline);padding:5px;display:grid;gap:4px;min-width:160px}

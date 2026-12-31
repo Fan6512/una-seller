@@ -10,7 +10,9 @@
   border-radius: var(--tone-radius-sm, var(--ui-radius-control)); font: inherit; font-size: 13px;
   line-height: 1.3; font-weight: 600; cursor: pointer;
 }
-.una-button-label { display: inline-flex; align-items: center; justify-content: center; gap: var(--ui-space-4); }
+.una-button.una-size-compact { padding-inline: 16px; }
+.una-button.una-size-compact .una-button-spinner { inset-inline-start: 2px; }
+.una-button-label { min-width: 0; overflow-wrap: anywhere; display: inline-flex; align-items: center; justify-content: center; gap: var(--ui-space-4); }
 .una-button-primary { background: var(--ui-primary); color: var(--ui-on-primary); }
 .una-button-primary:hover:not(:disabled) { background: var(--ui-primary-hover); }
 .una-button-primary:active:not(:disabled) { background: var(--ui-primary-pressed); }
@@ -102,10 +104,10 @@
 .una-dialog { box-sizing: border-box; width: min(460px, calc(100vw - 32px)); max-height: calc(100vh - 32px); margin: auto; padding: var(--ui-space-24); overflow: auto; border: 1px solid var(--ui-outline); border-radius: var(--ui-radius-dialog); background: var(--ui-surface); color: var(--ui-text); box-shadow: var(--ui-shadow-popover); }
 .una-dialog::backdrop { background: var(--ui-text); opacity: .35; }
 .una-dialog-header { display: flex; justify-content: space-between; align-items: center; gap: var(--ui-space-12); }
-.una-dialog-header h2 { font-size: 16px; font-weight: 600; margin: 0; }
+.una-dialog-header h2 { min-width: 0; overflow-wrap: anywhere; font-size: 16px; font-weight: 600; margin: 0; }
 .una-dialog-header h2:focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 3px; }
-.una-dialog-description { font-size: 13px; color: var(--ui-muted); line-height: 1.5; }
-.una-dialog-body { padding-block: var(--ui-space-8); display: grid; gap: var(--ui-space-12); min-width: 0; }
+.una-dialog-description { overflow-wrap: anywhere; font-size: 13px; color: var(--ui-muted); line-height: 1.5; }
+.una-dialog-body { grid-template-columns: minmax(0, 1fr); padding-block: var(--ui-space-8); display: grid; gap: var(--ui-space-12); min-width: 0; }
 
 /* Keep compact desktop metrics and existing invalid/disabled states. */
 :is(.una-input, .published-edit-field :is(input, textarea, select), .product-pricing-settings-grid :is(input, select), .listing-fields :is(input, textarea, select)):not([type="checkbox"], [type="radio"], [type="file"], [type="range"]) {
@@ -166,12 +168,14 @@
 }
 .una-dialog:has(.una-confirm-actions) {
   width:min(420px, calc(100vw - 32px));
+  padding:var(--ui-space-16);
   box-shadow:var(--tone-glass-dialog-shadow, var(--ui-shadow-dialog));
 }
 .una-dialog:has(.una-confirm-actions) .una-dialog-description {
   white-space:pre-wrap;
   overflow-wrap:anywhere;
-  line-height:1.65;
+  line-height:1.55;
+  margin:var(--ui-space-12) 0;
   max-height:48vh;
   overflow:auto;
   color:var(--ui-text);
@@ -179,3 +183,7 @@
 .una-dialog:has(.una-confirm-actions) .una-dialog-body { padding-bottom:0; }
 .una-confirm-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:var(--ui-space-8); }
 .una-confirm-actions .una-button { min-width:80px; }
+:where(.una-confirm-actions, .workbench-guard-actions, .listing-sku-batch, .product-list-filters, .orders-search-toolbar, .published-draft-actions) :is(button,input,select):focus-visible {
+  outline:2px solid var(--ui-focus);
+  outline-offset:1px;
+}

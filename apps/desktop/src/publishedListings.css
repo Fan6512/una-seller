@@ -191,7 +191,7 @@
 .published-draft-toolbar strong { font-size:13px; }
 .published-draft-toolbar p { margin:4px 0 0; color:var(--ui-muted); font-size:12px; line-height:1.6; }
 .published-draft-actions { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.published-draft-actions button { border-radius:9px; border:1px solid var(--ui-outline); padding:10px 12px; font-size:12px; }
+.published-draft-actions button { min-height:36px; border-radius:var(--ui-radius-control); border:1px solid var(--ui-outline); padding:6px 12px; font-size:12px; }
 .published-light-button { background:var(--ui-surface); color:var(--ui-text); }
 .published-save-button { background:var(--ui-primary); border-color:var(--ui-primary)!important; color:var(--ui-on-primary); font-weight:650; }
 .published-save-button:hover:not(:disabled) { background:var(--ui-primary-hover); border-color:var(--ui-primary-hover)!important; }

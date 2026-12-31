@@ -1142,6 +1142,17 @@ try {
   chooseView("editor");
   assert(getComputedStyle(fieldGrid).gridTemplateColumns.trim().split(/\s+/).length===2,"wide editor did not restore two columns");
   grid.style.width="";
+  const copyFields = pane.querySelectorAll(".listing-copy-pair textarea");
+  assert(copyFields.length === 2, "missing product copy fields");
+  const [headline, description] = Array.from(copyFields, field => field.getBoundingClientRect());
+  assert(headline.width > 0 && headline.bottom <= description.top && headline.height < description.height &&
+    Math.abs(headline.left - description.left) < 1 && Math.abs(headline.right - description.right) < 1,
+    "title and description must stack with shared edges");
+  for (const field of copyFields) {
+    const action = field.closest("label").nextElementSibling.querySelector("button").getBoundingClientRect();
+    const area = field.getBoundingClientRect();
+    assert(action.bottom <= area.top || action.top >= area.bottom, "copy button covers textarea");
+  }
   const jumps = pane.querySelectorAll(".listing-jumps button");
   assert(jumps.length === 5, "missing product editor shortcuts");
   for (const index of [1,2,3,4,0]) {

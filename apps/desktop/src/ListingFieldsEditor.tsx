@@ -722,16 +722,16 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
       <fieldset key="platform-auto-title" ref={titleSection} tabIndex={-1} className="listing-editor-panel">
         <legend>UP 英文主标题</legend>
         <p className="listing-fields-note">平台自动生成模式：仅编辑英文标题和详情。已保存的西语、葡语标题与详情会原样保留。</p>
-        {renderTitle("en","英文主标题（UP Family Name 参考）")}
+        <div className="listing-copy-pair"><div>{renderTitle("en","英文主标题（UP Family Name 参考）")}</div></div>
         {!value.titles.en.trim()&&<p className="listing-fields-note">尚未填写英文主标题。未来使用 UP 自动生成模式刊登前须填写英文标题；现有工作稿仍可按原规则保存。</p>}
       </fieldset>
       <fieldset key="platform-auto-description" className="listing-editor-panel">
         <legend>英文商品详情</legend>
-        {renderDescription("en")}
+        <div className="listing-copy-pair"><div>{renderDescription("en")}</div></div>
       </fieldset>
     </> : <fieldset key="localized-title-description" ref={titleSection} tabIndex={-1} className="listing-editor-panel">
       <legend>多语言标题与描述</legend>
-      <p className="listing-fields-note">自定义站点标题：分别编辑英文、西语和葡语；最终能否提交站点级标题取决于 CBT 账号与官方接口。</p>
+      <p className="listing-fields-note">站点标题能否提交取决于 CBT 账号与官方接口。</p>
       {languageTabs}
       <div className="listing-copy-pair">
         <div>{renderTitle(activeLanguage,selectedLanguage.full)}</div>

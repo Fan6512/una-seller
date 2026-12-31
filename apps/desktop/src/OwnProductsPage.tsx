@@ -318,10 +318,10 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
         {archiveBusy&&<p role="status">正在处理回收站操作，请稍候。</p>}
         {archiveMessage&&<p role="status">{archiveMessage}</p>}
         {archiveNeedsReadback&&<button type="button" disabled={lifecycleLocked} onClick={refresh}>重新加载核实回收站</button>}
-        <div className="list-meta"><span>{loading?"读取中…":listError?"读取失败":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>
+        {items.length>0&&!listError&&<div className="list-meta"><span>{loading?"读取中…":trash?"回收站":"已整理产品"}</span><span>{items.length} 件（当前页）</span></div>}
       </div>
       {listError?<p role="alert" className="workspace-feedback">{listError} <button type="button" disabled={lifecycleLocked} onClick={refresh}>重试</button></p>
-        :loading&&!items.length?<div className="loading-state">正在加载产品箱…</div>
+        :loading&&!items.length?<div className="loading-state" role="status">正在加载{trash?"回收站":"产品箱"}…</div>
         :!items.length?<div className="empty-state"><h2>{trash?"回收站暂无商品":"产品箱暂无商品"}</h2>{!trash&&<p>在采集箱勾选整理好的商品，点击“通过并移入产品箱”。</p>}</div>
         :<div className="product-card-grid">
           {items.map(item=><article key={item.id} className={"product-card-tile "+(item.id===selected?"selected":"")}>
@@ -334,7 +334,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
             </button>
           </article>)}
         </div>}
-      {(items.length>0||offset>0||total!==null)&&<ProductPagination offset={offset} pageSize={OWN_PRODUCT_PAGE_SIZE} total={listError?null:total}
+      {(items.length>0||offset>0||hasMore||(total!==null&&total>0))&&<ProductPagination offset={offset} pageSize={OWN_PRODUCT_PAGE_SIZE} total={listError?null:total}
         hasMore={hasMore} disabled={loading||listLocked} onChange={value=>{if(!listAction())return;pendingInitialSelection.current=null;setOffset(value);}}/>}
     </section>
     <WorkbenchSplitter containerRef={workspaceRef} ratio={split.ratio} onRatioChange={split.update} onCommit={split.commit} /></>}
