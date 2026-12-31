@@ -264,7 +264,7 @@
 | ORD-02 | 1688 采购单号、CNY 成本及国内运单手工关联 | 已合并待验收 | 当前为人工关联；核对保存、跨店隔离和真实成本读回，不称自动同步 | [#46](https://github.com/Fan6512/una-seller/pull/46) · [#54](https://github.com/Fan6512/una-seller/pull/54) |
 | ORD-03 | 官方订单状态、七态履约筛选与发货 SLA | 已部署待业务验收 | 生产七态统计与 SLA 落库通过；补真实 404/非法响应退避、异常隔离和 GUI | [#137](https://github.com/Fan6512/una-seller/pull/137) |
 | ORD-04 | 官方 Shipment 发货/运输/签收、运单与时间轴 | 已部署待业务验收 | 后端物流缓存已通过；新版查询入口、签收时间、北京时间及单笔刷新待 GUI 复验 | [#66](https://github.com/Fan6512/una-seller/pull/66) · [#95](https://github.com/Fan6512/una-seller/pull/95) |
-| ORD-05 | 1688 授权、采购自动同步与厂家国内物流 | 暂缓 / 依赖阻塞 | 先核实合法可靠授权和官方数据接口 | — |
+| ORD-05 | 1688 授权、采购自动同步与厂家国内物流 | 暂缓 / 依赖阻塞 | WP6 候选在隔离 PG 和 Chrome 核对已保存采购单、单据归属、退款及多包裹。授权读取默认关闭，1688 买家 OAuth、历史单与物流接口合同及真实验收待补，不自动覆盖成本 | — |
 | ORD-06 | 货代仓库签收/转运与官方物流双物流关联 | 暂缓 / 依赖阻塞 | 货小易只读证据已取样；#295 PUR-01B1A 仅隔离 PG17 四表与 Go 持久化合并（无正式迁移、无生产入口），R1 11 条池耗尽路径、A01–A08 隔离断言通过；R2 Core 授权代际、D1 真实身份商品/内存调度、订单投影为联合硬门禁。生产 D1 接线和 B1B/D2 写入仍 HOLD | [#295](https://github.com/Fan6512/una-seller/pull/295) · [精确 CI](https://github.com/Fan6512/una-seller/actions/runs/50439549782) · [main CI](https://github.com/Fan6512/una-seller/actions/runs/50466844649) · [独立复核](https://github.com/Fan6512/una-seller/pull/295#issuecomment-7861296215) |
 | ORD-07 | Track718 / 17TRACK 第三方物流 API | 暂缓 / 依赖阻塞 | 负责人已明确暂缓；保留官方查询和网页入口 | — |
 | FIN-01 | CBT 账单只读、费用/冲正明细与快照 | 已合并待验收 | 持久化、单笔缓存和重启读回通过；补退款/共享货件费用对账及真实 429 来源 | [#49](https://github.com/Fan6512/una-seller/pull/49) · [#97](https://github.com/Fan6512/una-seller/pull/97) |

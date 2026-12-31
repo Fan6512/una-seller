@@ -743,15 +743,23 @@ try {
   const purchase = { order_id: "102", purchase_order_id: "12345678", cost_cny: "16",
     source: "manual", warehouse_address: "", purchase_tracking_number: "",
     updated_at: "2026-11-20T00:00:00.123456Z" };
-  currentRead.resolve(Response.json({ purchase }));
+  currentRead.resolve(Response.json({ purchase, buyer_read_enabled:true }));
   staleRead.resolve(Response.json({ purchase: { ...purchase, purchase_order_id: "87654321" } }));
   const save = () => purchaseButton("保存采购关联");
   await waitFor(() => save() && !save().disabled, "purchase form unavailable after read");
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
+  flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
+  const buyerRead = await takePurchase("GET");
+  assert(buyerRead.path.includes("&evidence=buyer"), "buyer read scope");
+  buyerRead.resolve(Response.json({ revision:purchase.updated_at, reference:"match", cost:"different", domestic:"multiple",
+    tracking:["SF001","SF002"], net_cny:"10.00", refund_cny:"2.00", review:true }));
+  await waitFor(() => document.body.textContent.includes("包裹 2 · SF002"), "buyer parcel missing");
+  assert(document.body.textContent.includes("人工成本 冲突") && document.body.textContent.includes("已退 ¥2.00"),
+    "buyer conflict or refund missing");
   flushSync(() => save().click());
   const conflict = await takePurchase("POST");
   const submitted = JSON.parse(conflict.body);
-  assert(submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
+  assert(submitted.cost_cny === purchase.cost_cny && submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
   assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "",
     "compact purchase form must submit explicit forwarding fields");
   assert(submitted.updated_at === purchase.updated_at, "save did not send the full version");
