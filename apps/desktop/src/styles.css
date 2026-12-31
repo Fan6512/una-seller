@@ -339,8 +339,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .detail-eyebrow { color: var(--ui-muted); font-weight: 600; font-size: 12px; }
 .source-link {
   display: inline-flex;
-  min-height: 32px;
-  margin-top: 8px;
+  vertical-align: middle;
   align-items: center;
   gap: 6px;
   color: var(--ui-accent-text);

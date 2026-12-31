@@ -6,9 +6,9 @@ export function SourceProductHeading({title,converted}:{title:string;converted:b
   return <h2 className={converted ? undefined : "una-visually-hidden"}>{title}</h2>;
 }
 
-export default function SourceProductLink({url}:{url:string}) {
-  if (!/^https?:\/\//i.test(url)) return null;
+export default function SourceProductLink({url,label}:{url:string;label:string}) {
+  if (!/^https?:\/\//i.test(url)) return label;
   return <a href={url} title={url} target="_blank" rel="noopener noreferrer" className="source-link">
-    查看原商品 <Icon name="external" size={14}/>
+    {label} <Icon name="external" size={14}/>
   </a>;
 }

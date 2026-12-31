@@ -1332,16 +1332,16 @@ try {
 
   const showSource=(url,converted=false)=>flushSync(()=>root.render(React.createElement("div",null,
     React.createElement(SourceProductHeading,{title:"Original title",converted}),
-    React.createElement(SourceProductLink,{url}))));
+    React.createElement(SourceProductLink,{url,label:"Amazon · 美国站"}))));
   const sourceLink=()=>document.querySelector("a.source-link");
   showSource("https://example.invalid/item/1");
-  assert(sourceLink()?.href==="https://example.invalid/item/1" && sourceLink().target==="_blank" &&
+  assert(sourceLink()?.textContent.trim()==="Amazon · 美国站" && sourceLink().href==="https://example.invalid/item/1" && sourceLink().target==="_blank" &&
     sourceLink().relList.contains("noopener") && sourceLink().relList.contains("noreferrer"),"source link missing or unsafe");
   assert(document.querySelector("h2.una-visually-hidden"),"accessible source heading missing");
   showSource("https://example.invalid/item/2",true);
   assert(document.querySelectorAll("a.source-link").length===1 && sourceLink().href.endsWith("/item/2") &&
     document.querySelector("h2:not(.una-visually-hidden)"),"stale or duplicate original product link");
-  for(const url of ["","javascript:void(0)"]){showSource(url);assert(!sourceLink(),"invalid source link rendered")}
+  for(const url of ["","javascript:void(0)"]){showSource(url);assert(!sourceLink()&&document.body.textContent.includes("Amazon · 美国站"),"invalid link or missing site label")}
   // Real wall DOM and pointer lifecycle. Synthetic pointer capture is
   // explicitly shimmed here; actual geometry and React handlers are used.
   let wallImages,wallWrites=0,wallDisabled=false,setWallDisabled,setWallImages;

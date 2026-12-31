@@ -148,7 +148,9 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
       <div className="product-top">
         <ProductGallery key={product.id + ":" + product.last_collected_at} images={distinctGalleryImages(product.images)} title={product.title} />
         <div className="product-summary">
-          <p className="source-name">{siteName(product.source_platform, product.source_site)}</p>
+          <p className="source-name">
+            <SourceProductLink url={product.source_url} label={siteName(product.source_platform, product.source_site)}/>
+          </p>
           <SourceProductHeading title={product.title} converted={Boolean(product.own_product_id)} />
           <div className="product-price">{formatMoney(product.price, product.currency)}</div>
           {product.category && <p className="date-note">采集来源分类：{product.category}（仅供参考，非美客多正式类目）</p>}
@@ -156,8 +158,6 @@ function ProductDetail({ product, onDelete, deleting, deleteError, onDraftDirtyC
           <p className="date-note">最近更新 {formatDate(product.last_collected_at)}</p>
         </div>
       </div>
-
-      <SourceProductLink url={product.source_url}/>
 
       {product.own_product_id
         ? <p className="converted-draft-hint" role="status">此商品已移入产品箱，原工作稿停止编辑。请切换到「产品箱」继续修改商品。</p>
