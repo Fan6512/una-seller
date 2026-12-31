@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { useEffect, useRef, useState } from "react";
 import { Button, Select } from "./ui";
 import {
@@ -48,6 +49,7 @@ export function ClaimActions({ item, onBusyChange }: { item: AfterSalesItem; onB
 }
 
 function ClaimActionPanel({ item, onBusyChange }: { item: AfterSalesItem; onBusyChange?: (busy: boolean) => void }) {
+  const ask = useConfirmation(pendingKey(item));
   const key = pendingKey(item);
   const [pending, setPending] = useState(() => readPending(key));
   const [options, setOptions] = useState<ClaimActionOptions>();
@@ -134,7 +136,8 @@ function ClaimActionPanel({ item, onBusyChange }: { item: AfterSalesItem; onBusy
         : action === "partial_refund"
           ? `确认向买家提出部分退款方案：${offer?.percentage}%（${offer?.amount} ${options.currency_id}）？买家接受后才会实际退款。`
           : "确认通过索赔向买家执行全额退款？提交后将回查平台结果，不能重复提交。";
-      if (!window.confirm(confirmation)) return;
+      if (!await ask(confirmation, actionLabel(action), action !== "open_dispute")) return;
+      if (readPending(key) || options !== optionsRef.current) return;
       const intent: ClaimActionIntent = {
         request_id: crypto.randomUUID(), action,
         ...(offer ? { percentage: offer.percentage, amount: offer.amount, currency_id: options.currency_id } : {}),

@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import { listingTaskRefreshDecision } from "./productPaginationRules";
 import { ProductPagination,lastProductPageOffset,validProductTotal } from "./ProductPagination";
 import { resolvePublishedScope, visibleStoreMarkets } from "./storeSiteVisibility";
@@ -61,8 +62,15 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
   const draftGuard = usePublishedDraftGuard();
   const { hasUnsaved } = draftGuard;
   const [editing, setEditing] = useState<{ store: string; scope: string } | null>(null);
-  function allowDiscard() {
-    if (!draftGuard.allowDiscard()) return false;
+  async function openProduct(id: string) {
+    if (hasUnsaved() && !await draftGuard.confirmDiscard()) return;
+    onOpenOwnProduct(id, () => {
+      setEditing(null);
+      return draftGuard.discard();
+    });
+  }
+  async function allowDiscard() {
+    if (!await draftGuard.allowDiscard()) return false;
     setEditing(null);
     return true;
   }
@@ -110,7 +118,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
     </div>
     <StoreSitePreferenceStatus />
     {copyBatchEnabled&&copyTaskStore&&<CopyBatchActions store={copyTaskStore} disabled={installingUpdate||hasUnsaved()}
-      openProduct={id=>onOpenOwnProduct(id,allowDiscard)} storeLabel={id=>{
+      openProduct={openProduct} storeLabel={id=>{
         const item=stores?.find(entry=>entry.id===id);
         return item?toolbarStoreLabel(item):id;
       }}/>}
@@ -121,12 +129,12 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       <div className="published-top-filters">
         <DesktopToolbarScope visible={visible}>
         <label><span>店铺</span>
-          <Select className="published-scope-select" aria-label="刊登店铺" value={store.id} onChange={(event) => { if (allowDiscard()) { setStoreId(event.target.value); setScope(""); } }}>
+          <Select className="published-scope-select" aria-label="刊登店铺" value={store.id} onChange={async (event) => { const next = event.target.value; if (!hasUnsaved() || await allowDiscard()) { setStoreId(next); setScope(""); } }}>
             {stores?.map((item) => <option key={item.id} value={item.id}>{toolbarStoreLabel(item)}</option>)}
           </Select>
         </label>
         <label><span>站点</span>
-          <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={(event) => { if (allowDiscard()) setScope(event.target.value); }} disabled={markets.length === 0 && !pinnedMarket}>
+          <Select className="published-scope-select" aria-label="刊登站点和物流模式" value={scopeValue} onChange={async (event) => { const next = event.target.value; if (!hasUnsaved() || await allowDiscard()) setScope(next); }} disabled={markets.length === 0 && !pinnedMarket}>
             {pinnedMarket && <option value={scopeValue}>{marketplaceScopeLabel(pinnedMarket.site_id, pinnedMarket.logistic_type)} · 编辑中</option>}
             {markets.map((market) => {
               const value = market.site_id + ":" + market.logistic_type;
@@ -145,7 +153,7 @@ export default function PublishedListingsPage({ beginSync, installingUpdate, vis
       {scopeValue
         ? <ListingScope key={store.id + ":" + scopeValue + ":" + scopeSeller} store={store.id} storeLabel={toolbarStoreLabel(store)} scope={scopeValue}
             beginSync={beginSync} installingUpdate={installingUpdate} storePaused={store.operations_enabled===false} allowDiscard={allowDiscard}
-            onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} />
+            onDirtyChange={onDirtyChange} hasUnsaved={hasUnsaved} copyTaskStore={copyTaskStore} onOpenOwnProduct={openProduct} />
         : <div className="published-empty"><p>{verifiedMarkets.length ? "该店铺没有显示的站点，可在店铺管理中重新打开。" : "该店铺尚无已验证的站点，请检查站点关联。"}</p><Button size="compact" onClick={onOpenStoreSettings}>前往店铺管理</Button></div>}
       </div>
     </>}
@@ -158,9 +166,10 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
   scope: string;
   beginSync: BeginSync;
   installingUpdate: boolean;
-  allowDiscard: () => boolean;
+  allowDiscard: () => Promise<boolean>;
   hasUnsaved: () => boolean;
 }) {
+  const ask = useConfirmation();
   const [status, setStatus] = useState<ListingInitializationStatus | null>(null);
   const [expandedRun,setExpandedRun]=useState<string|null>(null);
   useEffect(()=>setExpandedRun(null),[scope]);
@@ -222,9 +231,9 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
 
   async function start() {
     if (store.operations_enabled===false || busy || !verified || active || needsReview || installingUpdate) return;
-    if (hasUnsaved() && !allowDiscard()) return;
-    if (status && !scopesChanged && !window.confirm("这将重新扫描当前店铺全部 " + markets.length +
-      " 个已验证站点/物流范围，并更新本地商品数据。已保存的商品不会删除。确认重新初始化全部站点吗？")) return;
+    if (hasUnsaved() && !await allowDiscard()) return;
+    if (status && !scopesChanged && !await ask("这将重新扫描当前店铺全部 " + markets.length +
+      " 个已验证站点/物流范围，并更新本地商品数据。已保存的商品不会删除。确认重新初始化全部站点吗？", "重新扫描")) return;
     const finish = beginSync();
     if (!finish) return;
     setBusy(true);
@@ -339,9 +348,10 @@ function ListingInitialization({ store, markets, scope, beginSync, installingUpd
 
 function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, storePaused, allowDiscard, onDirtyChange, hasUnsaved, copyTaskStore, onOpenOwnProduct }: {
   store: string; storeLabel: string; scope: string; beginSync: BeginSync; installingUpdate: boolean; storePaused:boolean;
-  allowDiscard: () => boolean; onDirtyChange: (dirty: boolean) => void; hasUnsaved: () => boolean;
-  copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string, guard:()=>boolean)=>void;
+  allowDiscard: () => Promise<boolean>; onDirtyChange: (dirty: boolean) => void; hasUnsaved: () => boolean;
+  copyTaskStore: CopyTaskStore; onOpenOwnProduct: (id:string)=>void;
 }) {
+  const ask = useConfirmation();
   const [offset, setOffset] = useState(0);
   const [searchDraft,setSearchDraft]=useState("");
   const [query,setQuery]=useState("");
@@ -472,9 +482,9 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     return () => controller.abort();
   }, [pagePath, revision, store]);
 
-  function submitSearch(value:string) {
+  async function submitSearch(value:string) {
     const next=value.trim();
-    if(Array.from(next).length>120||busy||!allowDiscard())return;
+    if(Array.from(next).length>120||busy||(hasUnsaved()&&!await allowDiscard()))return;
     setSearchDraft(next);
     searchActive.current=!!next;
     countRequested.current=true;
@@ -484,7 +494,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
 
   async function sync(restart = false, skip?: Review, retryReview?: Review) {
     if (storePaused || installingUpdate || active.current) return;
-    if (hasUnsaved() && !allowDiscard()) return;
+    if (hasUnsaved() && !await allowDiscard()) return;
     const finishSync = beginSync();
     if (!finishSync) return;
     active.current = true;
@@ -539,18 +549,18 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
       </button>}
       {task?.state === "needs_review" && task.review?.listing_id &&
         <button type="button" disabled={storePaused || installingUpdate || busy || reading || taskLoading || !!readError}
-          onClick={() => {
+          onClick={async () => {
             const current = task.review;
-            if (current && window.confirm("请先在 Mercado Libre 后台核实刊登 " + current.listing_id +
-              " 的归属或数据。此操作不会跳过商品，而是重新读取；若异常仍存在会再次暂停。确认已核实并重新读取吗？")) {
+            if (current && await ask("请先在 Mercado Libre 后台核实刊登 " + current.listing_id +
+              " 的归属或数据。此操作不会跳过商品，而是重新读取；若异常仍存在会再次暂停。确认已核实并重新读取吗？", "重新读取")) {
               void sync(false, undefined, current);
             }
           }}>重新读取此商品</button>}
       {task?.state === "needs_review" && task.review?.skippable && task.review.listing_id &&
         <button type="button" disabled={storePaused || installingUpdate || busy || reading || taskLoading || !!readError}
-          onClick={() => {
+          onClick={async () => {
             const current = task.review;
-            if (current && window.confirm("若刊登 " + current.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？")) {
+            if (current && await ask("若刊登 " + current.listing_id + " 复核后仍有格式异常，将记录跳过并继续。确认吗？", "跳过并继续")) {
               void sync(false, current);
             }
           }}>确认跳过并继续</button>}
@@ -589,7 +599,7 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     </div>
     {error && <p role="alert">{error}</p>}
     {readError && <p role="alert">{readError} <button type="button" disabled={busy || reading}
-      onClick={() => { if (hasUnsaved() && !allowDiscard()) return; setSelectedId(""); countRequested.current=true;setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
+      onClick={async () => { if (hasUnsaved() && !await allowDiscard()) return; setSelectedId(""); countRequested.current=true;setReading(true); setRevision((old) => old + 1); }}>重新读取商品列表</button></p>}
     <form className="published-browser-toolbar" onSubmit={e=>{e.preventDefault();submitSearch(searchDraft);}}>
       <label className="published-search"><span className="una-visually-hidden">搜索本站点全部已保存商品</span>
         <Input type="search" aria-label="搜索本站点全部商品" value={searchDraft} onChange={e=>setSearchDraft(e.target.value)} maxLength={120} placeholder="本站点 · 商品 ID / 标题 / SKU" title="完整商品 ID 优先查找；仅查 SKU 可输入 sku:商品规格码" /></label>
@@ -602,10 +612,10 @@ function ListingScope({ store, storeLabel, scope, beginSync, installingUpdate, s
     {!!page?.items.length && <PublishedListingView
       onUpdated={()=>{invalidateListingPages(store);setRevision(v=>v+1);}} key={pagePath} listingGrid={listingGrid} onGridChange={setListingGrid} items={page.items} selectedId={selectedId} onSelect={setSelectedId} mode={mode} onModeChange={setMode} site={site} logistic={logistic} store={store} storeLabel={storeLabel}
       copyTaskStore={copyTaskStore} onOpenOwnProduct={onOpenOwnProduct} copyDisabled={storePaused || installingUpdate || busy || reading || hasUnsaved()}
-      allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
+      hasUnsaved={hasUnsaved} allowDiscard={allowDiscard} onDirtyChange={onDirtyChange} selectionDisabled={busy || reading}
     />}
     {(offset>0||page?.items.length||total!==null)?<ProductPagination offset={offset} pageSize={pageSize} total={total}
       hasMore={!!page?.has_more} disabled={reading} refreshing={!!taskActive||!totalCurrent}
-      onChange={value=>{if(allowDiscard()){countRequested.current=true;setSelectedId("");setOffset(value);}}}/>:null}
+      onChange={async value=>{if(!hasUnsaved()||await allowDiscard()){countRequested.current=true;setSelectedId("");setOffset(value);}}}/>:null}
   </>;
 }

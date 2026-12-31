@@ -8,6 +8,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createServer } from "vite";
 
 const fixture = String.raw`
+import "/tests/fixtures/answerConfirmation.mjs";
 import React from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
@@ -369,7 +370,7 @@ const select = (name, value) => {
   field.value = value;
   flushSync(() => field.dispatchEvent(new Event("change", { bubbles: true })));
   assert(document.querySelector('select[aria-label="' + name + '"]') === field, "scope control remounted: " + name);
-  if (!modalOpen) assert(document.activeElement === field, "scope focus lost: " + name);
+  if (!modalOpen && !document.querySelector("dialog[open] .una-confirm-actions")) assert(document.activeElement === field, "scope focus lost: " + name);
 };
 const button = () => [...document.querySelectorAll("button")].find((item) => item.textContent === "同步订单");
 const refreshStoreStatus = () => [...document.querySelectorAll("button")]
@@ -1634,8 +1635,8 @@ try {
     editor.dispatchEvent(new Event("input", {bubbles: true}));
   });
   let prompts = 0;
-  const oldConfirm = window.confirm;
-  window.confirm = () => { prompts++; return false; };
+  const oldConfirm = window.answerConfirmation;
+  window.answerConfirmation = () => { prompts++; return false; };
   const listingStore = document.querySelector('select[aria-label="刊登店铺"]');
   const listingSite = document.querySelector('select[aria-label="刊登站点和物流模式"]');
   for (const control of [listingStore, listingSite]) {
@@ -1647,7 +1648,9 @@ try {
   }
   const initialStore = listingStore.value, initialSite = listingSite.value;
   select("刊登店铺", initialStore === "one" ? "two" : "one");
+  await waitFor(()=>prompts===1&&document.activeElement===listingStore,"store confirmation missing");
   select("刊登站点和物流模式", "MLB:fulfillment");
+  await waitFor(()=>prompts===2&&document.activeElement===listingSite,"site confirmation missing");
   assert(prompts === 2 && listingStore.value === initialStore && listingSite.value === initialSite &&
     editor.value === "Unsaved listing title", "cancelled listing change lost scope or draft");
   renderShell("published", false);
@@ -1665,7 +1668,7 @@ try {
   await new Promise(resolve => setTimeout(resolve, 30));
   assert(cloudSiteReads === 1 && document.querySelector("textarea.published-edit-textarea") === editor &&
     editor.value === "Unsaved listing title", "cloud update on focus discarded the active draft");
-  window.confirm = oldConfirm;
+  window.answerConfirmation = oldConfirm;
   siteSession++;
   cloudSiteUnavailable = true;
   renderShell("published", true);
@@ -1704,7 +1707,7 @@ try {
   flushSync(()=>toggles()[1].click());
   await waitFor(()=>operationWrites.length===1&&toggles()[1].getAttribute("aria-pressed")==="false","message setting not saved");
   assert(toggles()[0].getAttribute("aria-pressed")==="true"&&operationWrites[0].setting==="messages"&&stores[1].messages_enabled,"message switch changed other state");
-  const confirmOperation=window.confirm;window.confirm=()=>true;
+  const confirmOperation=window.answerConfirmation;window.answerConfirmation=()=>true;
   flushSync(()=>toggles()[0].click());
   await waitFor(()=>operationWrites.length===2&&toggles()[0].getAttribute("aria-pressed")==="false","whole store pause not saved");
   assert(toggles()[1].getAttribute("aria-pressed")==="false"&&stores[1].operations_enabled,"store pause affected other store or message selection");
@@ -1725,7 +1728,7 @@ try {
   assert(toggles()[3].getAttribute("aria-pressed")==="false","clearing read-only must not enable publication");
   flushSync(()=>toggles()[3].click());
   await waitFor(()=>operationWrites.length===8&&toggles()[3].getAttribute("aria-pressed")==="true","publication permission not restored");
-  window.confirm=confirmOperation;
+  window.answerConfirmation=confirmOperation;
   const siteButton = row => row.querySelector(".store-site-chip");
   holdSiteWrite = true;
   flushSync(() => siteButton(firstStoreRow).click());

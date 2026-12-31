@@ -4,36 +4,36 @@
 }
 
 .account-card {
-  margin: 0 0 18px;
-  padding: 22px 24px;
-  background: var(--ui-surface, #fff);
-  border: 1px solid var(--ui-outline, #e3e7ef);
+  margin: 0 0 12px;
+  padding: 16px 20px;
+  background: var(--ui-surface);
+  border: 1px solid var(--ui-outline);
   border-radius: 13px;
-  box-shadow: 0 2px 9px rgba(25, 32, 50, .025);
+  box-shadow: var(--ui-shadow-popover);
 }
 
 .account-card h2 {
   margin: 0 0 9px;
   font-size: 17px;
-  font-weight: 700;
+  font-weight: 600;
 }
 
 .account-help {
-  color: var(--ui-muted, #687586);
+  color: var(--ui-muted);
   font-size: 12px;
   line-height: 1.65;
   margin: 0 0 14px;
 }
 
 .account-help strong {
-  color: var(--ui-text, #1e293b);
+  color: var(--ui-text);
   font-weight: 600;
 }
 
 .account-form {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 15px 18px;
+  gap: 12px 16px;
 }
 
 .account-form label {
@@ -42,7 +42,7 @@
   gap: 7px;
   font-size: 12px;
   font-weight: 600;
-  color: var(--ui-text, #283348);
+  color: var(--ui-text);
   min-width: 0;
 }
 
@@ -79,8 +79,8 @@
   padding: 5px 10px;
   margin: 0 0 16px;
   border-radius: 7px;
-  background: var(--ui-elevated, #f2f5f9);
-  color: var(--ui-muted, #5c6b7c);
+  background: var(--ui-elevated);
+  color: var(--ui-muted);
   font-size: 12px;
 }
 
@@ -103,6 +103,16 @@
   .account-form { grid-template-columns: minmax(0, 1fr); }
 }
 
-.account-form select[multiple] {
-  height: 120px;
+.account-form .reminder-shops { grid-row:span 2; }
+.account-form select[multiple] { flex:1; min-height:120px; }
+.reminder-rule {
+  display:grid;
+  grid-template-columns:minmax(0,1fr) minmax(88px, 32%);
+  gap:10px;
+  align-items:end;
 }
+@media (max-width:720px) {
+  .account-form .reminder-shops { grid-row:auto; }
+}
+
+.reminder-rule :is(input,select) { min-width:0; min-height:38px; font-variant-numeric:tabular-nums; }

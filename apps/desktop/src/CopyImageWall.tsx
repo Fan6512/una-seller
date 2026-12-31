@@ -1,3 +1,4 @@
+import { useConfirmation } from "./uiInteractions";
 import {useEffect,useMemo,useRef,useState} from "react";
 import type {OwnProduct} from "./ownProducts";
 import {getAssetSignedRead,getCopyImageState,uploadCopyImage} from "./ownProducts";
@@ -37,6 +38,7 @@ function AssetPicture({slot,label,large,epoch}:{slot:CopyImageSlot;label:string;
 export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   product:OwnProduct;active:boolean;disabled:boolean;busy:boolean;onEdit:(edit:CopyImageEdit)=>Promise<CopyImageState>;
 }){
+  const ask = useConfirmation();
   const [state,setState]=useState<CopyImageState|null>(null);
   const [error,setError]=useState("");
   const [actionError,setActionError]=useState("");
@@ -172,14 +174,14 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
             {slots[index]?.can_retry&&<button type="button" disabled={blocked}
               onClick={()=>void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position})}>重试此图</button>}
             {chosenAsset&&slots[index]?.asset_id!==asset&&<button type="button" disabled={blocked}
-              aria-label={"替换第 "+(index+1)+" 张图片"} onClick={()=>{
-                if(!window.confirm("确认使用所选资产替换此图？原资产不会删除。"))return;
+              aria-label={"替换第 "+(index+1)+" 张图片"} onClick={async ()=>{
+                if(!await ask("确认使用所选资产替换此图？原资产不会删除。", "替换图片"))return;
                 saveGroup(slots.map((s,i)=>i===index?{asset_id:asset}:{position:s.position}));
               }}>替换此图</button>}
           </>,
         }}
         extraAction={<>{uniquePositions.length<slots.length&&<button type="button" disabled={blocked}
-          onClick={()=>{if(window.confirm("保留每组首次出现的图片，移除重复位置？原资产不会删除。"))setGroupPositions(uniquePositions);}}>清理重复图片（{slots.length-uniquePositions.length}）</button>}{assets.size>0&&<><select aria-label="选择已有图片资产" value={chosenAsset?asset:""} onChange={e=>setAsset(e.target.value)} disabled={blocked}>
+          onClick={async ()=>{if(await ask("保留每组首次出现的图片，移除重复位置？原资产不会删除。", "清理重复图片"))setGroupPositions(uniquePositions);}}>清理重复图片（{slots.length-uniquePositions.length}）</button>}{assets.size>0&&<><select aria-label="选择已有图片资产" value={chosenAsset?asset:""} onChange={e=>setAsset(e.target.value)} disabled={blocked}>
           <option value="">选择已有图片</option>
           {Array.from(assets).map(([id,slot])=><option key={id} value={id}>{assetLabel(slot)}</option>)}
         </select><button type="button" disabled={blocked||!chosenAsset||slots.length>=(groupKey?30:60)}
@@ -194,8 +196,8 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
       {!current.local_ready&&current.reasons.length>0&&<p>{current.reasons.map(imageReasonLabel).join(" · ")}</p>}
       {!current.review_confirmed&&reviewItems.length>0&&<details className="listing-fields-note"><summary>查看来源资料核实项</summary>
         <ul>{reviewItems.map((item,index)=><li key={index}>{JSON.stringify(item)}</li>)}</ul>
-        <button type="button" disabled={blocked} onClick={()=>{
-          if(window.confirm("确认已核实上述来源资料？此操作不会解除必填字段、图片或官方刊登限制。"))
+        <button type="button" disabled={blocked} onClick={async ()=>{
+          if(await ask("确认已核实上述来源资料？此操作不会解除必填字段、图片或官方刊登限制。", "核实资料"))
             void edit({expected_revision:current.revision,action:"confirm_review",variant_key:""});
         }}>确认已核实</button></details>}
     </>}
