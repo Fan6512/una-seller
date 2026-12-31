@@ -371,6 +371,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const reviewAbort = useRef<AbortController | null>(null);
   const purchaseRequest = useRef<AbortController | null>(null);
+  const [hxyEnabled, setHxyEnabled] = useState(false);
   const [buyerEnabled, setBuyerEnabled] = useState(false);
   const [purchaseReady, setPurchaseReady] = useState(false);
   const [purchaseReload, setPurchaseReload] = useState(0);
@@ -582,6 +583,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     void loadPurchase(target, purchaseSelectedId, controller.signal).then((value) => {
       if (controller.signal.aborted) return;
       setTrackingEnabled(value.tracking_purchase_enabled===true && !value.purchase?.purchase_order_id);
+      setHxyEnabled(value.hxy_enabled === true);
       setBuyerEnabled(value.buyer_read_enabled === true);
       setPurchase(value.purchase);
       setPurchaseNumber(value.purchase?.purchase_order_id ?? "");
@@ -1483,7 +1485,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
               {purchase && <p className="orders-purchase-state">已关联：{purchase.purchase_order_id || purchase.purchase_tracking_number}
                 {purchase.cost_cny !== null ? " · ¥" + purchase.cost_cny : " · 金额待补"}</p>}
               {purchaseReady && purchase && (purchaseRowScope ?? scope) && !purchaseBusy &&
-                <OrderEvidence key={purchase.updated_at} scope={(purchaseRowScope ?? scope)!} saved={purchase} enabled={buyerEnabled} />}
+                <OrderEvidence key={purchase.updated_at} scope={(purchaseRowScope ?? scope)!} saved={purchase} enabled={buyerEnabled} hxy={hxyEnabled} />}
               <div className="orders-purchase-actions">
                 <button type="button" className="orders-main-button"
                   disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || (trackingEnabled && !purchaseNumber ? !purchaseTracking.trim() || !purchaseCost.trim() : !/^\d{8,40}$/.test(purchaseNumber))}

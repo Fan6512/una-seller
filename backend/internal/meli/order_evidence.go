@@ -9,6 +9,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+func (s *Service) HXYEnabled() bool { return s.cfg.HXYTracking.Receipts != nil }
+func (s *Service) ReadHXY(ctx context.Context, owner, store string, scope OrderScope, id string) (procurement.TrackingReport, error) {
+	return s.cfg.HXYTracking.Read(ctx, func(ctx context.Context) (procurement.SalesLink, error) {
+		return s.salesLink(ctx, owner, store, scope, id)
+	})
+}
+
 func (s *Service) BuyerReadEnabled() bool { return s.cfg.BuyerReader != nil }
 
 // Recheck current Core scope, mapping uniqueness, order and manual revisions

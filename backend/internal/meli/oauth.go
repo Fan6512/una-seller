@@ -33,6 +33,7 @@ var ErrSellerOwned = errors.New("seller account already belongs to another user"
 var ErrStoreNotFound = errors.New("store not found")
 
 type Config struct {
+	HXYTracking                       procurement.HXYTracking
 	BuyerReader                       procurement.BuyerReader
 	StoreUnbindEnabled                bool // Off until archive cleanup and all consumer gates are approved.
 	ClientID                          string
