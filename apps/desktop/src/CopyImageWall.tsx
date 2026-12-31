@@ -159,9 +159,12 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
     {loading&&!current&&<p role="status">读取图片槽位…</p>}
     {current&&<>
       <ListingGalleryWall key={JSON.stringify([groupKey,current?.revision])} images={placeholders}
-        onApply={blocked||slots.length>=(groupKey?30:60)?undefined:file=>{
+        onApply={blocked||slots.length>=(groupKey?30:60)?undefined:async file=>{
           const target=groupKey?(groups.find(v=>v.variant_id===groupKey)?.seller_sku||"所选 SKU"):"商品图片";
-          if(!window.confirm("上传 PNG 副本并追加到「"+target+"」？原图会保留。"))return false;
+          if(!await ask("上传 PNG 副本并追加到「"+target+"」？原图会保留。","添加到商品"))return false;
+          const now=latest.current;
+          if(!alive.current||!now.active||now.disabled||now.busy||now.product.id!==product.id||
+            now.groupKey!==groupKey||now.current?.revision!==current?.revision||uploadRequest.current)return false;
           void addLocalFile(file);
           return true;
         }} onChange={()=>{}} active={active} disabled={blocked}

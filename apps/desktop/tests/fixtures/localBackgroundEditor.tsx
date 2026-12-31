@@ -124,7 +124,7 @@ async function run(){
   click("本地背景去除");choose(file);await wait(()=>canvas("原图预览"),"managed source");
   click("分析背景");await wait(()=>canvas("背景去除预览"),"managed analysis");
   click("生成 PNG 副本");await wait(link,"managed PNG");
-  const output=await readResult();click("添加到商品");
+  const output=await readResult();click("添加到商品");await wait(()=>!document.querySelector("dialog[open]"),"close after adding");
   assert(!document.querySelector("dialog[open]")&&applied?.type==="image/png"&&applied.size===output.b.size,"managed output");
   const after=new Uint8Array(await file.arrayBuffer());assert(original.length===after.length&&original.every((v,i)=>v===after[i]),"original file changed");
   assert(network===0&&JSON.stringify(store.getSnapshot())===before,"network or product draft changed");

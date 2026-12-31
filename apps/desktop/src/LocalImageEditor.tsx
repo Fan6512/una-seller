@@ -18,7 +18,7 @@ function parseForm(f:Form):Edit {
   return {...f,x:number(f.x),y:number(f.y),cropW:number(f.cropW),cropH:number(f.cropH),width:number(f.width),height:number(f.height)};
 }
 
-export default function LocalImageEditor({onApply}:{onApply?:(file:File)=>boolean}) {
+export default function LocalImageEditor({onApply}:{onApply?:(file:File)=>boolean|Promise<boolean>}) {
   const trigger=useRef<HTMLButtonElement>(null);
   const [open,setOpen]=useState(false),[error,setError]=useState("");
   return <><Button ref={trigger} size="compact" variant="secondary" onClick={()=>{setError("");setOpen(true);}}>本地图片编辑</Button>
@@ -26,7 +26,7 @@ export default function LocalImageEditor({onApply}:{onApply?:(file:File)=>boolea
     {open&&<Editor onApply={onApply} trigger={trigger} onClose={()=>setOpen(false)} onUnavailable={()=>{setOpen(false);setError("无法打开本地图片编辑器。");}}/>}</>;
 }
 
-function Editor({onApply,trigger,onClose,onUnavailable}:{onApply?:(file:File)=>boolean;trigger:RefObject<HTMLButtonElement|null>;onClose:()=>void;onUnavailable:()=>void}) {
+function Editor({onApply,trigger,onClose,onUnavailable}:{onApply?:(file:File)=>boolean|Promise<boolean>;trigger:RefObject<HTMLButtonElement|null>;onClose:()=>void;onUnavailable:()=>void}) {
   const [source,setSource]=useState<ImageBitmap|null>(null),[loading,setLoading]=useState(false),[error,setError]=useState("");
   const [dirty,setDirty]=useState(false),[confirm,setConfirm]=useState(false);
   const alive=useRef(true), active=useRef<ImageBitmap|null>(null), reading=useRef(false);
@@ -60,7 +60,7 @@ function Editor({onApply,trigger,onClose,onUnavailable}:{onApply?:(file:File)=>b
   </Dialog>;
 }
 
-function Studio({onApply,onClose,bitmap,disabled,onDirty}:{onApply?:(file:File)=>boolean;onClose:()=>void;bitmap:ImageBitmap;disabled:boolean;onDirty:(value:boolean)=>void}) {
+function Studio({onApply,onClose,bitmap,disabled,onDirty}:{onApply?:(file:File)=>boolean|Promise<boolean>;onClose:()=>void;bitmap:ImageBitmap;disabled:boolean;onDirty:(value:boolean)=>void}) {
   const base=original(bitmap);
   const [h,setH]=useState<History>(()=>({past:[],current:base,future:[]}));
   const [form,setForm]=useState(()=>editForm(base));
@@ -137,8 +137,8 @@ function Studio({onApply,onClose,bitmap,disabled,onDirty}:{onApply?:(file:File)=
     <div className="local-image-toolbar">
       {!candidate||compare?<Button size="compact" disabled={compare||pending||!!issue||!!paintFault||busy} loading={busy} onClick={()=>void encode()}>生成 PNG 副本</Button>:
         <a href={candidate.url} download={candidate.name} onClick={e=>{if(disabled)e.preventDefault();}}>下载 PNG 副本</a>}
-        {candidate&&!compare&&!disabled&&!pending&&!paintFault&&!issue&&onApply&&<Button size="compact" disabled={busy} onClick={()=>{
-          if(onApply(new File([candidate.blob],candidate.name,{type:"image/png"})))onClose();
+        {candidate&&!compare&&!disabled&&!pending&&!paintFault&&!issue&&onApply&&<Button size="compact" disabled={busy} onClick={async ()=>{
+          if(await onApply(new File([candidate.blob],candidate.name,{type:"image/png"})))onClose();
         }}>添加到商品</Button>}
       <small role="status">{busy?"正在处理本地图片；修改参数会作废旧结果。":compare?"当前查看原图；切回编辑结果后可导出。":pending?"参数尚未应用到预览。":candidate?"副本已生成，可下载到本机。":"仅导出本地副本，不替换图库图片。"}</small>
     </div>

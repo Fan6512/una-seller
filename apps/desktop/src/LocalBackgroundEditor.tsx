@@ -6,7 +6,7 @@ import { analyzeBackground, decodeBackground, encodeBackground, limits, renderBa
   sampleCorner, type Background, type Corner, type Pixels, type Selection } from "./localBackground";
 import "./localBackgroundEditor.css";
 
-export default function LocalBackgroundEditor({onApply}:{onApply?:(file:File)=>boolean}){
+export default function LocalBackgroundEditor({onApply}:{onApply?:(file:File)=>boolean|Promise<boolean>}){
   const trigger=useRef<HTMLButtonElement>(null);
   const [open,setOpen]=useState(false),[fault,setFault]=useState("");
   return <><Button ref={trigger} variant="secondary" size="compact" onClick={()=>{setFault("");setOpen(true);}}>本地背景去除</Button>
@@ -14,7 +14,7 @@ export default function LocalBackgroundEditor({onApply}:{onApply?:(file:File)=>b
     {open&&<BackgroundSession onApply={onApply} trigger={trigger} close={()=>setOpen(false)} unavailable={()=>{setOpen(false);setFault("无法打开本地背景处理窗口。");}}/>}</>;
 }
 
-function BackgroundSession({onApply,trigger,close,unavailable}:{onApply?:(file:File)=>boolean;trigger:RefObject<HTMLButtonElement|null>;close:()=>void;unavailable:()=>void}){
+function BackgroundSession({onApply,trigger,close,unavailable}:{onApply?:(file:File)=>boolean|Promise<boolean>;trigger:RefObject<HTMLButtonElement|null>;close:()=>void;unavailable:()=>void}){
   const busy=useSyncExternalStore(subscribeImageProcessing,imageProcessing);
   const reading=useRef(false),epoch=useRef(0),url=useRef<string|null>(null),originalCanvas=useRef<HTMLCanvasElement>(null),resultCanvas=useRef<HTMLCanvasElement>(null);
   const [source,setSource]=useState<Pixels|null>(null),[corner,setCorner]=useState<Corner>("tl"),[tolerance,setTolerance]=useState("12");
@@ -98,8 +98,8 @@ function BackgroundSession({onApply,trigger,close,unavailable}:{onApply?:(file:F
             <Button size="compact" variant="secondary" disabled={busy||!sample||!validThreshold} onClick={()=>void analyze()}>分析背景</Button>
             {!download?<Button size="compact" disabled={busy||!selection?.removed||!selection?.remaining||!!paintError} onClick={()=>void generate()}>生成 PNG 副本</Button>
               :<a href={download.url} download={download.name} onClick={e=>{if(showConfirm)e.preventDefault();}}>下载 PNG 副本</a>}
-        {download&&!showConfirm&&!paintError&&onApply&&<Button size="compact" disabled={busy} onClick={()=>{
-          if(onApply(new File([download.blob],download.name,{type:"image/png"})))close();
+        {download&&!showConfirm&&!paintError&&onApply&&<Button size="compact" disabled={busy} onClick={async ()=>{
+          if(await onApply(new File([download.blob],download.name,{type:"image/png"})))close();
         }}>添加到商品</Button>}
           </div>
           {selection&&<p role="status">{!selection.remaining?"未保留可见主体，请减小容差或换角落。":

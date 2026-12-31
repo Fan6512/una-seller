@@ -46,7 +46,7 @@ function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:
 
 export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed,onApply}:{
   images:CollectionImage[];onChange:(next:CollectionImage[])=>void;disabled:boolean;active:boolean;
-  onApply?:(file:File)=>boolean;extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
+  onApply?:(file:File)=>boolean|Promise<boolean>;extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
 }) {
   const wall=useRef<HTMLDivElement>(null);
   const gesture=useRef<Gesture|null>(null);
