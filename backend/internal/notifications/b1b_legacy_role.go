@@ -28,10 +28,15 @@ func b1bCheckLegacyRole(ctx context.Context, tx pgx.Tx, role string) error {
 			'app.meli_notification_jobs'::regclass,
 			'app.meli_notification_cooldowns'::regclass,
 			'app.meli_order_discovery'::regclass,
+			'app.meli_missed_feed_replay'::regclass,
+			'app.meli_order_read_coordination'::regclass,
 			'app.wh_b1b_global'::regclass,
 			'app.wh_b1b_bucket'::regclass,
 			'app.wh_b1b_bucket_version'::regclass,
-			'app.wh_b1b_proof'::regclass]) AS oid
+			'app.wh_b1b_proof'::regclass,
+			'app.wh_b1b_app_config'::regclass,
+			'app.wh_b1b_intent'::regclass,
+			'app.wh_b1b_intent_waiter'::regclass]) AS oid
 	)
 	SELECT NOT EXISTS (SELECT 1 FROM legacy)
 		OR EXISTS (

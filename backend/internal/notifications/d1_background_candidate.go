@@ -127,7 +127,7 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 			return result, errors.New("missed feed offset requires operator review")
 		}
 	}
-	pageKey := fmt.Sprintf("%s:%d:%d", topic, result.Offset, revision)
+	pageKey := fmt.Sprintf("%s:%d:%d:%d:%x", topic, result.Offset, revision, binding.AuthRevision, sha256.Sum256(raw))
 	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "replay",
 		Operation: "replay:" + topic + ":" + credentialStoreID, PageKey: pageKey, Window: 2 * time.Second})
 	if err != nil {
@@ -242,9 +242,10 @@ func (p PostgresInbox) D1ReplayMissedFeedPage(ctx context.Context, appID, topic,
 		}
 		return b1bFinalizeIntentTx(ctx, tx, appID, intent.Token, intent.Epoch, "DONE")
 	})
-	if exec.Err != nil {
-		_ = p.D1IntentAbort(ctx, appID, intent.Token, intent.Epoch)
-		return result, exec.Err
+	if err := d1PageExecutionError(exec, func() error {
+		return p.D1IntentAbort(ctx, appID, intent.Token, intent.Epoch)
+	}); err != nil {
+		return result, err
 	}
 	result.NextOffset, result.Records, result.CycleComplete = next, len(events), complete
 	return result, nil
@@ -356,7 +357,7 @@ func (p PostgresInbox) d1InitializeDiscovery(ctx context.Context, appID string) 
 		}
 		return nil
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (d1DiscoveryCursor, error) {
@@ -426,8 +427,8 @@ func (p PostgresInbox) d1ReserveDiscovery(ctx context.Context, appID string) (d1
 			c.StoreID, c.OwnerID, c.ParentID, appID, c.Site, c.Logistic, c.ChildID, c.revision, auth).
 			Scan(&c.from, &c.to, &c.offset, &c.ids, &c.count, &c.more, &c.revision)
 	})
-	if exec.Err != nil {
-		return c, exec.Err
+	if err := d1ExecutionError(exec); err != nil {
+		return d1DiscoveryCursor{}, err
 	}
 	return c, nil
 }
@@ -489,7 +490,7 @@ func (p PostgresInbox) d1DiscoveryAdvance(ctx context.Context, appID string, c d
 		}
 		return nil
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 // D1DiscoverySweep is the isolated discovery writer. Uncovered IDs are admitted
@@ -529,7 +530,7 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 	key := sha256.Sum256([]byte("discovery:" + c.Site + ":" + c.Logistic + ":" + c.to.UTC().Format(time.RFC3339Nano)))
 	eventKey := hex.EncodeToString(key[:])
 	intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "discovery",
-		Operation: "discovery:" + c.StoreID, PageKey: d1DiscoveryKey(c.discoveryCursor), Window: 2 * time.Second})
+		Operation: d1DiscoveryKey(c.discoveryCursor), PageKey: fmt.Sprintf("%s:%d:%d:%d", d1DiscoveryKey(c.discoveryCursor), c.offset, c.revision, c.authRevision), Window: 2 * time.Second})
 	if err != nil {
 		return err
 	}
@@ -660,9 +661,10 @@ func (p PostgresInbox) D1DiscoverySweep(ctx context.Context, appID string, searc
 		}
 		return b1bFinalizeIntentTx(ctx, tx, appID, intent.Token, intent.Epoch, "DONE")
 	})
-	if exec.Err != nil {
-		_ = p.D1IntentAbort(ctx, appID, intent.Token, intent.Epoch)
-		return exec.Err
+	if err := d1PageExecutionError(exec, func() error {
+		return p.D1IntentAbort(ctx, appID, intent.Token, intent.Epoch)
+	}); err != nil {
+		return err
 	}
 	return nil
 }
@@ -695,7 +697,7 @@ func (p PostgresInbox) d1DiscoveryRewind(ctx context.Context, appID string, c d1
 		}
 		return nil
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 // D1CompensationSweep admits known-resource compensation through the same
@@ -786,7 +788,7 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 		event := Event{ApplicationID: appID, UserID: c.user, Topic: c.topic, ResourceID: c.resource,
 			Key: hex.EncodeToString(key[:]), ReceivedAt: now}
 		intent, err := p.D1IntentRegister(ctx, d1IntentRequest{AppID: appID, Owner: "compensation",
-			Operation: "compensation:" + c.topic + ":" + c.resource, PageKey: c.topic + ":" + c.resource,
+			Operation: "compensation:" + c.scope.storeID + ":" + c.topic + ":" + c.resource, PageKey: event.Key,
 			Window: 2 * time.Second})
 		if err != nil {
 			if errors.Is(err, ErrD1IntentBusy) || errors.Is(err, ErrD1IntentConflict) {
@@ -863,15 +865,16 @@ func (p PostgresInbox) D1CompensationSweep(ctx context.Context, appID string) er
 			}
 			return b1bFinalizeIntentTx(ctx, tx, appID, intent.Token, intent.Epoch, "DONE")
 		})
-		if exec.Err != nil {
-			_ = p.D1IntentAbort(ctx, appID, intent.Token, intent.Epoch)
-			if errors.Is(exec.Err, ErrScope) || errors.Is(exec.Err, ErrScopeUnavailable) {
+		if err := d1PageExecutionError(exec, func() error {
+			return p.D1IntentAbort(ctx, appID, intent.Token, intent.Epoch)
+		}); err != nil {
+			if errors.Is(err, ErrScope) || errors.Is(err, ErrScopeUnavailable) {
 				continue
 			}
-			if errors.Is(exec.Err, ErrCapacity) || errors.Is(exec.Err, ErrD1Water) {
+			if errors.Is(err, ErrCapacity) || errors.Is(err, ErrD1Water) {
 				return nil
 			}
-			return exec.Err
+			return err
 		}
 	}
 	return nil

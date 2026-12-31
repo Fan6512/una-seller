@@ -28,6 +28,7 @@ const (
 )
 
 var (
+	ErrD1OutcomeUnknown = errors.New("D1 transaction outcome or intent cleanup unconfirmed")
 	ErrD1IntentBusy     = errors.New("D1 background intent is already active")
 	ErrD1IntentYield    = errors.New("D1 realtime write yields to active background intent")
 	ErrD1AppGuardBusy   = errors.New("D1 application guard is busy")
@@ -35,6 +36,30 @@ var (
 	ErrD1IntentExpired  = errors.New("D1 background intent deadline expired")
 	ErrD1Water          = fmt.Errorf("%w: App32 background water level", ErrCapacity)
 )
+
+// A joined rollback error can contain a retryable business cause. Never
+// let an unconfirmed transaction cross an error-only boundary as that cause.
+func d1ExecutionError(exec B1BExecution) error {
+	switch exec.State {
+	case B1BCommitted:
+		return nil
+	case B1BConfirmedRollback:
+		return exec.Err
+	default:
+		return ErrD1OutcomeUnknown
+	}
+}
+
+// Abort only after a confirmed rollback; an uncertain outcome must retain
+// its original intent for fenced recovery/expiry, not release it to retries.
+func d1PageExecutionError(exec B1BExecution, abort func() error) error {
+	if exec.State == B1BConfirmedRollback {
+		if err := abort(); err != nil {
+			return ErrD1OutcomeUnknown
+		}
+	}
+	return d1ExecutionError(exec)
+}
 
 type d1LockMode uint8
 
@@ -238,10 +263,13 @@ func d1LockCooldown(ctx context.Context, tx pgx.Tx, storeID, ownerID, parentID, 
 	return nil
 }
 
-func d1AddResourcePlan(plan *d1LockPlan, scope B1BScope, topic, resourceID string) {
-	key := "receipt:" + scope.StoreID + ":" + scope.OwnerID + ":" + scope.ParentID + ":" +
+func d1ResourceKey(scope B1BScope, topic, resourceID string) string {
+	return "receipt:" + scope.StoreID + ":" + scope.OwnerID + ":" + scope.ParentID + ":" +
 		scope.ApplicationID + ":" + topic + ":" + resourceID
-	plan.add(b1bRankResource, key, d1LockExclusive)
+}
+
+func d1AddResourcePlan(plan *d1LockPlan, scope B1BScope, topic, resourceID string) {
+	plan.add(b1bRankResource, d1ResourceKey(scope, topic, resourceID), d1LockExclusive)
 }
 
 func d1LockResource(ctx context.Context, tx pgx.Tx, scope B1BScope, topic, resourceID string) error {
@@ -431,8 +459,8 @@ func d1AdvanceAuthRevision(ctx context.Context, p PostgresInbox, storeID string,
 		}
 		return err
 	})
-	if exec.Err != nil {
-		return 0, exec.Err
+	if err := d1ExecutionError(exec); err != nil {
+		return 0, err
 	}
 	return out, nil
 }
@@ -481,7 +509,8 @@ type d1Intent struct {
 }
 
 func d1ValidateIntentRequest(req d1IntentRequest) (time.Duration, error) {
-	if !idPattern.MatchString(req.AppID) || req.Owner == "" || req.Operation == "" {
+	if !idPattern.MatchString(req.AppID) || (req.Owner != "replay" && req.Owner != "discovery" && req.Owner != "compensation") ||
+		len(req.Operation) == 0 || len(req.Operation) > 256 || len(req.PageKey) == 0 || len(req.PageKey) > 512 {
 		return 0, ErrB1BInvalidInput
 	}
 	w := req.Window
@@ -500,12 +529,16 @@ func d1ValidateIntentRequest(req d1IntentRequest) (time.Duration, error) {
 // the database clock before a new epoch/token may be registered.
 func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest) (d1Intent, error) {
 	var out d1Intent
+	var deferred bool
 	window, err := d1ValidateIntentRequest(req)
 	if err != nil {
 		return out, err
 	}
 	exec := b1bRun(ctx, p.DB, func(tx pgx.Tx) error {
 		if err := b1bLockWriter(ctx, tx); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `SET LOCAL synchronous_commit=on`); err != nil {
 			return err
 		}
 		cfg, err := d1LoadAppConfig(ctx, tx, req.AppID)
@@ -524,9 +557,14 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 		var token *string
 		var deadline *time.Time
 		var cfgVersion int64
-		if err := tx.QueryRow(ctx, `SELECT state,epoch,token::text,deadline,config_version
-			FROM app.wh_b1b_intent WHERE application_id=$1 FOR UPDATE`, req.AppID).
-			Scan(&state, &epoch, &token, &deadline, &cfgVersion); err != nil {
+		var owner, operation string
+		if err := tx.QueryRow(ctx, `SELECT state,epoch,token::text,deadline,config_version,owner,operation
+			FROM app.wh_b1b_intent WHERE application_id=$1 FOR UPDATE NOWAIT`, req.AppID).
+			Scan(&state, &epoch, &token, &deadline, &cfgVersion, &owner, &operation); err != nil {
+			var pgErr *pgconn.PgError
+			if errors.As(err, &pgErr) && pgErr.Code == "55P03" {
+				return ErrD1IntentBusy
+			}
 			return err
 		}
 		var active bool
@@ -534,8 +572,20 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 			state, deadline).Scan(&active); err != nil {
 			return err
 		}
-		if active {
+		// An executing operation cannot reserve a second turn, even with a different page.
+		if active && owner == req.Owner && operation == req.Operation {
 			return ErrD1IntentBusy
+		}
+		// Commit the waiting observation even when another intent is active.
+		// A busy caller must release its connection; it retries from its
+		// existing durable page/cursor rather than parking a DB transaction.
+		winner, err := d1RegisterEligibility(ctx, tx, req, cfg.Version)
+		if err != nil {
+			return err
+		}
+		if active || !winner {
+			deferred = true
+			return nil
 		}
 		if state == "PENDING" || state == "EXECUTING" {
 			// Expired by DB clock: recover before registering a new epoch.
@@ -557,11 +607,20 @@ func (p PostgresInbox) D1IntentRegister(ctx context.Context, req d1IntentRequest
 			Scan(&out.Token, &out.Epoch, &out.State, &out.ConfigVersion, &out.CreatedAt, &out.Deadline); err != nil {
 			return ErrD1IntentConflict
 		}
+		// Grant consumes this observation, so a subsequent eligible page
+		// joins the back of the waiting set instead of preserving old age.
+		if _, err := tx.Exec(ctx, `DELETE FROM app.wh_b1b_intent_waiter
+			WHERE application_id=$1 AND owner=$2 AND operation=$3`, req.AppID, req.Owner, req.Operation); err != nil {
+			return err
+		}
 		out.AppID = req.AppID
 		return nil
 	})
-	if exec.Err != nil {
-		return d1Intent{}, exec.Err
+	if err := d1ExecutionError(exec); err != nil {
+		return d1Intent{}, err
+	}
+	if deferred {
+		return d1Intent{}, ErrD1IntentBusy
 	}
 	return out, nil
 }
@@ -701,7 +760,7 @@ func (p PostgresInbox) D1IntentAbort(ctx context.Context, appID, token string, e
 			appID, token, epoch)
 		return err
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 // D1IntentRecover runs bounded control-plane recovery: expired active intents
@@ -720,7 +779,7 @@ func (p PostgresInbox) D1IntentRecover(ctx context.Context, appID string) error 
 			WHERE application_id=$1`, appID)
 		return err
 	})
-	return exec.Err
+	return d1ExecutionError(exec)
 }
 
 // b1bGuardAppShared is used by realtime transactions that actually change A.

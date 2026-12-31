@@ -121,6 +121,7 @@ jobs:
             echo "WH-PERF-01A extended round=$round 12 traffic + 3 diagnostic cases PASS; no skips"
           done
       - name: Run R1-R8 commercial and bounded-wait closure rounds
+        id: closure
         run: |
           set -euo pipefail
           closure_failed=0
@@ -205,6 +206,22 @@ jobs:
           done
           test "$closure_failed" -eq 0
           echo "WH-PERF-01A closure 3 rounds, 4 commercial + 12 burst + 4 contract + 3 contention + 2 readback + 1 late-generation per round PASS; no skips"
+      - name: Preserve R1-R8 logs on failure
+        if: ${{ failure() && steps.closure.outcome == 'failure' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: wh-perf-r1-r8-failure-${{ github.sha }}-attempt-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/wh-perf-01a-TestPerformanceWaitGateContract-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestNotificationPostgresPerformanceCommercial-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestNotificationPostgresPerformanceBurst-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestNotificationPostgresPerformanceCommercialScope-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestNotificationPostgresPerformanceContention-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestNotificationPostgresPerformanceReadback-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestPerformanceWaitGateBoundaries-*.log
+            ${{ runner.temp }}/wh-perf-01a-TestNotificationPostgresPerformanceLateGeneration-*.log
+          if-no-files-found: warn
+          retention-days: 30
       - name: Run U4.4 open_r100_d50 A/B isolated experiment
         run: |
           set -euo pipefail
