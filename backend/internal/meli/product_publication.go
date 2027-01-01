@@ -1905,6 +1905,10 @@ type reviewedUploads struct {
 }
 
 func (s *Service) acceptReviewedUploads(ctx context.Context, r reviewedUploads) error {
+	return s.reviewPictureSet(ctx, r, nil)
+}
+
+func (s *Service) reviewPictureSet(ctx context.Context, r reviewedUploads, g *pictureGrant) error {
 	tx, err := s.db.Begin(ctx)
 	if err != nil {
 		return err
@@ -1971,6 +1975,24 @@ func (s *Service) acceptReviewedUploads(ctx context.Context, r reviewedUploads) 
 	if len(groups[""]) == 0 {
 		return ErrPublicationNotReady
 	}
+	if f.Variants != nil && len(*f.Variants) > 0 {
+		if f.VariantIdentityVersion != 1 || len(groups) != len(*f.Variants)+1 {
+			return ErrPublicationNotReady
+		}
+		for _, v := range *f.Variants {
+			if _, exists := groups[v.VariantID]; v.VariantID == "" || !exists {
+				return ErrPublicationNotReady
+			}
+		}
+	}
+	if g != nil {
+		if err = g.lock(ctx, tx, r, groups, managed); err != nil {
+			return err
+		}
+		if g.id == "" || g.next != "" {
+			return tx.Commit(ctx)
+		}
+	}
 	pictures := publicationPictures{}
 	used := map[string]bool{}
 	for key, sources := range groups {
@@ -1991,13 +2013,7 @@ func (s *Service) acceptReviewedUploads(ctx context.Context, r reviewedUploads) 
 	if f.Variants == nil || len(*f.Variants) == 0 {
 		pictures[publication.SingleKey] = pictures[""]
 	} else {
-		if f.VariantIdentityVersion != 1 || len(groups) != len(*f.Variants)+1 {
-			return ErrPublicationNotReady
-		}
 		for _, v := range *f.Variants {
-			if v.VariantID == "" {
-				return ErrPublicationNotReady
-			}
 			if len(pictures[v.VariantID]) == 0 {
 				pictures[v.VariantID] = pictures[""]
 			}

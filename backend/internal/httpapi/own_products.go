@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"github.com/jackc/pgx/v5/pgconn"
 )
@@ -260,7 +261,7 @@ func (a collectionAPI) approveCollection(w http.ResponseWriter, r *http.Request,
 	}
 }
 
-func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFunc {
+func (a collectionAPI) productPublication(service *meli.Service, assets *media.AssetService) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), 50*time.Second)
 		defer cancel()
@@ -316,7 +317,15 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 				writeError(w, 503, "刊登记录暂不可用")
 				return
 			}
-			writeJSON(w, 200, map[string]any{"targets": targets, "records": records})
+			var pictures []meli.PictureTarget
+			if assets != nil {
+				pictures, err = service.PictureTargets(ctx, owner, p)
+				if err != nil {
+					writeError(w, 503, "图片授权暂不可用")
+					return
+				}
+			}
+			writeJSON(w, 200, map[string]any{"targets": targets, "records": records, "picture_targets": pictures})
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
@@ -325,6 +334,34 @@ func (a collectionAPI) productPublication(service *meli.Service) http.HandlerFun
 		}
 		if !strings.HasPrefix(strings.ToLower(r.Header.Get("Content-Type")), "application/json") {
 			writeError(w, 415, "expected application/json")
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/publication/pictures") {
+			var upload struct {
+				Grant    string `json:"grant_id"`
+				Revision int64  `json:"expected_revision"`
+				Confirm  string `json:"confirm"`
+			}
+			dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 2048))
+			dec.DisallowUnknownFields()
+			if dec.Decode(&upload) != nil || dec.Decode(new(any)) != io.EOF || !collections.ValidUserID(upload.Grant) || upload.Confirm != "upload" {
+				writeError(w, 400, "请确认上传已审批的商品图片")
+				return
+			}
+			if assets == nil || upload.Revision != p.Revision {
+				writeError(w, 409, "图片服务不可用或商品版本已变化")
+				return
+			}
+			err = service.UploadApprovedPictures(ctx, owner, p.ID, upload.Grant, p.Revision, assets.PublicationOriginal)
+			if errors.Is(err, meli.ErrPublicationReadback) {
+				writeError(w, 409, "图片上传结果待核实，禁止重复上传")
+				return
+			}
+			if err != nil {
+				writeError(w, 409, "未完成图片上传，请核对授权、原图及商品版本")
+				return
+			}
+			writeJSON(w, 200, map[string]bool{"ready": true})
 			return
 		}
 		var input struct {

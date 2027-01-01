@@ -22,7 +22,7 @@ const button=text=>[...document.querySelectorAll("button")].find(b=>b.textConten
 const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"MLB",logistic_type:"remote",state:"confirmed_not_created",scope_current:true,submitted_at:"2026-11-21T00:00:00Z",platform_http_status:400,platform_error_code:"body.required_fields"}];
 let historyCalls=[], failHistory=false;
 let batchRetry,progressReads=0;
-let posts=0,reads=0,pending=false,manualExercise=false;
+let uploads=0,posts=0,reads=0,pending=false,manualExercise=false;
 const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
 const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
 window.answerConfirmation=()=>true;
@@ -55,8 +55,15 @@ window.fetch=async(url,opt={})=>{
   return Response.json({records:params.get("q")?[]:records.map(r=>({...r,product_id:"p",product_title:second?"Next":"Sample",product_revision:2,...(second?{platform_http_status:429,state:"pending_verify"}:{})})),more:!second});
  }
  if(String(url).endsWith("/api/v1/products/p"))return Response.json(product);
+ if(String(url).endsWith("/api/v1/products/p/publication/pictures")){
+   const body=JSON.parse(opt.body);
+   assert(opt.method==="POST"&&body.grant_id==="approved"&&body.expected_revision===product.revision&&body.confirm==="upload"&&Object.keys(body).length===3,"unsafe picture upload");
+   uploads++;
+   return Response.json({ready:true});
+ }
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST")throw Error("unexpected direct create");
+ if(!uploads)return Response.json({targets:[],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:false}]});
  reads++;
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
  return Response.json({targets:[target],records:pending?[...records,{request_id:"unknown-mx",store_id:"one",store_name:"Shop",site_id:"MLM",logistic_type:"remote",state:"pending_verify",scope_current:true,submitted_at:"2026-11-22T00:00:00Z"}]:records});
@@ -109,6 +116,16 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  manualExercise=true;
  flushSync(()=>root.render(React.createElement(ProductPublication,{key:"manual",product,disabled:false})));
  flushSync(()=>button("准备刊登").click());
+ const pictureButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent.includes("上传已审批图片"));
+ await wait(()=>pictureButton()&&!pictureButton().disabled,"picture grant missing");
+ window.answerConfirmation=()=>false;
+ flushSync(()=>pictureButton().click());
+ await new Promise(r=>setTimeout(r,40));
+ assert(uploads===0&&posts===0,"cancel uploaded");
+ window.answerConfirmation=()=>true;
+ flushSync(()=>pictureButton().click());
+ await wait(()=>uploads===1&&document.body.textContent.includes("图片已就绪")&&!pictureButton(),"upload not reflected");
+ assert(posts===0,"upload created a listing");
  const strategy=()=>[...document.querySelectorAll("select")].find(x=>[...x.options].some(y=>y.value==="platform_auto"));
  await wait(()=>button("确认刊登")?.disabled&&strategy()?.value==="","initial cloud read guessed title policy");
  assert(posts===0&&document.body.textContent.includes("正在读取云端标题偏好"),"initial loading not explained");
