@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"github.com/Fan6512/una-seller/backend/internal/collections"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"image"
 	"image/png"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -25,7 +27,7 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 	}
 	var count atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		count.Add(1)
+		ordinal := count.Add(1)
 		if req.URL.Path != "/pictures/items/upload" || req.Method != "POST" || req.Header.Get("Authorization") != "Bearer synthetic_old_access" {
 			t.Error("wrong dispatch")
 			w.WriteHeader(400)
@@ -45,22 +47,31 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 			w.WriteHeader(502)
 			return
 		}
-		io.WriteString(w, `{"id":"photo-red"}`)
+		id := "photo-red"
+		if ordinal > 1 {
+			id = "photo-blue"
+		}
+		io.WriteString(w, `{"id":"`+id+`"}`)
 	}))
 	defer server.Close()
 	oldURL, oldClient := s.apiURL, s.client
 	defer func() { s.apiURL, s.client = oldURL, oldClient; s.cfg.PictureUploadsEnabled = false }()
 	s.apiURL, s.client = server.URL, server.Client()
-	var source string
-	for k := range r.bySource {
-		source = k
+	assets := map[string]string{}
+	for source, id := range r.bySource {
+		asset := source
+		if !collections.ValidUserID(source) {
+			if id == "photo-red" {
+				asset = "33333333-3333-4333-8333-333333333333"
+			} else {
+				asset = "44444444-4444-4444-8444-444444444444"
+			}
+		}
+		assets[source] = asset
 	}
-	asset := source
-	if !collections.ValidUserID(source) {
-		asset = "33333333-3333-4333-8333-333333333333"
-	}
+	remaining := remainingPictureAssets(assets, nil)
 	var grant string
-	g := pictureGrant{assets: map[string]string{source: asset}}
+	g := pictureGrant{assets: assets}
 	if err := s.reviewPictureSet(ctx, r, &g); err != nil {
 		t.Fatal("approval", err)
 	}
@@ -77,7 +88,7 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 		}
 	}()
 	read := func(_ context.Context, owner, id string) ([]byte, error) {
-		if id != asset || owner != r.owner {
+		if !slices.Contains(remaining, id) || owner != r.owner {
 			t.Fatal("asset scope")
 		}
 		return buf.Bytes(), nil
@@ -94,11 +105,32 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 	if list, e := s.PictureTargets(ctx, r.owner, p); e != nil || len(list) != 1 || list[0].Pending {
 		t.Fatal(list, e)
 	}
+	err = s.UploadApprovedPictures(ctx, r.owner, r.product, grant, r.revision, func(context.Context, string, string) ([]byte, error) {
+		return make([]byte, publication.MaxPictureBytes+1), nil
+	})
+	if !errors.Is(err, publication.ErrPictureTooLarge) || count.Load() != 0 {
+		t.Fatal("oversized bytes crossed dispatch boundary", err)
+	}
 	err = send()
+	if !unknown && len(remaining) > 1 {
+		if !errors.Is(err, ErrMoreApprovedPictures) || count.Load() != 1 {
+			t.Fatal("first step", err, count.Load())
+		}
+		var receipts int
+		var idle bool
+		if e := db.QueryRow(ctx, "SELECT (SELECT count(*) FROM jsonb_object_keys(receipts)), pending_asset IS NULL FROM app.cbt_picture_grants WHERE id=$1", grant).Scan(&receipts, &idle); e != nil || receipts != 1 || !idle {
+			t.Fatal("partial receipt", e, receipts, idle)
+		}
+		err = send()
+	}
 	if (unknown && !errors.Is(err, ErrPublicationReadback)) || (!unknown && err != nil) {
 		t.Fatal("dispatch", err)
 	}
-	if send() == nil || count.Load() != 1 {
+	expected := int32(len(remaining))
+	if unknown {
+		expected = 1
+	}
+	if send() == nil || count.Load() != expected {
 		t.Fatal("duplicate upload", count.Load())
 	}
 	list, e := s.PictureTargets(ctx, r.owner, p)
@@ -139,7 +171,7 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 		t.Fatal("missing renewed approval", e)
 	}
 	grant = list[0].ID
-	if e = send(); e != nil || count.Load() != 1 {
+	if e = send(); e != nil || count.Load() != expected {
 		t.Fatal("renewal repeated upload", count.Load(), e)
 	}
 }
@@ -152,5 +184,12 @@ func TestDuplicateOriginalInPictureGroup(t *testing.T) {
 	}
 	if e := g.lock(context.Background(), nil, reviewedUploads{}, map[string][]string{"": {"a"}, "sku": {"b"}}, false); e != nil {
 		t.Fatal("cross-group reuse", e)
+	}
+}
+
+func TestRemainingPictureAssetsAreUniqueAndOrdered(t *testing.T) {
+	got := remainingPictureAssets(map[string]string{"a": "2", "b": "2", "c": "3", "d": "1", "e": "4"}, map[string]string{"3": "photo-c"})
+	if !slices.Equal(got, []string{"1", "2", "4"}) {
+		t.Fatal(got)
 	}
 }

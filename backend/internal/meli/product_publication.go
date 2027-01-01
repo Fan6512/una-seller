@@ -1949,6 +1949,9 @@ func (s *Service) reviewPictureSet(ctx context.Context, r reviewedUploads, g *pi
 		if e != nil {
 			return e
 		}
+		if state.Revision == r.revision && slices.Contains(state.Reasons, "image_too_large") {
+			return publication.ErrPictureTooLarge
+		}
 		if !state.LocalReady || state.Revision != r.revision {
 			return ErrPublicationNotReady
 		}

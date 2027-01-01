@@ -22,6 +22,7 @@ type CopyImageSlot struct {
 	ErrorCode  string  `json:"error_code"`
 	Attempts   int     `json:"attempts"`
 	CanRetry   bool    `json:"can_retry"`
+	AssetBytes int     `json:"asset_bytes,omitempty"`
 }
 
 // LocalReady is eligibility for the next publication-preparation step,
@@ -84,9 +85,10 @@ func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product s
 	var archived bool
 	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,t.review,t.copy_reviewed_revision,t.publication_blocked,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('variant_key',r.variant_key,'position',r.position,'state',r.state,
- 'asset_id',r.asset_id,'error_code',r.copy_error_code,'attempts',r.copy_attempts,
+ 'asset_id',r.asset_id,'asset_bytes',COALESCE(a.byte_size,0),'error_code',r.copy_error_code,'attempts',r.copy_attempts,
  'can_retry',r.state='failed' AND r.source_url IS NOT NULL) ORDER BY r.variant_key,r.position)
- FROM app.media_refs r WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
+ FROM app.media_refs r LEFT JOIN app.media_assets a ON a.owner_user_id=r.owner_user_id AND a.id=r.asset_id
+ WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
  FROM app.own_products p JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
  WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'`, owner, product).
 		Scan(&archived, &out.Revision, &rawFields, &out.Review, &reviewed, &out.PublicationBlocked, &rawSlots)
@@ -169,8 +171,12 @@ func copyImageReadiness(f ListingFields, slots []CopyImageSlot, reviewConfirmed 
 		reasons = append(reasons, "sku_price_or_stock_missing")
 	}
 	imagesReady := true
+	oversized := false
 	seenAssets := map[[2]string]bool{}
 	for _, slot := range slots {
+		if slot.AssetBytes > publication.MaxPictureBytes {
+			oversized = true
+		}
 		if slot.AssetID != nil {
 			key := [2]string{slot.VariantKey, strings.ToLower(*slot.AssetID)}
 			if seenAssets[key] {
@@ -190,6 +196,9 @@ func copyImageReadiness(f ListingFields, slots []CopyImageSlot, reviewConfirmed 
 		if count == 0 {
 			imagesReady = false
 		}
+	}
+	if oversized {
+		reasons = append(reasons, "image_too_large")
 	}
 	if !imagesReady {
 		reasons = append(reasons, "images_not_ready")

@@ -3,8 +3,11 @@ package media
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
+	"hash/crc32"
 	"image"
 	"image/jpeg"
 	"image/png"
@@ -51,5 +54,34 @@ func TestInspectOriginal(t *testing.T) {
 	}
 	if _, err := OriginalObjectKey("../other", string(bytes.Repeat([]byte("a"), 64))); !errors.Is(err, ErrInvalidOriginal) {
 		t.Fatalf("invalid owner accepted: %v", err)
+	}
+}
+
+func TestPublicationPictureByteBoundary(t *testing.T) {
+	var small bytes.Buffer
+	if err := png.Encode(&small, image.NewRGBA(image.Rect(0, 0, 5, 5))); err != nil {
+		t.Fatal(err)
+	}
+	for _, size := range []int{6 << 20, publication.MaxPictureBytes, publication.MaxPictureBytes + 1} {
+		n := size - small.Len() - 12
+		// Insert a well-formed, ignorable PNG ancillary chunk directly before IEND.
+		chunk := make([]byte, n+12)
+		binary.BigEndian.PutUint32(chunk[:4], uint32(n))
+		copy(chunk[4:8], "prIv")
+		binary.BigEndian.PutUint32(chunk[len(chunk)-4:], crc32.ChecksumIEEE(chunk[4:len(chunk)-4]))
+		data := append([]byte(nil), small.Bytes()[:small.Len()-12]...)
+		data = append(data, chunk...)
+		data = append(data, small.Bytes()[small.Len()-12:]...)
+		meta, raw, err := InspectPublicationOriginal(bytes.NewReader(data))
+		if size > publication.MaxPictureBytes {
+			if !errors.Is(err, publication.ErrPictureTooLarge) {
+				t.Fatalf("publication: size=%d err=%v", size, err)
+			}
+			if _, _, err = InspectOriginal(bytes.NewReader(data)); err != nil {
+				t.Fatalf("private original rejected: %v", err)
+			}
+		} else if err != nil || meta.ByteSize != size || !bytes.Equal(raw, data) {
+			t.Fatalf("publication: size=%d err=%v", size, err)
+		}
 	}
 }

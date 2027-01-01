@@ -13,6 +13,7 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
@@ -353,6 +354,14 @@ func (a collectionAPI) productPublication(service *meli.Service, assets *media.A
 				return
 			}
 			err = service.UploadApprovedPictures(ctx, owner, p.ID, upload.Grant, p.Revision, assets.PublicationOriginal)
+			if errors.Is(err, meli.ErrMoreApprovedPictures) {
+				writeJSON(w, 200, map[string]bool{"ready": false, "more": true})
+				return
+			}
+			if errors.Is(err, publication.ErrPictureTooLarge) {
+				writeError(w, 422, "单张刊登图片不能超过 10 MB；请在图片页替换后重新审批。")
+				return
+			}
 			if errors.Is(err, meli.ErrPublicationReadback) {
 				writeError(w, 409, "图片上传结果待核实，禁止重复上传")
 				return

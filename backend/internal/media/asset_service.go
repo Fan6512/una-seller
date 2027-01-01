@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -119,8 +120,11 @@ func (s *AssetService) PublicationOriginal(ctx context.Context, owner, assetID s
 		return nil, ErrOriginalStorage
 	}
 	defer body.Close()
-	meta, data, err := InspectOriginal(io.LimitReader(body, (5<<20)+1))
-	if err != nil || len(data) > 5<<20 || meta.SHA256 != digest {
+	meta, data, err := InspectPublicationOriginal(body)
+	if errors.Is(err, publication.ErrPictureTooLarge) {
+		return nil, err
+	}
+	if err != nil || meta.SHA256 != digest {
 		return nil, ErrOriginalMismatch
 	}
 	return data, nil

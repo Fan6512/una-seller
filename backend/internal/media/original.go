@@ -11,6 +11,8 @@ import (
 	_ "image/png"
 	"io"
 	"regexp"
+
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 )
 
 const (
@@ -36,6 +38,22 @@ func InspectOriginal(r io.Reader) (Original, []byte, error) {
 	if err != nil {
 		return Original{}, nil, err
 	}
+	return inspectOriginalBytes(data)
+}
+
+// InspectPublicationOriginal stops at the platform limit without changing stored originals.
+func InspectPublicationOriginal(r io.Reader) (Original, []byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, publication.MaxPictureBytes+1))
+	if err != nil {
+		return Original{}, nil, err
+	}
+	if len(data) > publication.MaxPictureBytes {
+		return Original{}, nil, publication.ErrPictureTooLarge
+	}
+	return inspectOriginalBytes(data)
+}
+
+func inspectOriginalBytes(data []byte) (Original, []byte, error) {
 	if len(data) == 0 || len(data) > MaxOriginalBytes {
 		return Original{}, nil, ErrInvalidOriginal
 	}

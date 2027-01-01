@@ -21,6 +21,7 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/media"
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 	"github.com/Fan6512/una-seller/backend/internal/notifications"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/Fan6512/una-seller/backend/migrations"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
@@ -201,7 +202,10 @@ func main() {
 		}
 		ctx, stop := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer stop()
-		if meliService.RegisterPictureApproval(ctx, a, assets) != nil {
+		if err := meliService.RegisterPictureApproval(ctx, a, assets); err != nil {
+			if errors.Is(err, publication.ErrPictureTooLarge) {
+				log.Fatal("商品图片超过 10 MB；请替换原图后重新审批")
+			}
 			log.Fatal("cannot confirm picture approval; check the original scope before retrying")
 		}
 		log.Print("picture approval saved; no platform upload performed")

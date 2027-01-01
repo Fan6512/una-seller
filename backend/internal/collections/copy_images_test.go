@@ -1,6 +1,7 @@
 package collections
 
 import (
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"slices"
 	"testing"
 )
@@ -13,7 +14,7 @@ func TestCopyImageLocalReadiness(t *testing.T) {
 		CategoryID: "CBT123", SellerSKU: "base", WeightG: "100", LengthCM: "5", WidthCM: "5", HeightCM: "5",
 		TargetNetProceedsUSD: &net, AvailableQuantity: &qty,
 	}
-	ready := []CopyImageSlot{{Position: 0, State: "ready", AssetID: &id}}
+	ready := []CopyImageSlot{{Position: 0, State: "ready", AssetID: &id, AssetBytes: publication.MaxPictureBytes}}
 	if reasons := copyImageReadiness(f, ready, true); len(reasons) != 0 {
 		t.Fatalf("valid zero inventory draft: %v", reasons)
 	}
@@ -24,6 +25,7 @@ func TestCopyImageLocalReadiness(t *testing.T) {
 		review bool
 		reason string
 	}{
+		{"oversize original", func(*ListingFields) {}, []CopyImageSlot{{Position: 0, State: "ready", AssetID: &id, AssetBytes: publication.MaxPictureBytes + 1}}, true, "image_too_large"},
 		{"missing main", func(*ListingFields) {}, nil, true, "images_not_ready"},
 		{"pending", func(*ListingFields) {}, []CopyImageSlot{{Position: 0, State: "pending"}}, true, "images_not_ready"},
 		{"gap", func(*ListingFields) {}, []CopyImageSlot{{Position: 1, State: "ready", AssetID: &id}}, true, "images_not_ready"},

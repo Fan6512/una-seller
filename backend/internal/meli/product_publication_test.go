@@ -427,7 +427,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal("invalid receipt accepted")
 					}
 				}
-				if managed || scenario.name == "queue_collected" {
+				if managed || variantImages || scenario.name == "queue_collected" {
 					testPictureGrant(t, s, db, receipt, true)
 					testPictureGrant(t, s, db, receipt, false)
 				} else if e := s.acceptReviewedUploads(ctx, receipt); e != nil {

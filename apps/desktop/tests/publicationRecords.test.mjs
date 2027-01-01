@@ -18,3 +18,19 @@ test("same store history does not release another site's uncertain request",()=>
  assert.match(receive,/setRecords\(history\?\?\[\]\)/);
  assert.doesNotMatch(receive,/setUncertainTargets/);
 });
+test("bounded approved pictures continue only after one confirmed receipt",async()=>{
+  const {sendApprovedPictureSteps:run}=await import("../src/approvedPictureSteps.ts");
+  const active=new AbortController();
+  let calls=0; const progress=[];
+  assert.equal(await run(3,active.signal,async()=>++calls<3?{ready:false,more:true}:{ready:true},n=>progress.push(n)),true);
+  assert.deepEqual(progress,[1,2]); assert.equal(calls,3);
+  calls=0;
+  assert.equal(await run(3,active.signal,async()=>{calls++;return {ready:false}},()=>{}),false);
+  assert.equal(calls,1); calls=0;
+  await assert.rejects(run(3,active.signal,async()=>{calls++;throw new Error("unknown")},()=>{}),/unknown/);
+  assert.equal(calls,1);calls=0;
+  await assert.rejects(run(3,active.signal,async()=>{calls++;return {ready:false,more:true}},()=>active.abort()),{name:"AbortError"});
+  assert.equal(calls,1);calls=0;
+  assert.equal(await run(2,new AbortController().signal,async()=>{calls++;return {ready:false,more:true}},()=>{}),false);
+  assert.equal(calls,2);
+});

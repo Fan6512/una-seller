@@ -12,6 +12,7 @@ import { isStoreSiteVisible } from "./storeSiteVisibility";
 import SourceProductLink from "./SourceProductMaterials";
 import { marketplaceSiteLabel, siteName } from "./marketplaceLabels";
 import { PublicationOwner,publicationReceipts } from "./publicationReceipts";
+import { sendApprovedPictureSteps } from "./approvedPictureSteps";
 import { authLifetime } from "./auth";
 import { editCopyImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
@@ -667,16 +668,26 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     }).finally(()=>{if(!controller.signal.aborted)setLoading(false);});
     return ()=>controller.abort();
   },[product.id,product.managed_copy_images,open,refresh]);
+  const uploadScope=useRef<AbortController|null>(null);
+  useLayoutEffect(()=>{
+    const ctl=new AbortController(); uploadScope.current=ctl;
+    return ()=>ctl.abort();
+  },[product.id,product.revision,open,suspended]);
   const upload=async(g:PictureTarget)=>{
+    const page=uploadScope.current?.signal;
+    if(!page||page.aborted||suspended||g.pending)return;
     const life=authLifetime();
-    if(!await ask("将当前版本的已审批图片上传到 "+g.store_name+" · "+marketplaceSiteLabel(g.site_id)+"？上传后仍需单独确认刊登。","上传商品图片")||life.aborted)return;
+    if(!await ask("将当前版本的已审批图片上传到 "+g.store_name+" · "+marketplaceSiteLabel(g.site_id)+"？上传后仍需单独确认刊登。","上传商品图片")||life.aborted||page.aborted)return;
     if(onMutation&&!onMutation(true))return;
     setBusy(true);setPictureMessage("");setLoadMessage("");
     try{
-      const result=await uploadPublicationPictures(product.id,product.revision,g.id,AbortSignal.any([life,AbortSignal.timeout(55000)]));
-      if(!life.aborted)setPictureMessage(result.ready?"图片已就绪，请选择刊登目标。":"图片状态待核实。");
+      const signal=AbortSignal.any([life,page]);
+      const ready=await sendApprovedPictureSteps(g.remaining,signal,
+        ()=>uploadPublicationPictures(product.id,product.revision,g.id,AbortSignal.any([signal,AbortSignal.timeout(55000)])),
+        count=>setPictureMessage("已确认 "+count+" 张，正在继续。"));
+      if(!signal.aborted)setPictureMessage(ready?"图片已就绪，请选择刊登目标。":"图片状态待核实，请刷新。");
     }catch(e){
-      if(!life.aborted)setPictureMessage(e instanceof Error?e.message:"上传结果待核实，请刷新。");
+      if(!life.aborted&&!page.aborted)setPictureMessage(e instanceof Error?e.message:"上传结果待核实，请刷新。");
     }finally{
       if(!life.aborted)setRefresh(n=>n+1);
       setBusy(false);onMutation?.(false);

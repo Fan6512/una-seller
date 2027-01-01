@@ -6,26 +6,32 @@ import (
 	"encoding/json"
 	"errors"
 	"mime/multipart"
+	"sort"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/collections"
 	"github.com/Fan6512/una-seller/backend/internal/media"
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/jackc/pgx/v5"
 )
 
+var ErrMoreApprovedPictures = errors.New("more approved pictures remain")
+
 type PictureTarget struct {
-	ID      string `json:"id"`
-	Store   string `json:"store_id"`
-	Name    string `json:"store_name"`
-	Site    string `json:"site_id"`
-	Pending bool   `json:"pending"`
+	ID        string `json:"id"`
+	Store     string `json:"store_id"`
+	Name      string `json:"store_name"`
+	Site      string `json:"site_id"`
+	Pending   bool   `json:"pending"`
+	Remaining int    `json:"remaining"`
 }
 
 func (s *Service) PictureTargets(ctx context.Context, owner string, p collections.OwnProduct) ([]PictureTarget, error) {
 	if !s.cfg.PictureUploadsEnabled {
 		return nil, nil
 	}
-	rows, err := s.db.Query(ctx, `SELECT g.id::text,g.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),g.site_id,g.pending_asset IS NOT NULL
+	rows, err := s.db.Query(ctx, `SELECT g.id::text,g.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),g.site_id,g.pending_asset IS NOT NULL,
+ (SELECT count(DISTINCT a.value) FROM jsonb_each_text(g.assets) a WHERE NOT (g.receipts ? a.value))
  FROM app.cbt_picture_grants g JOIN app.meli_store_connections c ON c.id=g.store_id AND c.owner_user_id=g.owner_user_id
  WHERE g.owner_user_id=$1 AND g.own_product_id=$2 AND g.product_revision=$3 AND g.completed_at IS NULL
  AND (g.pending_asset IS NOT NULL OR g.approved_until>clock_timestamp()) AND c.status='connected' AND c.unbound_at IS NULL AND c.seller_id=g.parent_seller_id
@@ -73,7 +79,10 @@ func (s *Service) RegisterPictureApproval(ctx context.Context, a PictureApproval
 			}
 			g.assets[source] = source
 		} else {
-			if original.SHA256 == "" || len(original.Data) > 5<<20 {
+			if len(original.Data) > publication.MaxPictureBytes {
+				return publication.ErrPictureTooLarge
+			}
+			if original.SHA256 == "" {
 				return ErrPublicationNotReady
 			}
 			id, err := assets.UploadOriginal(ctx, a.Owner, original.SHA256, bytes.NewReader(original.Data))
@@ -174,12 +183,14 @@ func (s *Service) UploadApprovedPictures(ctx context.Context, owner, product, id
 	if err != nil {
 		return err
 	}
-	for _, asset := range g.assets {
-		if g.receipts[asset] != "" {
-			continue
-		}
+	pending := remainingPictureAssets(g.assets, g.receipts)
+	if len(pending) > 0 {
+		asset := pending[0]
 		data, err := read(ctx, owner, asset)
-		if err != nil || len(data) > 5<<20 {
+		if errors.Is(err, publication.ErrPictureTooLarge) || len(data) > publication.MaxPictureBytes {
+			return publication.ErrPictureTooLarge
+		}
+		if err != nil {
 			return ErrPublicationNotReady
 		}
 		meta, _, err := media.InspectOriginal(bytes.NewReader(data))
@@ -226,7 +237,25 @@ func (s *Service) UploadApprovedPictures(ctx context.Context, owner, product, id
 			return sendErr
 		}
 		g.receipts[asset] = pic
+		// One upstream POST per confirmed HTTP request. Persisted receipts,
+		// not an in-memory cursor, determine the next step after a reload.
+		if len(pending) > 1 {
+			return ErrMoreApprovedPictures
+		}
 	}
 	g.next = ""
 	return s.reviewPictureSet(ctx, r, &g)
+}
+
+func remainingPictureAssets(assets, receipts map[string]string) []string {
+	seen := make(map[string]bool)
+	var remaining []string
+	for _, id := range assets {
+		if !seen[id] && receipts[id] == "" {
+			remaining = append(remaining, id)
+			seen[id] = true
+		}
+	}
+	sort.Strings(remaining)
+	return remaining
 }
