@@ -15,7 +15,7 @@ jobs:
       matrix:
         include:
           - pr: 400
-            sha: '1ab391322be71c73fca6acb00da17a4d23bfac0c'
+            sha: 'eed3e634192d5076d74eb944d87cf7ef17433f10'
             tests: 'DuplicateOriginalInPictureGroup|ProductPublicationPostgresHTTP'
           - pr: 401
             sha: '2c477da8aad74de79a1f13c1f67eaf32f4986fe2'
@@ -84,3 +84,6 @@ jobs:
       - if: matrix.pr == 401
         working-directory: apps/desktop
         run: node --test tests/collectionPublicationUi.test.mjs
+      - if: matrix.pr == 400
+        working-directory: apps/desktop
+        run: node --experimental-strip-types --test tests/publicationRecords.test.mjs
