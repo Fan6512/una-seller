@@ -113,7 +113,7 @@ const pendingSiteUPs = `ARRAY(SELECT DISTINCT e->>'up' FROM jsonb_array_elements
 const retrySiteEligible = `a.state='pending_verify' AND a.released_at IS NULL AND a.site_errors<>'{}'::jsonb
  AND p.archived_at IS NULL AND p.revision=a.product_revision
  AND cardinality(` + pendingSiteUPs + `)=0
- AND EXISTS (SELECT FROM app.cbt_publication_inputs t WHERE t.owner_user_id=a.owner_user_id AND t.store_id=a.store_id
+ AND EXISTS (SELECT FROM app.cbt_reviewed_publication_inputs t WHERE t.owner_user_id=a.owner_user_id AND t.store_id=a.store_id
  AND t.own_product_id=a.own_product_id AND t.product_revision=a.product_revision AND t.site_id=a.site_id
  AND t.parent_seller_id=a.parent_seller_id AND t.site_seller_id=a.site_seller_id AND t.approved_until>now())
  AND NOT EXISTS (SELECT FROM jsonb_object_keys(a.site_errors) f(up) WHERE NOT EXISTS (

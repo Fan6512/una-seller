@@ -326,12 +326,34 @@ VALUES($1::uuid,$2,'connected',$3,$3,clock_timestamp()+interval '1 hour',$4::jso
 	if b := balances["sku-2"]; len(balances) != 1 || b.required != 5 || b.available == nil || *b.available != 0 {
 		t.Fatal("order demand or zero stock lost")
 	}
-	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET refresh_lock=gen_random_uuid() WHERE id=$1", storeID)
-	must(err)
+	// A claimed refresh is temporarily unreadable. Only the actual
+	// successful owner+lease CAS (synthetic tokens here) can preserve
+	// the same authorization generation. A naked old fixture clear
+	// without a valid lease is deliberately no longer a same-grant event.
+	var refreshLease string
+	must(db.QueryRow(ctx, `UPDATE app.meli_store_connections SET refresh_lock=gen_random_uuid(),
+        refresh_lease_until=clock_timestamp()+interval '30 seconds' WHERE id=$1 RETURNING refresh_lock::text`, storeID).Scan(&refreshLease))
 	_, err = repo.readOrderStock(ctx, owner, scope)
 	expect(err, ErrNotFound)
-	_, err = db.Exec(ctx, "UPDATE app.meli_store_connections SET refresh_lock=NULL WHERE id=$1", storeID)
+	tag, err := db.Exec(ctx, `UPDATE app.meli_store_connections SET access_token_ciphertext=$1,refresh_token_ciphertext=$2,
+       access_token_expires_at=clock_timestamp()+interval '1 hour',status='connected',
+       refresh_lock=NULL,refresh_lease_until=NULL,procurement_generation=NULL
+       WHERE id=$3::uuid AND owner_user_id=$4::uuid AND refresh_lock=$5::uuid AND status='connected'`,
+		[]byte("synthetic-renewed-access"), []byte("synthetic-renewed-refresh"), storeID, owner, refreshLease)
 	must(err)
+	if tag.RowsAffected() != 1 {
+		t.Fatal("successful refresh fixture did not finish exact lease")
+	}
+	beforeRefreshGeneration := generation
+	readGeneration()
+	if generation != beforeRefreshGeneration {
+		t.Fatal("valid same-grant refresh invalidated confirmed mapping")
+	}
+	balances, err = repo.readOrderStock(ctx, owner, scope)
+	must(err)
+	if balances["sku-2"].required != 5 {
+		t.Fatal("same-grant refresh lost mapped order demand")
+	}
 	_, err = repo.readOrderStock(ctx, other, scope)
 	expect(err, ErrNotFound)
 	for _, bad := range []orderStockScope{

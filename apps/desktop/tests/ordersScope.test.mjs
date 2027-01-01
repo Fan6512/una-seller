@@ -744,16 +744,57 @@ try {
   const purchase = { order_id: "102", purchase_order_id: "12345678", cost_cny: "16",
     source: "manual", warehouse_address: "", purchase_tracking_number: "",
     updated_at: "2026-11-20T00:00:00.123456Z" };
-  currentRead.resolve(Response.json({ purchase }));
+  const sourcing = {supplier:"测试供应商",offer_url:"https://detail.1688.com/offer/123.html",freight_cny:"2",dispatched:false,updated_at:purchase.updated_at};
+  const fillPurchase = (name, value) => flushSync(() => {
+    const input = document.querySelector('.orders-purchase-modal input[aria-label="'+name+'"]');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, value);
+    input.dispatchEvent(new Event("input", {bubbles:true}));
+  });
+  currentRead.resolve(Response.json({ sourcing, purchase:{...purchase, purchase_tracking_number:"SF001"}, buyer_read_enabled:true, hxy_enabled:true }));
   staleRead.resolve(Response.json({ purchase: { ...purchase, purchase_order_id: "87654321" } }));
   const save = () => purchaseButton("保存采购关联");
   await waitFor(() => save() && !save().disabled, "purchase form unavailable after read");
+  const modal = document.querySelector(".orders-purchase-modal");
+  assert(modal.textContent.includes("整单采购 · 已采购") && modal.textContent.includes("Color:Red") &&
+    modal.textContent.includes("采购 1 件") && modal.querySelector('[aria-label="供应商"]').value === sourcing.supplier, "purchase context missing");
+  fillPurchase("国内运费", "16.01");
+  flushSync(() => save().click());
+  await waitFor(() => modal.textContent.includes("不能超过采购总价"), "overstated freight accepted");
+  assert(!purchaseRequests.length, "invalid freight sent");
+  fillPurchase("国内运费", "1.20");
+  fillPurchase("国内采购运单号", "SF123");
+  flushSync(() => modal.querySelector('input[type="checkbox"]').click());
+  fillPurchase("1688 采购订单号", "12345679");
+  assert(!modal.querySelector('input[type="checkbox"]').checked, "dispatch confirmation followed a different buyer order");
+  fillPurchase("1688 采购订单号", purchase.purchase_order_id);
+  flushSync(() => modal.querySelector('input[type="checkbox"]').click());
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
+  flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
+  const buyerRead = await takePurchase("GET");
+  assert(buyerRead.path.includes("&evidence=buyer&revision=" + encodeURIComponent(purchase.updated_at)), "buyer read scope");
+  buyerRead.resolve(Response.json({ revision:purchase.updated_at, reference:"match", cost:"different", domestic:"multiple",
+    tracking:["SF001","SF002"], net_cny:"10.00", refund_cny:"2.00", review:true }));
+  await waitFor(() => document.body.textContent.includes("包裹 2 · SF002"), "buyer parcel missing");
+  assert(document.body.textContent.includes("人工成本 冲突") && document.body.textContent.includes("已退 ¥2.00"),
+    "buyer conflict or refund missing");
+  flushSync(() => [...document.querySelectorAll('section[aria-label="采购核对"] button')].find(b => b.textContent === "核对货小易物流").click());
+  const hxyRead = await takePurchase("GET");
+  assert(hxyRead.path.includes("&evidence=hxy&revision=" + encodeURIComponent(purchase.updated_at)), "hxy read scope");
+  hxyRead.resolve(Response.json({ revision:purchase.updated_at, domestic:"different", purchase:"match",
+    processing:"unknown", warehouse:"unknown", international:"INT-001" }));
+  await waitFor(() => document.body.textContent.includes("美客多官方运单 INT-001"), "official evidence missing");
+  assert(document.body.textContent.includes("国内运单 冲突") && document.body.textContent.includes("仓库 待核实"),
+    "conflict displayed as warehouse fact");
+  flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
+  (await takePurchase("GET")).resolve(Response.json({error:"order_unavailable"}, {status:503}));
+  await waitFor(() => document.body.textContent.includes("无法核对，请检查账号授权"), "failed read not reported");
+  assert(!document.body.textContent.includes("INT-001") && !document.body.textContent.includes("包裹 2 · SF002"),
+    "stale evidence remained after failed revalidation");
   flushSync(() => save().click());
   const conflict = await takePurchase("POST");
   const submitted = JSON.parse(conflict.body);
-  assert(submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
-  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "",
+  assert(submitted.cost_cny === purchase.cost_cny && submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
+  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "SF123" && submitted.sourcing.dispatched && submitted.sourcing.freight_cny === "1.20" && submitted.sourcing.updated_at === sourcing.updated_at,
     "compact purchase form must submit explicit forwarding fields");
   assert(submitted.updated_at === purchase.updated_at, "save did not send the full version");
   conflict.resolve(Response.json({ error: "order_purchase_conflict" }, { status: 409 }));
@@ -768,11 +809,27 @@ try {
   const staleSave = await takePurchase("POST");
   assert(JSON.parse(staleSave.body).updated_at === latest.updated_at, "reread version was not used");
   select("站点和物流模式", "MLB|fulfillment");
-  (await openPurchase()).resolve(Response.json({ purchase: null }));
+  const blank = { supplier:"",offer_url:"",freight_cny:"",dispatched:false,updated_at:null };
+  (await openPurchase()).resolve(Response.json({ purchase: null, sourcing:blank }));
   staleSave.resolve(Response.json({ purchase }));
   await waitFor(() => document.querySelector('input[aria-label="1688 采购订单号"]:enabled'), "new purchase form unavailable");
   assert(staleSave.signal.aborted && !document.querySelector(".orders-purchase-success, .orders-purchase-state"),
     "previous purchase save entered current form");
+
+  const pendingModal = document.querySelector(".orders-purchase-modal");
+  assert(pendingModal.textContent.includes("整单采购 · 待采购"), "missing pending state");
+  fillPurchase("供应商", "供货商");
+  fillPurchase("1688 商品链接", sourcing.offer_url+"?spm=discard");
+  flushSync(() => purchaseButton("保存采购来源").click());
+  const pendingWrite = await takePurchase("POST");
+  const pendingBody = JSON.parse(pendingWrite.body);
+  assert(pendingBody.sourcing.offer_url===sourcing.offer_url && !pendingBody.purchase_order_id &&
+    !pendingBody.cost_cny && !pendingBody.sourcing.updated_at && !pendingBody.sourcing.dispatched, "pending source carried previous data");
+  pendingWrite.resolve(Response.json({order_id:"102",purchase:null,sourcing:{...pendingBody.sourcing,updated_at:purchase.updated_at}}));
+  await waitFor(() => !pendingModal.open, "pending purchase save failed");
+
+  (await openPurchase()).resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
+  await waitFor(() => document.querySelector(".orders-purchase-modal").textContent.includes("厂家已发货（人工确认）"), "dispatched sourcing did not reload");
 
   // A verified expired-token store must still be able to start one explicit
   // sync. Show the upstream failure code without leaking any request token.
@@ -1132,7 +1189,12 @@ try {
     document.querySelector(".orders-line-content")?.textContent.includes("原标题：Lemon massage tool"),
     "order details must show the translation and the complete original title");
   flushSync(() => document.querySelector('button[aria-label="关闭订单详情"]').click());
-  flushSync(() => document.querySelector(".orders-row-purchase").click());
+  flushSync(() => document.querySelector(".order-product-open").click());
+  const fromProduct = () => [...document.querySelectorAll(".order-purchase-dialog-host button")].find(b=>b.textContent==="关联整单采购");
+  await waitFor(() => fromProduct()&&!fromProduct().disabled,"verified product cannot open purchase");
+  assert(!purchaseRequests.length,"preview triggered purchase");
+  flushSync(() => fromProduct().click());
+  assert(!document.querySelector(".order-purchase-dialog-host"),"overlapping purchase dialogs");
   const crossSitePurchase = await takePurchase("GET");
   assert(new URL(crossSitePurchase.path, location.href).searchParams.get("site") === "MLM" &&
     crossSitePurchase.path.includes("/stores/one/orders/200002/purchase"),
@@ -2074,7 +2136,7 @@ test("Chrome startup diagnostics observe signal exit and validate a complete por
 test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 150_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
-    server: { port: 0 },
+    server: { port: 0, strictPort: false },
     optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "@yusufceng1z/ding-react"] },
     plugins: [{
       name: "orders-scope-fixture",
@@ -2109,7 +2171,8 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const runFixture=async (path,browserProfile,viewport,fixtureBudget,processBudget)=>{
-      const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      const started=Date.now();
+      const browser=spawn(chrome,["--headless","--no-sandbox","--no-first-run","--no-default-browser-check","--disable-background-networking",
         "--disable-background-timer-throttling","--disable-renderer-backgrounding",
         ...viewport,"--remote-debugging-port=0",`--user-data-dir=${browserProfile}`,"about:blank"],{stdio:["ignore","pipe","pipe"]});
       const process=observeChrome(browser);
@@ -2139,7 +2202,8 @@ test("scope changes discard delayed order results and a purchase conflict requir
             portRead=parseDevToolsPort(await readFile(join(browserProfile,"DevToolsActivePort"),"utf8"));
             return portRead.port;
           }catch(error){portRead={status:"read_error",code:error.code??null};return null;}
-        },10_000,"Chrome CDP endpoint missing");
+        },25_000,"Chrome CDP endpoint missing");
+        console.info(path+" Chrome CDP ready in "+(Date.now()-started)+"ms");
         startupStage="waiting_for_target";
         const target=await until(async()=>{
           try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}

@@ -14,12 +14,15 @@ export type OrderPurchase = {
   updated_at: string;
 };
 
+export const emptySourcing = { supplier: "", offer_url: "", freight_cny: "", dispatched: false, updated_at: null as string | null };
+export type ManualSourcing = typeof emptySourcing;
+
 function cents(value:string) {
   const [whole,fraction=""] = value.split(".");
   return whole + fraction.padEnd(2,"0");
 }
 
-function purchasePath(scope: OrderScope, orderId: string) {
+export function purchasePath(scope: OrderScope, orderId: string) {
   if (!/^\d{1,30}$/.test(orderId)) throw new Error("美客多订单号不正确");
   return "/api/v1/stores/" + encodeURIComponent(scope.storeId) +
     "/orders/" + encodeURIComponent(orderId) + "/purchase?" +
@@ -27,13 +30,26 @@ function purchasePath(scope: OrderScope, orderId: string) {
 }
 
 export async function loadPurchase(scope: OrderScope, orderId: string, signal?: AbortSignal) {
-  return orderRead<{ purchase: OrderPurchase | null; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
+  return orderRead<{ purchase: OrderPurchase | null; sourcing?: ManualSourcing; hxy_enabled?: boolean; buyer_read_enabled?: boolean; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
 }
 
 // Explicit user action only. Do not automatically repeat a POST after ambiguous network failure.
 export async function savePurchase(scope: OrderScope, orderId: string, purchaseId: string,
-  costCNY: string, updatedAt: string | null, signal: AbortSignal, warehouse = "", tracking = "") {
-  if (!purchaseId && (!tracking || !costCNY)) throw new Error("请填写国内运单号和人民币采购总价");
+  costCNY: string, updatedAt: string | null, signal: AbortSignal, warehouse = "", tracking = "", sourcing?: ManualSourcing) {
+  const pending = !purchaseId && !tracking && !costCNY && !warehouse && !updatedAt && (sourcing?.supplier || sourcing?.offer_url);
+  if (sourcing) {
+    if (sourcing.offer_url) {
+      const match = sourcing.offer_url.match(/^https:\/\/detail\.1688\.com\/offer\/[1-9]\d{0,29}\.html(?=[?#]|$)/);
+      if (!match) throw new Error("请填写 1688 商品详情链接（https://detail.1688.com/offer/商品编号.html）");
+      sourcing = { ...sourcing, offer_url: match[0] };
+    }
+    if (sourcing.freight_cny && (!/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(sourcing.freight_cny) ||
+        !costCNY || Number(cents(sourcing.freight_cny)) > Number(cents(costCNY)))) {
+      throw new Error("国内运费应为非负金额，最多两位小数，且不能超过采购总价");
+    }
+    if (sourcing.dispatched && !tracking) throw new Error("请填写厂家发货的国内运单号");
+  }
+  if (!pending && !purchaseId && (!tracking || !costCNY)) throw new Error("请填写国内运单号和人民币采购总价");
   if (purchaseId && !/^\d{8,40}$/.test(purchaseId)) throw new Error("1688 采购订单号应为 8–40 位数字");
   if (costCNY && !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(costCNY)) {
     throw new Error("采购金额应为非负人民币金额，最多保留两位小数");
@@ -64,7 +80,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
       method: "POST", cache: "no-store", signal: timedSignal,
       headers: { Authorization: "Bearer " + token, "Content-Type": "application/json" },
       body: JSON.stringify({ purchase_order_id: purchaseId, cost_cny: costCNY,
-        warehouse_address: warehouse, purchase_tracking_number: tracking, updated_at: updatedAt }),
+        warehouse_address: warehouse, purchase_tracking_number: tracking, updated_at: updatedAt, sourcing }),
     });
     diagnostic?.("response_headers", response);
   } catch (error) {
@@ -77,7 +93,7 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
   lifetime.throwIfAborted();
   timedSignal.throwIfAborted();
   const result = await response.json().catch(() => null) as {
-    purchase?: OrderPurchase; error?: string;
+    order_id?: string; purchase?: OrderPurchase | null; sourcing?: ManualSourcing; error?: string;
   } | null;
   lifetime.throwIfAborted();
   timedSignal.throwIfAborted();
@@ -92,8 +108,25 @@ export async function savePurchase(scope: OrderScope, orderId: string, purchaseI
       throw new Error("会话已刷新，请检查采购关联是否保存后再操作");
     }
     if (response.status === 404) throw new Error("当前订单已不存在或子卖家映射已变化");
-    if (response.status === 400) throw new Error("采购单号或成本金额格式不正确");
+    if (response.status === 400) throw new Error("采购资料格式不正确，请核对单号、链接和金额");
     throw new Error("保存采购信息失败（HTTP " + response.status + "）");
+  }
+  if (sourcing) {
+    const saved = result?.sourcing;
+    const receipt = result?.purchase;
+    if (!saved || result?.order_id !== orderId || saved.offer_url !== sourcing.offer_url || saved.supplier !== sourcing.supplier ||
+        saved.dispatched !== sourcing.dispatched || (saved.freight_cny || sourcing.freight_cny
+          ? !saved.freight_cny || !sourcing.freight_cny || cents(saved.freight_cny) !== cents(sourcing.freight_cny) : false) ||
+        (pending ? receipt !== null || !saved.updated_at : !receipt || receipt.purchase_tracking_number !== tracking ||
+          receipt.warehouse_address !== warehouse || !receipt.updated_at ||
+          (costCNY ? !receipt.cost_cny || cents(receipt.cost_cny) !== cents(costCNY) : receipt.cost_cny !== null))) {
+      diagnostic?.("failed", response, "invalid_body");
+      throw new Error("采购保存结果无法确认，请重新读取订单后核对");
+    }
+    if (pending) {
+      diagnostic?.("response_body", response);
+      return null;
+    }
   }
   if (!result?.purchase || result.purchase.order_id!==orderId || result.purchase.purchase_order_id!==purchaseId ||
       (!purchaseId && (result.purchase.purchase_tracking_number!==tracking || typeof result.purchase.cost_cny!=="string" || !/^(0|[1-9]\d{0,11})(\.\d{1,2})?$/.test(result.purchase.cost_cny) || cents(result.purchase.cost_cny)!==cents(costCNY)))) {

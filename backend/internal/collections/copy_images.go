@@ -69,6 +69,11 @@ func (s *Store) CheckCopyImageUpload(ctx context.Context, owner, product string)
 	return err
 }
 
+// LockedCopyImageState reads readiness under the publication handoff's product lock.
+func LockedCopyImageState(ctx context.Context, tx pgx.Tx, owner, product string) (CopyImageState, error) {
+	return readCopyImageState(ctx, tx, owner, product, true)
+}
+
 func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product string, activeOnly bool) (CopyImageState, error) {
 	if !ValidUserID(owner) || !ValidUserID(product) {
 		return CopyImageState{}, ErrNotFound

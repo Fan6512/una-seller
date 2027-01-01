@@ -11,7 +11,7 @@ import (
 	"github.com/Fan6512/una-seller/backend/internal/meli"
 )
 
-// orderPurchase stores only a manually verified purchase number and CNY cost.
+// orderPurchase stores manually verified sourcing and purchase information.
 // It neither accesses 1688 nor submits a shipment to Mercado Libre.
 func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, orderID string) {
 	w.Header().Set("Cache-Control", "no-store")
@@ -31,28 +31,54 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 		return
 	}
 	scope := meli.OrderScope{Site: q.Get("site"), Logistic: q.Get("logistic_type")}
-	var record *meli.OrderPurchase
-	var err error
-	if r.Method == http.MethodGet {
-		record, err = a.service.GetOrderPurchase(r.Context(), owner, store, scope, orderID)
-	} else {
-		var request struct {
-			PurchaseOrderID        string     `json:"purchase_order_id"`
-			CostCNY                string     `json:"cost_cny"`
-			WarehouseAddress       string     `json:"warehouse_address"`
-			PurchaseTrackingNumber string     `json:"purchase_tracking_number"`
-			UpdatedAt              *time.Time `json:"updated_at"`
-		}
-		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
-		decoder.DisallowUnknownFields()
-		if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
-			(request.PurchaseOrderID == "" && (request.PurchaseTrackingNumber == "" || request.CostCNY == "")) || strings.TrimSpace(request.PurchaseOrderID) != request.PurchaseOrderID {
+	if q.Has("evidence") {
+		kind := q.Get("evidence")
+		buyer := kind == "buyer" && a.service.BuyerReadEnabled()
+		hxy := kind == "hxy" && a.service.HXYEnabled()
+		if len(q["revision"]) != 1 || q.Get("revision") == "" || len(q["evidence"]) != 1 || r.Method != http.MethodGet || (!buyer && !hxy) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
 			return
 		}
-		record, err = a.service.SaveOrderPurchaseWithShipping(r.Context(), owner, store, scope, orderID,
+		var result any
+		var err error
+		if buyer {
+			result, err = a.service.ReadBuyerOrder(r.Context(), owner, store, scope, orderID, q.Get("revision"))
+		} else {
+			result, err = a.service.ReadHXY(r.Context(), owner, store, scope, orderID, q.Get("revision"))
+		}
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
+	var record *meli.OrderPurchase
+	var notes *meli.ManualSourcing
+	var err error
+	if r.Method == http.MethodGet {
+		notes = new(meli.ManualSourcing)
+		record, err = a.service.GetOrderPurchaseDetails(r.Context(), owner, store, scope, orderID, notes)
+	} else {
+		var request struct {
+			Sourcing               *meli.ManualSourcing `json:"sourcing"`
+			PurchaseOrderID        string               `json:"purchase_order_id"`
+			CostCNY                string               `json:"cost_cny"`
+			WarehouseAddress       string               `json:"warehouse_address"`
+			PurchaseTrackingNumber string               `json:"purchase_tracking_number"`
+			UpdatedAt              *time.Time           `json:"updated_at"`
+		}
+		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096))
+		decoder.DisallowUnknownFields()
+		if decoder.Decode(&request) != nil || decoder.Decode(new(any)) != io.EOF ||
+			(request.Sourcing == nil && request.PurchaseOrderID == "" && (request.PurchaseTrackingNumber == "" || request.CostCNY == "")) || strings.TrimSpace(request.PurchaseOrderID) != request.PurchaseOrderID {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
+			return
+		}
+		notes = request.Sourcing
+		record, err = a.service.SaveManualProcurement(r.Context(), owner, store, scope, orderID,
 			request.PurchaseOrderID, request.CostCNY, request.WarehouseAddress,
-			request.PurchaseTrackingNumber, request.UpdatedAt)
+			request.PurchaseTrackingNumber, request.UpdatedAt, notes)
 	}
 	switch {
 	case errors.Is(err, meli.ErrStoreOperationsPaused):
@@ -78,9 +104,9 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
+			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "sourcing": notes, "hxy_enabled": a.service.HXYEnabled() && scope.Site == "MLB" && scope.Logistic == "remote", "buyer_read_enabled": a.service.BuyerReadEnabled(), "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]any{"purchase": record})
+		writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "sourcing": notes, "order_id": orderID})
 	}
 }

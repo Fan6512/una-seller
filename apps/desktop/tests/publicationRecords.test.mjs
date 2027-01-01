@@ -11,7 +11,10 @@ test("same store history does not release another site's uncertain request",()=>
  assert.match(publicationRecordLabel({state:"success"}),/不重复刊登/);
  // The GET readback stores records but never mutates the in-flight uncertainty.
  const page=readFileSync(new URL("../src/OwnProductsPage.tsx",import.meta.url),"utf8");
- const receive=page.slice(page.indexOf("then(({targets:next,records:history})"),page.indexOf("}).catch(e=>{",page.indexOf("then(({targets:next,records:history})")));
+ const start=page.indexOf("void getPublicationTargets(product.id,controller.signal).then(");
+ const end=page.indexOf("}).catch(",start);
+ assert.ok(start>=0&&end>start,"missing publication target readback");
+ const receive=page.slice(start,end);
  assert.match(receive,/setRecords\(history\?\?\[\]\)/);
  assert.doesNotMatch(receive,/setUncertainTargets/);
 });
