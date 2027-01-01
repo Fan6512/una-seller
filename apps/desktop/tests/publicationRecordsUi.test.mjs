@@ -23,6 +23,8 @@ const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"
 let historyCalls=[], failHistory=false;
 let batchRetry,progressReads=0;
 let uploads=0,posts=0,reads=0,pending=false,manualExercise=false;
+let pictureTrial=false,pictureRemaining=3,pictureUnknown=false,pictureReads=0,settlePicture,manualApprovals=0;
+
 const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
 const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
 window.answerConfirmation=()=>true;
@@ -59,10 +61,20 @@ window.fetch=async(url,opt={})=>{
    const body=JSON.parse(opt.body);
    assert(opt.method==="POST"&&body.grant_id==="approved"&&body.expected_revision===product.revision&&body.confirm==="upload"&&Object.keys(body).length===3,"unsafe picture upload");
    uploads++;
+   if(pictureTrial){
+     return new Promise(resolve=>{
+       settlePicture=(known)=>{
+         assert(!opt.signal.aborted,"manual stop aborted the already-dispatched request");
+         if(known){pictureRemaining--;resolve(Response.json({ready:false,more:true}));}
+         else{pictureUnknown=true;resolve(Response.json({error:"picture outcome unknown"},{status:503}));}
+       };
+     });
+   }
    return Response.json({ready:true});
  }
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST")throw Error("unexpected direct create");
+ if(pictureTrial){pictureReads++;return Response.json({targets:[],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:pictureUnknown,remaining:pictureRemaining}]});}
  if(!uploads)return Response.json({targets:[],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:false}]});
  reads++;
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
@@ -122,7 +134,36 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>pictureButton().click());
  await new Promise(r=>setTimeout(r,40));
  assert(uploads===0&&posts===0,"cancel uploaded");
- window.answerConfirmation=()=>true;
+ // Hold the real component's first POST while the user stops; the current
+ // request must finish, the old grant must not be reused before a GET, and
+ // the next image must not dispatch until another human confirmation.
+ pictureTrial=true;
+ // Force a grant read carrying the number of remaining images.
+ flushSync(()=>root.render(React.createElement(ProductPublication,{key:"stop-pictures",product,disabled:false})));
+ flushSync(()=>button("准备刊登").click());
+ await wait(()=>pictureButton()&&!pictureButton().disabled,"multiple image grant missing");
+ window.answerConfirmation=()=>{manualApprovals++;return true;};
+ flushSync(()=>pictureButton().click());
+ await wait(()=>settlePicture&&button("停止后续上传"),"stop action missing");
+ assert(uploads===1&&manualApprovals===1,"first dispatch/approval");
+ flushSync(()=>button("停止后续上传").click());
+ assert(button("停止后续上传").disabled&&document.body.textContent.includes("不会撤销"),"stop semantics not explained");
+ const beforePictureRead=pictureReads;
+ const firstSettle=settlePicture;settlePicture=undefined;
+ firstSettle(true);
+ await wait(()=>pictureReads>beforePictureRead&&pictureButton()&&!pictureButton().disabled&&!button("停止后续上传"),"stop did not refresh the exact grant");
+ assert(uploads===1&&pictureRemaining===2,"stopped sequence sent another image");
+ // A direct failure of the next authorized image must leave remaining
+ // images blocked, with no third POST and no replay on refresh.
+ flushSync(()=>pictureButton().click());
+ await wait(()=>settlePicture&&uploads===2,"explicit resume did not dispatch remaining image");
+ const secondSettle=settlePicture;settlePicture=undefined;secondSettle(false);
+ await wait(()=>[...document.querySelectorAll("button")].some(b=>b.textContent.includes("图片待核实")&&b.disabled)&&!button("停止后续上传"),"unknown second picture unlocked");
+ assert(uploads===2&&manualApprovals===2&&posts===0,"unknown result replayed or created a listing");
+ pictureTrial=false;uploads=0;window.answerConfirmation=()=>true;
+ flushSync(()=>root.render(React.createElement(ProductPublication,{key:"manual-new-fixture",product,disabled:false})));
+ flushSync(()=>button("准备刊登").click());
+ await wait(()=>pictureButton()&&!pictureButton().disabled,"fresh fixture grant missing");
  flushSync(()=>pictureButton().click());
  await wait(()=>uploads===1&&document.body.textContent.includes("图片已就绪")&&!pictureButton(),"upload not reflected");
  assert(posts===0,"upload created a listing");

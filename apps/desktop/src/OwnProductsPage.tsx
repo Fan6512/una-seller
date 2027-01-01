@@ -689,27 +689,42 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     return ()=>controller.abort();
   },[product.id,product.managed_copy_images,open,refresh]);
   const uploadScope=useRef<AbortController|null>(null);
+  const pictureStop=useRef<AbortController|null>(null);
+  const [uploadingPictures,setUploadingPictures]=useState(false);
+  const [stoppingPictures,setStoppingPictures]=useState(false);
   useLayoutEffect(()=>{
     const ctl=new AbortController(); uploadScope.current=ctl;
     return ()=>ctl.abort();
   },[product.id,product.revision,open,suspended]);
   const upload=async(g:PictureTarget)=>{
     const page=uploadScope.current?.signal;
-    if(!page||page.aborted||suspended||g.pending)return;
+    if(!page||page.aborted||suspended||g.pending||pictureStop.current)return;
     const life=authLifetime();
-    if(!await ask("将当前版本的已审批图片上传到 "+g.store_name+" · "+marketplaceSiteLabel(g.site_id)+"？上传后仍需单独确认刊登。","上传商品图片")||life.aborted||page.aborted)return;
+    if(!await ask("将当前版本的已审批图片上传到 "+g.store_name+" · "+marketplaceSiteLabel(g.site_id)+"？上传后仍需单独确认刊登。","上传商品图片")||life.aborted||page.aborted||pictureStop.current)return;
     if(onMutation&&!onMutation(true))return;
+    const stop=new AbortController();pictureStop.current=stop;
+    setUploadingPictures(true);setStoppingPictures(false);
     setBusy(true);setPictureMessage("");setLoadMessage("");
     try{
-      const signal=AbortSignal.any([life,page]);
-      const ready=await sendApprovedPictureSteps(g.remaining,signal,
-        ()=>uploadPublicationPictures(product.id,product.revision,g.id,AbortSignal.any([signal,AbortSignal.timeout(55000)])),
+      const requestScope=AbortSignal.any([life,page]);
+      const sequenceScope=AbortSignal.any([requestScope,stop.signal]);
+      // A manual stop only fences the next POST. The current request keeps its
+      // own lifetime and deadline so its confirmed receipt can still arrive.
+      const ready=await sendApprovedPictureSteps(g.remaining,sequenceScope,
+        ()=>uploadPublicationPictures(product.id,product.revision,g.id,AbortSignal.any([requestScope,AbortSignal.timeout(55000)])),
         count=>setPictureMessage("已确认 "+count+" 张，正在继续。"));
-      if(!signal.aborted)setPictureMessage(ready?"图片已就绪，请选择刊登目标。":"图片状态待核实，请刷新。");
+      if(!sequenceScope.aborted)setPictureMessage(ready?"图片已就绪，请选择刊登目标。":"图片状态待核实，请刷新。");
     }catch(e){
-      if(!life.aborted&&!page.aborted)setPictureMessage(e instanceof Error?e.message:"上传结果待核实，请刷新。");
+      if(!life.aborted&&!page.aborted){
+        setPictureMessage(stop.signal.aborted?"后续上传已停止；本次结果以回读为准。请重新确认剩余图片后再继续。"
+          :e instanceof Error?e.message:"上传结果待核实，请刷新。");
+      }
     }finally{
-      if(!life.aborted)setRefresh(n=>n+1);
+      if(!life.aborted&&!page.aborted){
+        // Never unlock a stopped/unknown grant against an earlier GET response.
+        setPictures([]);setLoading(true);setRefresh(n=>n+1);
+      }
+      pictureStop.current=null;setUploadingPictures(false);setStoppingPictures(false);
       setBusy(false);onMutation?.(false);
     }
   };
@@ -848,6 +863,11 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   if(!open)return <button type="button" disabled={disabled||suspended} onClick={()=>{if(suspended)return;setManualMode(null);setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
     {pictureMessage&&<p role="status">{pictureMessage}</p>}
+    {uploadingPictures&&<Button disabled={stoppingPictures} onClick={()=>{
+      pictureStop.current?.abort();
+      setStoppingPictures(true);
+      setPictureMessage("正在停止后续上传；当前已派发请求等待回执（不会撤销）。");
+    }}>停止后续上传</Button>}
     {visibility.ready&&!visibility.loadError&&pictures.filter(g=>isStoreSiteVisible(visibility.hidden,g.store_id,g.site_id)).map(g=>
       <Button key={g.id} disabled={busy||loading||disabled||suspended||g.pending||staleRevision} onClick={()=>void upload(g)}>
         {g.store_name} · {marketplaceSiteLabel(g.site_id)} · {g.pending?"图片待核实":busy?"处理中…":"上传已审批图片"}
