@@ -63,7 +63,7 @@ window.fetch=async(url,opt={})=>{
  }
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST")throw Error("unexpected direct create");
- if(!uploads)return Response.json({targets:[],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:false}]});
+ if(!uploads)return Response.json({targets:[],product_revision:1,draft_issues:["规格 2：缺少库存"],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:false}]});
  reads++;
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
  return Response.json({targets:[target],records:pending?[...records,{request_id:"unknown-mx",store_id:"one",store_name:"Shop",site_id:"MLM",logistic_type:"remote",state:"pending_verify",scope_current:true,submitted_at:"2026-11-22T00:00:00Z"}]:records});
@@ -118,6 +118,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  flushSync(()=>button("准备刊登").click());
  const pictureButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent.includes("上传已审批图片"));
  await wait(()=>pictureButton()&&!pictureButton().disabled,"picture grant missing");
+ assert(document.body.textContent.includes("规格 2：缺少库存"),"preflight omitted per-SKU guidance");
  window.answerConfirmation=()=>false;
  flushSync(()=>pictureButton().click());
  await new Promise(r=>setTimeout(r,40));

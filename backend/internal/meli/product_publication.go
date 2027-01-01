@@ -938,6 +938,19 @@ var publicationNumericID = regexp.MustCompile(`^[1-9][0-9]{0,29}$`)
 // Approval, current category rules, capacity, durable reservation and readback
 // are still mandatory; this never grants permission to create.
 func validatePublicationDraft(f collections.ListingFields, in PublicationConfirmation) error {
+	if missing := publicationMissingFields(f, in); len(missing) > 0 {
+		return PublicationInputError{errors.New(strings.Join(missing, "；"))}
+	}
+	return nil
+}
+
+// PublicationDraftIssues is read-only. Site language and stock overrides
+// still depend on the later, explicit publication confirmation.
+func PublicationDraftIssues(f collections.ListingFields) []string {
+	return publicationMissingFields(f, PublicationConfirmation{})
+}
+
+func publicationMissingFields(f collections.ListingFields, in PublicationConfirmation) []string {
 	var missing []string
 	if strings.TrimSpace(f.Titles.English) == "" {
 		missing = append(missing, "缺少英文商品标题")
@@ -973,10 +986,7 @@ func validatePublicationDraft(f collections.ListingFields, in PublicationConfirm
 			check(fmt.Sprintf("规格 %d：", i+1), row.SellerSKU, row.AvailableQuantity, row.TargetNetProceedsUSD)
 		}
 	}
-	if len(missing) > 0 {
-		return PublicationInputError{errors.New(strings.Join(missing, "；"))}
-	}
-	return nil
+	return missing
 }
 
 func (s *Service) prepareProductPublication(ctx context.Context, auth AuthorizedStore, f collections.ListingFields,
