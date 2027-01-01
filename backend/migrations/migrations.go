@@ -224,8 +224,14 @@ var listingBindingArchiveSQL string
 //go:embed 0072_publication_batch_seals.sql
 var publicationBatchSealsSQL string
 
+//go:embed 0073_procurement_generation.sql
+var procurementGenerationSQL string
+
 //go:embed 0074_publication_image_review.sql
 var imageReviewSQL string
+
+//go:embed 0075_manual_procurement.sql
+var manualProcurementSQL string
 
 //go:embed 0078_publication_uploads.sql
 var pictureGrantsSQL string
@@ -537,8 +543,14 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	if _, err = conn.PgConn().Exec(ctx, publicationBatchSealsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply publication batch seals: %w", err)
 	}
+	if _, err = conn.PgConn().Exec(ctx, procurementGenerationSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply procurement authorization generation: %w", err)
+	}
 	if _, err = conn.PgConn().Exec(ctx, imageReviewSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply publication image review: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, manualProcurementSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply manual procurement: %w", err)
 	}
 	if _, err = conn.PgConn().Exec(ctx, pictureGrantsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply picture grants: %w", err)
