@@ -1,4 +1,4 @@
-import { getAccessToken, rejectSession } from "./auth";
+import { authLifetime, getAccessToken, rejectSession } from "./auth";
 import { readAPIError } from "./apiErrors";
 import { apiBase, type CollectionImage, type CollectionVariant } from "./collections";
 import type { ListingFields } from "./listingFields";
@@ -17,6 +17,7 @@ export type OwnProductSummary = {
   price: string | null;
   currency: string | null;
   main_image_url: string | null;
+  main_asset_id?:string|null;
   updated_at: string;
   created_at: string;
 };
@@ -225,6 +226,103 @@ export async function uploadCopyImage(id:string,file:File,signal:AbortSignal){
       headers:{Authorization:"Bearer "+token,"Content-Type":kind},body});
   });
 }
+export async function importCollectedImages(id:string,revision:number,manual:boolean,signal:AbortSignal):Promise<CopyImageState>{
+  return validateCopyImageState(await request<unknown>("/api/v1/products/"+encodeURIComponent(id)+"/images/import",signal,"POST",{expected_revision:revision,confirm:true,manual}));
+}
+
+type MediaUsage={assets:number;bytes:number;refs:number;referenced_assets:number;referenced_bytes:number};
+export async function getMediaUsage(signal:AbortSignal){
+  const result=await request<MediaUsage>("/api/v1/products/media-assets/usage",signal);
+  if(![result.assets,result.bytes,result.refs,result.referenced_assets,result.referenced_bytes].every(n=>Number.isSafeInteger(n)&&n>=0)
+    ||result.referenced_assets>result.assets||result.referenced_bytes>result.bytes||result.refs<result.referenced_assets)
+    throw new Error("图片用量无法核实");
+  return result;
+}
+
+// Only immutable, owner-authorized derivatives live here. Signed originals and public URL caches stay separate.
+type ThumbJob={value:Promise<string>;subscribers:number;controller:AbortController};
+function newThumbScope(lifetime:AbortSignal){
+  const scope={lifetime,cache:new Map<string,string>(),jobs:new Map<string,ThumbJob>(),memory:0,bytes:0,hits:0,
+    lanes:[Promise.resolve(),Promise.resolve(),Promise.resolve()],next:0};
+  lifetime.addEventListener("abort",()=>{
+    scope.cache.clear();scope.jobs.clear();scope.memory=scope.bytes=scope.hits=0;
+    if(thumbScope===scope){thumbScope=undefined;publishThumbnailUsage();}
+  },{once:true});
+  return scope;
+}
+let thumbScope:ReturnType<typeof newThumbScope>|undefined;
+const usageListeners=new Set<()=>void>();
+let thumbnailUsage={bytes:0,hits:0};
+export function localThumbnailUsage(){return thumbnailUsage;}
+export function subscribeThumbnailUsage(listener:()=>void){
+  usageListeners.add(listener);
+  return ()=>{usageListeners.delete(listener);};
+}
+function publishThumbnailUsage(){
+  thumbnailUsage={bytes:thumbScope?.bytes??0,hits:thumbScope?.hits??0};
+  for(const listener of usageListeners)listener();
+}
+export function discardAssetThumbnail(id:string,size:200|600,url:string){
+  const key=size+"/"+id;
+  if(thumbScope?.cache.get(key)===url){
+    thumbScope.memory-=url.length*2;thumbScope.cache.delete(key);
+  }
+}
+export async function getAssetThumbnail(id:string,size:200|600,signal:AbortSignal){
+  const life=authLifetime();
+  life.throwIfAborted();signal.throwIfAborted();
+  if(thumbScope?.lifetime!==life)thumbScope=newThumbScope(life);
+  const scope=thumbScope;
+  const key=size+"/"+id;
+  const cached=scope.cache.get(key);
+  if(cached){
+    scope.cache.delete(key);scope.cache.set(key,cached);scope.hits++;publishThumbnailUsage();
+    return cached;
+  }
+  let job=scope.jobs.get(key);
+  if(!job){
+    if(scope.jobs.size>=96)throw new Error("图片队列已满");
+    const controller=new AbortController();
+    const lane=scope.next++%scope.lanes.length;
+    const value=scope.lanes[lane].then(async()=>{
+      const combined=AbortSignal.any([life,controller.signal,AbortSignal.timeout(8_000)]);
+      combined.throwIfAborted();
+      const result=await request<{data_url:string}>("/api/v1/products/media-assets/"+encodeURIComponent(id)+"/thumbnail?size="+size,combined,"POST",undefined,true);
+      combined.throwIfAborted();
+      const url=result.data_url;
+      if(typeof url!=="string"||url.length>3*1024*1024||!/^data:image\/(?:png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/.test(url))
+        throw new Error("缩略图响应无法核实");
+      const payload=url.slice(url.indexOf(",")+1);
+      scope.bytes+=atob(payload).length;publishThumbnailUsage();
+      scope.cache.set(key,url);scope.memory+=url.length*2;
+      while(scope.cache.size>128||scope.memory>16*1024*1024){
+        const [first,data]=scope.cache.entries().next().value!;
+        scope.cache.delete(first);scope.memory-=data.length*2;
+      }
+      return url;
+    }).finally(()=>{if(scope.jobs.get(key)?.value===value)scope.jobs.delete(key);});
+    scope.lanes[lane]=value.then(()=>{},()=>{});
+    job={value,controller,subscribers:0};
+    scope.jobs.set(key,job);
+  }
+  const shared=job;
+  shared.subscribers++;
+  const release=()=>{
+    if(--shared.subscribers===0&&scope.jobs.get(key)===shared){
+      scope.jobs.delete(key);shared.controller.abort();
+    }
+  };
+  signal.addEventListener("abort",release,{once:true});
+  try{
+    const result=await shared.value;
+    signal.throwIfAborted();life.throwIfAborted();
+    return result;
+  }finally{
+    signal.removeEventListener("abort",release);
+    if(!signal.aborted)release();
+  }
+}
+
 export async function getAssetSignedRead(assetId:string,signal:AbortSignal){
   const result=await request<{url:string;expires_in_seconds:number}>("/api/v1/products/media-assets/"+encodeURIComponent(assetId)+"/signed-read",signal,"POST",undefined,true);
   const url=new URL(result.url);

@@ -236,6 +236,9 @@ var manualProcurementSQL string
 //go:embed 0078_publication_uploads.sql
 var pictureGrantsSQL string
 
+//go:embed 0079_collected_images.sql
+var collectedImagesSQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -554,6 +557,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, pictureGrantsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply picture grants: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, collectedImagesSQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply collected images: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

@@ -36,6 +36,7 @@ type OwnProduct struct {
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`
 
+	MainAssetID            *string                 `json:"main_asset_id"`
 	ManagedCopyImages      bool                    `json:"managed_copy_images"`
 	PublishedListingSource *PublishedListingSource `json:"published_listing_source,omitempty"`
 }
@@ -51,6 +52,7 @@ type OwnProductSummary struct {
 	SourceSite      string    `json:"source_site"`
 	Price           *string   `json:"price"`
 	Currency        *string   `json:"currency"`
+	MainAssetID     *string   `json:"main_asset_id"`
 	MainImageURL    *string   `json:"main_image_url"`
 	UpdatedAt       time.Time `json:"updated_at"`
 	CreatedAt       time.Time `json:"created_at"`
@@ -83,6 +85,13 @@ func (in OwnProductEdit) Validate() error {
 	return nil
 }
 
+const mainAssetSQL = `(SELECT r.asset_id::text FROM app.media_refs r
+ WHERE r.owner_user_id=own_products.owner_user_id AND r.own_product_id=own_products.id
+ AND r.variant_key='' AND r.position=0 AND r.state='ready')`
+
+const managedImagesSQL = `(collected_images_managed OR EXISTS(SELECT 1 FROM app.meli_copy_tasks t
+ WHERE t.owner_user_id=own_products.owner_user_id AND t.product_id=own_products.id AND t.state='completed'))`
+
 func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct, error) {
 	if !ValidUserID(owner) || !ValidUserID(id) {
 		return OwnProduct{}, ErrNotFound
@@ -92,15 +101,15 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	var sourceStoreName string
 	err := s.DB.QueryRow(ctx, `SELECT id::text,product_number::text,archived_at IS NOT NULL,source_product_id::text,source_platform,source_site,source_url,source_title,
     title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
-    EXISTS(SELECT 1 FROM app.meli_copy_tasks t WHERE t.owner_user_id=$2::uuid AND t.product_id=$1::uuid AND t.state='completed'), published_listing_source,
+    `+managedImagesSQL+`,`+mainAssetSQL+`, published_listing_source,
     COALESCE((SELECT COALESCE(NULLIF(BTRIM(c.display_name),''),NULLIF(BTRIM(c.nickname),''),'')
         FROM app.meli_store_connections c WHERE c.owner_user_id=$2::uuid AND c.unbound_at IS NULL
-        AND c.id::text=p.published_listing_source->>'store_id'
-        AND c.seller_id=p.published_listing_source->>'merchant_id'),'')
-    FROM app.own_products p WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
+        AND c.id::text=own_products.published_listing_source->>'store_id'
+        AND c.seller_id=own_products.published_listing_source->>'merchant_id'),'')
+    FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
 		Scan(&p.ID, &p.ProductNumber, &p.Archived, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
 			&p.Title, &p.Description, &p.Notes, &p.Price, &p.Currency, &p.Category, &bullets, &images, &variants,
-			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &publishedSource, &sourceStoreName)
+			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &p.MainAssetID, &publishedSource, &sourceStoreName)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwnProduct{}, ErrNotFound
 	}
@@ -180,7 +189,7 @@ func listOwnProducts(ctx context.Context, db productGroupQuerier, owner, q strin
 	// predicates only if measured product-library scale warrants it.
 	number, id := productSearchKeys(q)
 	rows, err := db.Query(ctx, `SELECT id::text,product_number::text,archived_at IS NOT NULL,source_product_id::text,title,source_platform,source_site,price::text,
-    currency,CASE WHEN listing_fields ? 'images'
+    currency,`+mainAssetSQL+`,CASE WHEN `+managedImagesSQL+` THEN NULL WHEN listing_fields ? 'images'
       THEN NULLIF(listing_fields->'images'->0->>'url','')
       ELSE images->0->>'url' END,updated_at,created_at,revision `+ownProductListPredicate+`
     ORDER BY `+orderBy+` LIMIT $8 OFFSET $9`, owner, q, createdFrom, createdBefore, filter.Archived, number, id, limit, offset)
@@ -192,7 +201,7 @@ func listOwnProducts(ctx context.Context, db productGroupQuerier, owner, q strin
 	for rows.Next() {
 		var item OwnProductSummary
 		if err = rows.Scan(&item.ID, &item.ProductNumber, &item.Archived, &item.SourceProductID, &item.Title, &item.SourcePlatform, &item.SourceSite,
-			&item.Price, &item.Currency, &item.MainImageURL, &item.UpdatedAt, &item.CreatedAt, &item.Revision); err != nil {
+			&item.Price, &item.Currency, &item.MainAssetID, &item.MainImageURL, &item.UpdatedAt, &item.CreatedAt, &item.Revision); err != nil {
 			return nil, err
 		}
 		result = append(result, item)

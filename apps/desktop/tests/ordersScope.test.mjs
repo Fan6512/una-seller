@@ -2013,7 +2013,7 @@ try {
         return Response.json({asset_id:ids[1]},{status:201});
       }
       if(pathname.endsWith("/copy-images"))return Response.json(state);
-      if(pathname.endsWith("/signed-read"))return Response.json({url:"https://example.invalid/image.png",expires_in_seconds:60});
+      if(pathname.endsWith("/thumbnail"))return Response.json({data_url:canvas.toDataURL()});
       throw new Error("unexpected picture fixture request");
     };
     const render=()=>flushSync(()=>imageRoot.render(React.createElement(CopyImageWall,{product,active:true,disabled,busy:false,onEdit:async edit=>{

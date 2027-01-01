@@ -82,13 +82,14 @@ func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product s
 	var rawFields, rawSlots []byte
 	var reviewed int64
 	var archived bool
-	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,t.review,t.copy_reviewed_revision,t.publication_blocked,
+	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,
+ COALESCE(t.review,'[]'::jsonb),COALESCE(t.copy_reviewed_revision,0),COALESCE(t.publication_blocked,true),
  COALESCE((SELECT jsonb_agg(jsonb_build_object('variant_key',r.variant_key,'position',r.position,'state',r.state,
  'asset_id',r.asset_id,'error_code',r.copy_error_code,'attempts',r.copy_attempts,
  'can_retry',r.state='failed' AND r.source_url IS NOT NULL) ORDER BY r.variant_key,r.position)
  FROM app.media_refs r WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
- FROM app.own_products p JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'`, owner, product).
+ FROM app.own_products p LEFT JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id AND t.state='completed'
+ WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND (t.product_id IS NOT NULL OR p.collected_images_managed)`, owner, product).
 		Scan(&archived, &out.Revision, &rawFields, &out.Review, &reviewed, &out.PublicationBlocked, &rawSlots)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound
@@ -227,10 +228,9 @@ func (s *Store) EditCopyImages(ctx context.Context, owner, product string, in Co
 	defer tx.Rollback(ctx)
 	var revision int64
 	var raw []byte
-	err = tx.QueryRow(ctx, `SELECT p.revision,p.listing_fields FROM app.own_products p
- JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed' AND p.archived_at IS NULL
- FOR UPDATE OF p`, owner, product).Scan(&revision, &raw)
+	err = tx.QueryRow(ctx, `SELECT revision,listing_fields FROM app.own_products
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid AND `+managedImagesSQL+` AND archived_at IS NULL
+ FOR UPDATE OF own_products`, owner, product).Scan(&revision, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound
 	}

@@ -33,10 +33,11 @@ func S3StorageProfile(cfg S3OriginalConfig) string {
 }
 
 type AssetService struct {
-	db      AssetDB
-	profile string
-	objects privateAssetObjects
-	intake  chan struct{}
+	db         AssetDB
+	profile    string
+	objects    privateAssetObjects
+	intake     chan struct{}
+	thumbnails thumbnailCache
 }
 
 func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, error) {
@@ -58,7 +59,25 @@ func (s *AssetService) SaveOriginal(ctx context.Context, owner string, source io
 }
 
 func (s *AssetService) saveOriginal(ctx context.Context, owner string, source io.Reader, expected string) (string, error) {
-	verified, err := storeVerifiedOriginal(ctx, s.objects, owner, source, expected)
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if source == nil || !ownerIDPattern.MatchString(owner) {
+		return "", ErrInvalidOriginal
+	}
+	meta, data, err := InspectOriginal(source)
+	if err != nil {
+		return "", err
+	}
+	if expected != "" && expected != meta.SHA256 {
+		return "", ErrInvalidOriginal
+	}
+	// A committed digest hit still requires a private read and byte verification.
+	// An ambiguous read must not turn into a second write.
+	if existing, e := s.findVerifiedOriginal(ctx, owner, meta.SHA256); !errors.Is(e, ErrAssetNotFound) {
+		return existing, e
+	}
+	verified, err := storeInspectedOriginal(ctx, s.objects, owner, meta, data)
 	if err != nil {
 		return "", err
 	}
@@ -144,4 +163,30 @@ func (s *AssetService) originalKey(ctx context.Context, owner, assetID string) (
 		return "", "", ErrOriginalStorage
 	}
 	return key, digest, nil
+}
+
+// Usage counts immutable originals, including unattached uploads. It does
+// not estimate cloud billing or count another owner's or profile's bytes.
+type Usage struct {
+	Assets           int64 `json:"assets"`
+	Bytes            int64 `json:"bytes"`
+	Refs             int64 `json:"refs"`
+	ReferencedAssets int64 `json:"referenced_assets"`
+	ReferencedBytes  int64 `json:"referenced_bytes"`
+}
+
+func (s *AssetService) Usage(ctx context.Context, owner string) (Usage, error) {
+	var u Usage
+	if !ownerIDPattern.MatchString(owner) {
+		return u, ErrAssetNotFound
+	}
+	err := s.db.QueryRow(ctx, `SELECT count(*),COALESCE(sum(byte_size),0),COALESCE(sum(n),0),
+ count(*) FILTER (WHERE n>0),COALESCE(sum(byte_size) FILTER (WHERE n>0),0)
+ FROM (SELECT a.id,a.byte_size,count(r.asset_id) AS n FROM app.media_assets a
+ LEFT JOIN app.media_refs r ON r.owner_user_id=a.owner_user_id AND r.asset_id=a.id
+ WHERE a.owner_user_id=$1::uuid AND a.storage_profile=$2 GROUP BY a.id) inventory`, owner, s.profile).Scan(&u.Assets, &u.Bytes, &u.Refs, &u.ReferencedAssets, &u.ReferencedBytes)
+	if err != nil {
+		return Usage{}, ErrOriginalStorage
+	}
+	return u, nil
 }

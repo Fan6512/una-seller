@@ -1,6 +1,7 @@
 package media
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -22,11 +23,23 @@ func validCopyImageHost(host string) bool {
 }
 
 func validateCopyImageURL(raw string) error {
+	return validateImageURL(raw, validCopyImageHost)
+}
+
+func validCollectedHost(host string) bool {
+	switch strings.ToLower(host) {
+	case "m.media-amazon.com", "images-na.ssl-images-amazon.com", "images-eu.ssl-images-amazon.com", "images-fe.ssl-images-amazon.com":
+		return true
+	}
+	return validCopyImageHost(host)
+}
+
+func validateImageURL(raw string, allowed func(string) bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || len(raw) > 4096 || u.Scheme != "https" || u.User != nil ||
 		u.Opaque != "" || u.Fragment != "" || u.Port() != "" ||
 		strings.HasSuffix(u.Host, ":") || strings.Contains(raw, "\\") ||
-		!validCopyImageHost(u.Hostname()) {
+		!allowed(u.Hostname()) {
 		return errCopyImageSource
 	}
 	return nil
@@ -67,9 +80,12 @@ func publicCopyImageIP(ip netip.Addr) bool {
 // Resolve and check every result, then dial a checked numeric address. TLS
 // still authenticates the original host. No proxy or redirect may bypass it.
 func copyImageDial(lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error)) func(context.Context, string, string) (net.Conn, error) {
+	return imageDial(lookup, dial, validCopyImageHost)
+}
+func imageDial(lookup func(context.Context, string, string) ([]netip.Addr, error), dial func(context.Context, string, string) (net.Conn, error), allowed func(string) bool) func(context.Context, string, string) (net.Conn, error) {
 	return func(ctx context.Context, network, address string) (net.Conn, error) {
 		host, port, err := net.SplitHostPort(address)
-		if err != nil || port != "443" || !validCopyImageHost(host) {
+		if err != nil || port != "443" || !allowed(host) {
 			return nil, errCopyImageSource
 		}
 		ips, err := lookup(ctx, "ip", host)
@@ -98,11 +114,14 @@ func copyImageDial(lookup func(context.Context, string, string) ([]netip.Addr, e
 }
 
 func newCopyImageClient() *http.Client {
+	return imageClient(validCopyImageHost)
+}
+func imageClient(allowed func(string) bool) *http.Client {
 	dialer := &net.Dialer{Timeout: 8 * time.Second, KeepAlive: 30 * time.Second}
 	return &http.Client{
 		Timeout: 30 * time.Second,
 		Transport: &http.Transport{
-			DialContext:            copyImageDial(net.DefaultResolver.LookupNetIP, dialer.DialContext),
+			DialContext:            imageDial(net.DefaultResolver.LookupNetIP, dialer.DialContext, allowed),
 			ForceAttemptHTTP2:      true,
 			DisableCompression:     true,
 			MaxIdleConns:           4,
@@ -121,6 +140,9 @@ func downloadCopyImage(ctx context.Context, client *http.Client, raw string) ([]
 	if err := validateCopyImageURL(raw); err != nil {
 		return nil, err
 	}
+	return fetchOriginal(ctx, client, raw)
+}
+func fetchOriginal(ctx context.Context, client *http.Client, raw string) ([]byte, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errCopyImageSource
@@ -151,4 +173,58 @@ func downloadCopyImage(ctx context.Context, client *http.Client, raw string) ([]
 		return nil, ErrInvalidOriginal
 	}
 	return body, nil
+}
+
+// ImportCollected accepts only server-loaded saved groups. Validate the
+// whole URL set before the first download; never substitute a thumbnail.
+func (s *AssetService) ImportCollected(ctx context.Context, owner string, groups map[string][]string) (map[string][]string, error) {
+	client := imageClient(validCollectedHost)
+	defer client.CloseIdleConnections()
+	return s.importCollected(ctx, owner, groups, client)
+}
+func (s *AssetService) importCollected(ctx context.Context, owner string, groups map[string][]string, client *http.Client) (map[string][]string, error) {
+	if !ownerIDPattern.MatchString(owner) || len(groups[""]) == 0 {
+		return nil, ErrInvalidOriginal
+	}
+	unique := map[string]string{}
+	for _, sources := range groups {
+		for _, raw := range sources {
+			if validateImageURL(raw, validCollectedHost) != nil {
+				return nil, ErrInvalidOriginal
+			}
+			unique[raw] = ""
+			if len(unique) > 120 {
+				return nil, ErrInvalidOriginal
+			}
+		}
+	}
+	release, err := s.acquireIntake()
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	remaining := 128 << 20
+	for raw := range unique {
+		data, err := fetchOriginal(ctx, client, raw)
+		if err != nil {
+			return nil, err
+		}
+		remaining -= len(data)
+		if remaining < 0 {
+			return nil, ErrInvalidOriginal
+		}
+		asset, err := s.SaveOriginal(ctx, owner, bytes.NewReader(data))
+		if err != nil {
+			return nil, err
+		}
+		unique[raw] = asset
+	}
+	result := make(map[string][]string, len(groups))
+	for group, sources := range groups {
+		result[group] = make([]string, len(sources))
+		for i, raw := range sources {
+			result[group][i] = unique[raw]
+		}
+	}
+	return result, nil
 }
