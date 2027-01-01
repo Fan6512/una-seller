@@ -31,6 +31,28 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 		return
 	}
 	scope := meli.OrderScope{Site: q.Get("site"), Logistic: q.Get("logistic_type")}
+	if q.Has("evidence") {
+		kind := q.Get("evidence")
+		buyer := kind == "buyer" && a.service.BuyerReadEnabled()
+		hxy := kind == "hxy" && a.service.HXYEnabled()
+		if len(q["revision"]) != 1 || q.Get("revision") == "" || len(q["evidence"]) != 1 || r.Method != http.MethodGet || (!buyer && !hxy) {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
+			return
+		}
+		var result any
+		var err error
+		if buyer {
+			result, err = a.service.ReadBuyerOrder(r.Context(), owner, store, scope, orderID, q.Get("revision"))
+		} else {
+			result, err = a.service.ReadHXY(r.Context(), owner, store, scope, orderID, q.Get("revision"))
+		}
+		if err != nil {
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
+			return
+		}
+		writeJSON(w, http.StatusOK, result)
+		return
+	}
 	var record *meli.OrderPurchase
 	var notes *meli.ManualSourcing
 	var err error
@@ -82,7 +104,7 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 				writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
 				return
 			}
-			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "sourcing": notes, "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
+			writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "sourcing": notes, "hxy_enabled": a.service.HXYEnabled() && scope.Site == "MLB" && scope.Logistic == "remote", "buyer_read_enabled": a.service.BuyerReadEnabled(), "warehouse_addresses": addresses, "tracking_purchase_enabled": a.service.TrackingPurchaseEnabled(r.Context(), owner, store, scope, orderID)})
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"purchase": record, "sourcing": notes, "order_id": orderID})

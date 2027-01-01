@@ -172,6 +172,12 @@ func main() {
 		if err != nil {
 			log.Fatalf("invalid Mercado Libre OAuth config: %v", err)
 		}
+		check, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		schemaErr := meliService.CheckProcurementGenerationSchema(check)
+		stop()
+		if schemaErr != nil {
+			log.Fatal("Mercado Libre startup requires completed procurement authorization generation migration")
+		}
 		if copyControlErr == nil && copyControl.Configured {
 			if err := meliService.ConfigureCopyControl(copyControl); err != nil {
 				log.Printf("copy control disabled: %v", err)

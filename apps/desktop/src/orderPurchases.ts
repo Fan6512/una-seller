@@ -22,7 +22,7 @@ function cents(value:string) {
   return whole + fraction.padEnd(2,"0");
 }
 
-function purchasePath(scope: OrderScope, orderId: string) {
+export function purchasePath(scope: OrderScope, orderId: string) {
   if (!/^\d{1,30}$/.test(orderId)) throw new Error("美客多订单号不正确");
   return "/api/v1/stores/" + encodeURIComponent(scope.storeId) +
     "/orders/" + encodeURIComponent(orderId) + "/purchase?" +
@@ -30,7 +30,7 @@ function purchasePath(scope: OrderScope, orderId: string) {
 }
 
 export async function loadPurchase(scope: OrderScope, orderId: string, signal?: AbortSignal) {
-  return orderRead<{ purchase: OrderPurchase | null; sourcing?: ManualSourcing; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
+  return orderRead<{ purchase: OrderPurchase | null; sourcing?: ManualSourcing; hxy_enabled?: boolean; buyer_read_enabled?: boolean; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
 }
 
 // Explicit user action only. Do not automatically repeat a POST after ambiguous network failure.
