@@ -171,7 +171,7 @@ export function uploadPublicationPictures(id:string,revision:number,grant:string
   return request<{ready:boolean;more?:boolean}>(publicationPath(id)+"/pictures",signal,"POST",{grant_id:grant,expected_revision:revision,confirm:"upload"});
 }
 export function getPublicationTargets(id: string, signal: AbortSignal) {
-  return request<{ targets: ProductPublicationTarget[]; records?:ProductPublicationRecord[]; picture_targets?:PictureTarget[]|null;draft_issues?:string[]|null;product_revision?:number }>(publicationPath(id), signal);
+  return request<{ targets: ProductPublicationTarget[]; records?:ProductPublicationRecord[]; picture_targets?:PictureTarget[]|null;draft_issues?:string[]|null;copy_issues?:string[]|null;product_revision?:number }>(publicationPath(id), signal);
 }
 export type PublicationAffixes={prefix:string;suffix:string;prefix_on:boolean;suffix_on:boolean};
 export type PublicationRules={
