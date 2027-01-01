@@ -3,6 +3,7 @@ package media
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"io"
 	"net"
@@ -140,9 +141,12 @@ func downloadCopyImage(ctx context.Context, client *http.Client, raw string) ([]
 	if err := validateCopyImageURL(raw); err != nil {
 		return nil, err
 	}
-	return fetchOriginal(ctx, client, raw)
+	return fetchOriginal(ctx, client, raw, MaxOriginalBytes)
 }
-func fetchOriginal(ctx context.Context, client *http.Client, raw string) ([]byte, error) {
+func fetchOriginal(ctx context.Context, client *http.Client, raw string, limit int) ([]byte, error) {
+	if limit <= 0 || limit > MaxOriginalBytes {
+		return nil, ErrInvalidOriginal
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return nil, errCopyImageSource
@@ -162,14 +166,14 @@ func fetchOriginal(ctx context.Context, client *http.Client, raw string) ([]byte
 	if resp.StatusCode != http.StatusOK {
 		return nil, errCopyImageSource
 	}
-	if resp.ContentLength > MaxOriginalBytes || (resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
+	if resp.ContentLength > int64(limit) || (resp.Header.Get("Content-Encoding") != "" && resp.Header.Get("Content-Encoding") != "identity") {
 		return nil, ErrInvalidOriginal
 	}
-	body, err := io.ReadAll(io.LimitReader(resp.Body, MaxOriginalBytes+1))
+	body, err := io.ReadAll(io.LimitReader(resp.Body, int64(limit)+1))
 	if err != nil {
 		return nil, errCopyImageDownload
 	}
-	if len(body) == 0 || len(body) > MaxOriginalBytes {
+	if len(body) == 0 || len(body) > limit {
 		return nil, ErrInvalidOriginal
 	}
 	return body, nil
@@ -198,25 +202,19 @@ func (s *AssetService) importCollected(ctx context.Context, owner string, groups
 			}
 		}
 	}
-	release, err := s.acquireIntake()
-	if err != nil {
-		return nil, err
+	// Multiple batches must not monopolize both interactive intake slots.
+	if !s.collectedImport.CompareAndSwap(false, true) {
+		return nil, ErrIntakeBusy
 	}
-	defer release()
+	defer s.collectedImport.Store(false)
 	remaining := 128 << 20
+	verified := make(map[[sha256.Size]byte]string)
 	for raw := range unique {
-		data, err := fetchOriginal(ctx, client, raw)
+		asset, size, err := s.importCollectedImage(ctx, owner, raw, client, min(remaining, MaxOriginalBytes), verified)
 		if err != nil {
 			return nil, err
 		}
-		remaining -= len(data)
-		if remaining < 0 {
-			return nil, ErrInvalidOriginal
-		}
-		asset, err := s.SaveOriginal(ctx, owner, bytes.NewReader(data))
-		if err != nil {
-			return nil, err
-		}
+		remaining -= size
 		unique[raw] = asset
 	}
 	result := make(map[string][]string, len(groups))
@@ -227,4 +225,31 @@ func (s *AssetService) importCollected(ctx context.Context, owner string, groups
 		}
 	}
 	return result, nil
+}
+
+// Only completed storage confirmations may be reused, within this request/owner
+// and storage profile. Never cache bucket permissions, failed writes or remote URLs.
+func (s *AssetService) importCollectedImage(ctx context.Context, owner, raw string, client *http.Client, limit int, verified map[[sha256.Size]byte]string) (string, int, error) {
+	if err := ctx.Err(); err != nil {
+		return "", 0, err
+	}
+	release, err := s.acquireIntake()
+	if err != nil {
+		return "", 0, err
+	}
+	defer release()
+	data, err := fetchOriginal(ctx, client, raw, limit)
+	if err != nil {
+		return "", 0, err
+	}
+	digest := sha256.Sum256(data)
+	if asset, ok := verified[digest]; ok {
+		return asset, len(data), nil
+	}
+	asset, err := s.SaveOriginal(ctx, owner, bytes.NewReader(data))
+	if err != nil {
+		return "", 0, err
+	}
+	verified[digest] = asset
+	return asset, len(data), nil
 }

@@ -1464,6 +1464,7 @@ try {
   await click(".una-confirm-actions button","确认导入采集原图");
   await waitFor(()=>galleryWidths()==="2"&&document.querySelector('[aria-label="选择已有图片资产"]'),"imported collected wall");
   assert(collectedCalls.join()==="detail-21,import,detail-22,wall","import did not verify detail and slots");
+  assert(Array.from(document.querySelectorAll('.working-draft [role="status"]')).some(el=>el.textContent.includes("本地资料已就绪 · 请按目标店铺和站点核对图片刊登资格")),"wall confused local readiness with target publication approval");
   chooseSku();
   await waitFor(()=>galleryWidths()==="3","collected SKU asset after import");
   await openCollected();

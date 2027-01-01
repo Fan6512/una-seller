@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -108,11 +109,12 @@ func TestImportCollectedPreservesGroupsAndDownloadsOnce(t *testing.T) {
 	const owner = "11111111-1111-1111-1111-111111111111"
 	const a = "https://m.media-amazon.com/images/I/a.png"
 	const b = "https://http2.mlstatic.com/b.png"
+	const alias = "https://m.media-amazon.com/images/I/b-other-name.png"
 	var second bytes.Buffer
 	if err := png.Encode(&second, image.NewRGBA(image.Rect(0, 0, 3, 2))); err != nil {
 		t.Fatal(err)
 	}
-	data := map[string][]byte{a: testStorePNG(t), b: second.Bytes()}
+	data := map[string][]byte{a: testStorePNG(t), b: second.Bytes(), alias: second.Bytes()}
 	ids := map[string]string{}
 	for url, body := range data {
 		meta, _, err := InspectOriginal(bytes.NewReader(body))
@@ -145,9 +147,9 @@ func TestImportCollectedPreservesGroupsAndDownloadsOnce(t *testing.T) {
 		}
 		return &http.Response{StatusCode: 200, Body: io.NopCloser(bytes.NewReader(data[raw]))}, nil
 	})
-	got, err := service.importCollected(context.Background(), owner, map[string][]string{"": {a, b}, "sku1": {b, a}, "sku2": {b}}, client)
+	got, err := service.importCollected(context.Background(), owner, map[string][]string{"": {a, b}, "sku1": {b, a}, "sku2": {alias}}, client)
 	want := map[string][]string{"": {ids[a], ids[b]}, "sku1": {ids[b], ids[a]}, "sku2": {ids[b]}}
-	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(calls, map[string]int{a: 1, b: 1}) || objects.creates != 2 {
+	if err != nil || !reflect.DeepEqual(got, want) || !reflect.DeepEqual(calls, map[string]int{a: 1, b: 1, alias: 1}) || objects.creates != 2 {
 		t.Fatalf("import: %v groups=%v requests=%v creates=%d", err, got, calls, objects.creates)
 	}
 }
@@ -178,6 +180,73 @@ func TestImportCollectedRejectsWholeBatchBeforeDownload(t *testing.T) {
 		got, err := service.importCollected(context.Background(), owner, map[string][]string{"": {a}, "sku": sources}, client)
 		if got != nil || !errors.Is(err, ErrInvalidOriginal) {
 			t.Fatalf("invalid batch: %v %v", got, err)
+		}
+	}
+}
+
+func TestImportCollectedReservesInteractiveCapacity(t *testing.T) {
+	const owner = "11111111-1111-1111-1111-111111111111"
+	groups := map[string][]string{"": {"https://m.media-amazon.com/first.png"}}
+	service := newAssetService(assetTestDB{}, "profile", nil)
+	started := make(chan struct{})
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	batch := &http.Client{Transport: copyImageTransportFunc(func(r *http.Request) (*http.Response, error) {
+		close(started)
+		<-r.Context().Done()
+		return nil, r.Context().Err()
+	})}
+	done := make(chan error, 1)
+	go func() {
+		_, err := service.importCollected(ctx, owner, groups, batch)
+		done <- err
+	}()
+	select {
+	case <-started:
+	case <-ctx.Done():
+		t.Fatal("first import never started")
+	}
+	calls := 0
+	other := &http.Client{Transport: copyImageTransportFunc(func(*http.Request) (*http.Response, error) {
+		calls++
+		return nil, errCopyImageDownload
+	})}
+	for _, account := range []string{owner, "22222222-2222-2222-2222-222222222222"} {
+		if _, err := service.importCollected(ctx, account, groups, other); !errors.Is(err, ErrIntakeBusy) || calls != 0 {
+			t.Fatalf("second batch reached source or wrong outcome: calls=%d err=%v", calls, err)
+		}
+	}
+	slot, err := service.acquireIntake()
+	if err != nil {
+		t.Fatal("interactive slot unavailable during import:", err)
+	}
+	if _, err := service.acquireIntake(); !errors.Is(err, ErrIntakeBusy) {
+		t.Fatal("global two-slot bound not enforced:", err)
+	}
+	slot()
+	cancel()
+	if err := <-done; !errors.Is(err, errCopyImageDownload) {
+		t.Fatal("expected cancelled download:", err)
+	}
+	if _, err := service.importCollected(context.Background(), owner, groups, other); !errors.Is(err, errCopyImageDownload) || calls != 1 {
+		t.Fatalf("batch admission not released: calls=%d err=%v", calls, err)
+	}
+}
+
+func TestImportCollectedRemainingBodyLimit(t *testing.T) {
+	for _, declared := range []int64{-1, 4} {
+		calls := 0
+		client := &http.Client{Transport: copyImageTransportFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: 200, ContentLength: declared, Body: io.NopCloser(strings.NewReader("1234"))}, nil
+		})}
+		for _, limit := range []int{0, 3} {
+			if _, err := fetchOriginal(context.Background(), client, "https://m.media-amazon.com/i", limit); !errors.Is(err, ErrInvalidOriginal) {
+				t.Fatalf("declared=%d limit=%d: %v", declared, limit, err)
+			}
+		}
+		if calls != 1 {
+			t.Fatalf("request after exhaustion: %d", calls)
 		}
 	}
 }

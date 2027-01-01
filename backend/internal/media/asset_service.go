@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -33,11 +34,12 @@ func S3StorageProfile(cfg S3OriginalConfig) string {
 }
 
 type AssetService struct {
-	db         AssetDB
-	profile    string
-	objects    privateAssetObjects
-	intake     chan struct{}
-	thumbnails thumbnailCache
+	db              AssetDB
+	profile         string
+	objects         privateAssetObjects
+	intake          chan struct{}
+	collectedImport atomic.Bool // one multi-image import per process; leave room for interactive intake
+	thumbnails      thumbnailCache
 }
 
 func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, error) {
