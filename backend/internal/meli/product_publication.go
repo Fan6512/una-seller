@@ -1941,7 +1941,7 @@ func (s *Service) reviewPictureSet(ctx context.Context, r reviewedUploads, g *pi
 	}
 	var raw, original []byte
 	var managed bool
-	err = tx.QueryRow(ctx, `SELECT listing_fields,images,EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$1 AND product_id=$2)
+	err = tx.QueryRow(ctx, `SELECT listing_fields,images,collected_images_managed OR EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$1 AND product_id=$2)
  FROM app.own_products WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND archived_at IS NULL FOR UPDATE`, r.owner, r.product, r.revision).Scan(&raw, &original, &managed)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return ErrPublicationConflict

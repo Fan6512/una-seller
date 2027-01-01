@@ -179,6 +179,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "single_site_failed", mode: publication.PlatformAuto},
 		{name: "single_queue", mode: publication.PlatformAuto},
 		{name: "queue_collected", mode: publication.PlatformAuto},
+		{name: "queue_collected_cos", mode: publication.PlatformAuto},
 		{name: "queue_managed", mode: publication.PlatformAuto},
 		{name: "queue_variant_images", mode: publication.PlatformAuto, family: true},
 		{name: "queue_copy_limit", mode: publication.Localized},
@@ -242,7 +243,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 			var product string
 			var secondReceipt reviewedUploads
-			collected, managed := scenario.name == "queue_collected" || scenario.name == "multi_job" || scenario.name == "multi_job_unknown", scenario.name == "queue_managed"
+			imported := scenario.name == "queue_collected_cos"
+			collected, managed := imported || scenario.name == "queue_collected" || scenario.name == "multi_job" || scenario.name == "multi_job_unknown", scenario.name == "queue_managed"
 			const sourceURL = "https://example.com/red.png"
 			const otherURL = "https://example.com/blue.png"
 			variantImages := scenario.name == "queue_variant_images" || collected && scenario.family
@@ -390,10 +392,27 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			if managed || collected || variantImages {
 				key := sourceURL
 				var cosPic *cosPictureFixture
-				if managed || scenario.name == "queue_collected" {
+				if imported || managed || scenario.name == "queue_collected" {
 					cosPic = setupCOSPicture(t, db, owner)
 				}
 				revision := int64(1)
+				if imported {
+					box := &collections.Store{DB: db}
+					key, err = cosPic.service.SaveOriginal(ctx, owner, bytes.NewReader(cosPic.raw))
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if _, e := db.Exec(context.Background(), "DELETE FROM app.media_refs WHERE owner_user_id=$1", owner); e != nil {
+							t.Error(e)
+						}
+					})
+					state, e := box.AttachCollectedImages(ctx, owner, product, revision, map[string][]string{"": {key}})
+					if e != nil || !state.LocalReady {
+						t.Fatal("import collected", e, state.Reasons)
+					}
+					revision = state.Revision
+				}
 				if managed {
 					t.Cleanup(func() {
 						for _, query := range []string{"DELETE FROM app.media_refs WHERE owner_user_id=$1", "DELETE FROM app.meli_copy_tasks WHERE owner_user_id=$1"} {
@@ -421,6 +440,13 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					revision = replacement.Revision
 				}
 				receipt := reviewedUploads{owner: owner, product: product, store: store, site: "MLB", parent: parent, child: child, listingType: "gold_pro", revision: revision, until: time.Now().Add(time.Hour), bySource: map[string]string{key: "photo-red"}}
+				if imported {
+					stale := receipt
+					stale.bySource = map[string]string{sourceURL: "photo-red"}
+					if e := s.acceptReviewedUploads(ctx, stale); e == nil {
+						t.Fatal("accepted stale source after COS import")
+					}
+				}
 				if variantImages {
 					if e := s.acceptReviewedUploads(ctx, receipt); !errors.Is(e, ErrPublicationNotReady) {
 						t.Fatal("incomplete variant accepted", e)
@@ -451,7 +477,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal("invalid receipt accepted")
 					}
 				}
-				if managed || scenario.name == "queue_collected" {
+				if imported || managed || scenario.name == "queue_collected" {
 					testPictureGrant(t, s, db, receipt, cosPic, true)
 					testPictureGrant(t, s, db, receipt, cosPic, false)
 				} else if e := s.acceptReviewedUploads(ctx, receipt); e != nil {
