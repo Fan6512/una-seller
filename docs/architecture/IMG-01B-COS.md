@@ -27,3 +27,13 @@ Verify the CNAME, HTTPS certificate, ownership and private REST binding before u
 ## Isolation evidence
 
 Run TestCOSPrivateOriginals, TestCOSPreviewOrigin, TestCOSRefusesUnsafeBucket and TestAssetServicePostgresVerifiedLifecycle with a disposable PG17 database. The COS transport is in memory, uses synthetic owner IDs and does not resolve a real storage host. Verify concurrent deduplication, wrong bytes, unsafe ACL, versioning, anonymous access, signed GET bounds and profile isolation. The additional local publication exercise overlays this driver on QA commit 092271502 with both platform and COS transports isolated. Main does not yet include the publication stack. No claims of real provider compatibility or production acceptance follow from these tests.
+
+## IMG-01B · Product image management
+
+Apply migration 0079 before deploying this code. In the product box, save edits before confirming import. Only the owner’s saved image URLs on the approved Amazon and Mercado Libre hosts are eligible. Import accepts at most 120 distinct URLs and 128 MiB per request. A version conflict or partial failure leaves the product untouched. Verified originals may remain unattached and count towards storage. Manual activation starts with an empty managed wall and preserves the source snapshot. Copied products use their existing wall.
+
+The private store retains original bytes. Reuse requires a matching owner, storage profile and verified digest. Thumbnails are generated locally at 200 and 600 px maximum edge. The service keeps at most 512 pairs and 32 MiB in memory. The desktop session keeps up to 128 previews and 16 MiB in memory, cleared at logout. Opening the full image uses a fresh authorized signed read. No CDN or cloud image processing is required.
+
+Usage reports original bytes recorded in this profile, including unattached uploads. References can share one original. Local byte and hit counters cover this login's thumbnails only. They exclude transport overhead, original reads, provider requests and billing.
+
+Publication depends on the separate V2 stack. Its review must select managed references whenever collected_images_managed is true, even without a copy task. Keep publication disabled until the integration change has landed. Never fall back to the source snapshot.

@@ -1417,6 +1417,66 @@ try {
   firstReader.abort();
   assert(await cancelled&&await retained===fixturePNG(2)&&thumbs.length===previousCount+1,"session isolation or concurrent thumbnail sharing failed");
   assert(await getAssetThumbnail(assetA,200,secondReader.signal)===fixturePNG(2)&&localThumbnailUsage().hits===1,"shared thumbnail failed to populate local cache");
+  // Independent collected product. Switch a saved link draft to managed assets only after the real confirmation.
+  const copyFetch=window.fetch,previousDecision=window.answerConfirmation;
+  window.answerConfirmation=undefined;
+  const collectedId="own-collected",collectedPath="/api/v1/products/"+collectedId;
+  const collectedCalls=[];
+  let collected={...record,id:collectedId,title:"Collected image fixture",source_product_id:"source-collected",
+    managed_copy_images:false,main_asset_id:null,revision:21,
+    listing_fields:{...managedRecord.listing_fields,titles:{en:"Collected image fixture",es:"",pt:""},
+      images:[{url:"https://asset-preview.invalid/main.png",type:"main"}],
+      variants:[{...managedRecord.listing_fields.variants[0],image_urls:["https://asset-preview.invalid/secondary.png"]}]}};
+  const importedWall={revision:22,slots:[ready(0,assetA),{...ready(0,assetB),variant_key:"sku-fixture"}],
+    source_review:[],review_confirmed:true,local_ready:true,publication_blocked:true,reasons:[]};
+  window.fetch=async (path,options)=>{
+    const {pathname}=new URL(path,location.href);
+    if(pathname==="/api/v1/products")return Response.json({items:[collected]});
+    if(pathname===collectedPath){
+      collectedCalls.push("detail-"+collected.revision);
+      return Response.json(collected);
+    }
+    if(pathname===collectedPath+"/images/import"){
+      collectedCalls.push("import");
+      const body=JSON.parse(options.body);
+      assert(options.method==="POST"&&body.expected_revision===21&&body.manual===false&&body.confirm===true&&
+        Object.keys(body).length===3,"import must use the saved revision without sending source links");
+      collected={...collected,managed_copy_images:true,main_asset_id:assetA,revision:22};
+      return Response.json(importedWall);
+    }
+    if(pathname===collectedPath+"/copy-images"){
+      assert(options.method==="GET"&&collected.managed_copy_images,"unexpected collected image request");
+      collectedCalls.push("wall");
+      return Response.json(importedWall);
+    }
+    return copyFetch(path,options);
+  };
+  const openCollected=async()=>{
+    flushSync(()=>root.render(null));
+    flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+      React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+    await click(".product-card-tile button","Collected image fixture");
+    await click('[role="tab"]',"图片管理");
+  };
+  await openCollected();
+  await click(".working-draft button","导入采集原图");
+  await loaded("dialog[open] .una-dialog-description","原采集图片保留");
+  await click(".una-confirm-actions button","取消");
+  await waitFor(()=>!document.querySelector("dialog[open]"),"cancel collected import");
+  assert(collectedCalls.join()==="detail-21","cancelled import changed product");
+  await click(".working-draft button","导入采集原图");
+  await click(".una-confirm-actions button","确认导入采集原图");
+  await waitFor(()=>galleryWidths()==="2"&&document.querySelector('[aria-label="选择已有图片资产"]'),"imported collected wall");
+  assert(collectedCalls.join()==="detail-21,import,detail-22,wall","import did not verify detail and slots");
+  chooseSku();
+  await waitFor(()=>galleryWidths()==="3","collected SKU asset after import");
+  await openCollected();
+  await waitFor(()=>galleryWidths()==="2"&&document.querySelector('[aria-label="选择已有图片资产"]'),"reopened collected main");
+  assert(!document.querySelector(".working-draft").textContent.includes("导入采集原图")&&
+    collectedCalls.join()==="detail-21,import,detail-22,wall,detail-22,wall","reopen did not restore managed state");
+  chooseSku();
+  await waitFor(()=>galleryWidths()==="3","reopened collected SKU");
+  window.answerConfirmation=previousDecision;
   window.IntersectionObserver=originalObserver;
   Object.defineProperty(HTMLImageElement.prototype,"src",srcDescriptor);
   window.fetch=beforeManagedFetch;
