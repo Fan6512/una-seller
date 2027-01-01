@@ -15,10 +15,10 @@ jobs:
       matrix:
         include:
           - pr: 400
-            sha: '42406c4bdf9c8fa2fb3bb08b43202d957220204a'
+            sha: '1ab391322be71c73fca6acb00da17a4d23bfac0c'
             tests: 'DuplicateOriginalInPictureGroup|ProductPublicationPostgresHTTP'
           - pr: 401
-            sha: '88ec32f9e41505ac950f3f0ccc2338c94c59b155'
+            sha: '2c477da8aad74de79a1f13c1f67eaf32f4986fe2'
             tests: 'ProductPublicationPostgresHTTP|PublicationHistoryHTTP'
           - pr: 402
             sha: '06f95007e2a74dd238bf4e7f17414dd5c39f902c'
@@ -27,7 +27,7 @@ jobs:
             sha: '744316b3b7133c246455d84b11c81d9994340efd'
             tests: 'ProductPublicationPostgresHTTP|ListingBindingArchivePostgres|PublicationBatchReceiptPostgres'
           - pr: 399
-            sha: 'd91e55bf693f9825889df064a346ad1b4c8aadd2'
+            sha: '380340e364acfe10b31341a20bdb2b6b1dc1d73e'
             tests: 'ManualProcurementPG17|ManualTrackingPurchasePG17'
           - pr: 396
             sha: '1ed23caf00edf385e8a69423f9219aec15d438d9'
@@ -81,3 +81,6 @@ jobs:
         run: |
           npm ci
           npm run build
+      - if: matrix.pr == 401
+        working-directory: apps/desktop
+        run: node --test tests/collectionPublicationUi.test.mjs
