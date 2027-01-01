@@ -41,6 +41,7 @@ type Config struct {
 	PublicationWorkerEnabled          bool
 	ListingTasksEnabled               bool
 	ListingActionsEnabled             bool
+	PictureUploadsEnabled             bool
 	ListingContinuityEnabled          bool
 	CopyTasksEnabled                  bool
 	BatchCopyTasksEnabled             bool

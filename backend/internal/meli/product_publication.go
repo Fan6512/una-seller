@@ -71,7 +71,7 @@ type PublicationResult struct {
 
 func (s *Service) PublicationTargets(ctx context.Context, owner string, p collections.OwnProduct) ([]PublicationTarget, error) {
 	rows, err := s.db.Query(ctx, `
- SELECT i.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),i.site_id,i.listing_type_id,'',0,'' FROM app.cbt_publication_inputs i
+ SELECT i.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),i.site_id,i.listing_type_id,'',0,'' FROM app.cbt_reviewed_publication_inputs i
  JOIN app.meli_store_connections c ON c.id=i.store_id AND c.owner_user_id=i.owner_user_id AND c.unbound_at IS NULL
  WHERE i.owner_user_id=$1::uuid AND i.own_product_id=$2::uuid AND i.product_revision=$3
  AND NOT EXISTS (SELECT FROM app.cbt_publication_jobs j WHERE j.owner_user_id=i.owner_user_id
@@ -101,7 +101,7 @@ func (s *Service) PublicationTargets(ctx context.Context, owner string, p collec
  ) h JOIN app.meli_store_connections c ON c.id=h.store_id AND c.owner_user_id=h.owner_user_id AND c.unbound_at IS NULL
  WHERE NOT EXISTS (SELECT 1 FROM app.cbt_publication_attempts a WHERE a.owner_user_id=h.owner_user_id
  AND a.own_product_id=h.own_product_id AND a.store_id=h.store_id AND a.released_at IS NULL)
- AND NOT EXISTS (SELECT 1 FROM app.cbt_publication_inputs i WHERE i.owner_user_id=h.owner_user_id
+ AND NOT EXISTS (SELECT 1 FROM app.cbt_reviewed_publication_inputs i WHERE i.owner_user_id=h.owner_user_id
  AND i.own_product_id=h.own_product_id AND i.store_id=h.store_id AND i.site_id=h.site_id
  AND i.product_revision=$3 AND i.approved_until>now() AND c.seller_id=i.parent_seller_id
  AND c.status='connected' AND c.marketplaces_status='verified' AND c.operations_enabled AND NOT c.read_only_protection AND c.publication_enabled)
@@ -218,7 +218,7 @@ func (s *Service) planSite(ctx context.Context, owner string, p collections.OwnP
 	var approval publicationApproval
 	var pictures []byte
 	err := s.db.QueryRow(preflight, `SELECT parent_seller_id,site_seller_id,listing_type_id,pictures_by_variant
- FROM app.cbt_publication_inputs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND store_id=$3::uuid
+ FROM app.cbt_reviewed_publication_inputs WHERE owner_user_id=$1::uuid AND own_product_id=$2::uuid AND store_id=$3::uuid
  AND product_revision=$4 AND site_id=$5 AND approved_until>now()`, owner, p.ID, in.StoreID, in.Revision, in.Site).
 		Scan(&approval.parent, &approval.child, &approval.listingType, &pictures)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -635,18 +635,6 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 			return publicationAttempt{}, err
 		}
 	}
-	// Imported drafts are intentionally blocked until the asset/review
-	// handoff has been verified. This guard cannot be bypassed by edits or
-	// manually supplying a target Picture ID.
-	var blocked bool
-	if err := tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.meli_copy_tasks
- WHERE owner_user_id=$1::uuid AND product_id=$2::uuid AND publication_blocked)`, owner, product).Scan(&blocked); err != nil {
-		return publicationAttempt{}, err
-	}
-	if blocked {
-		return publicationAttempt{}, ErrPublicationNotReady
-	}
-
 	digest := p.PayloadSHA256()
 	var a publicationAttempt
 	for i, plan := range append([]sitePlan{{auth, scope, approval, pictures, p}}, additional...) {
@@ -658,7 +646,7 @@ func (s *Service) reservePublication(ctx context.Context, owner, product string,
 			correction = ""
 		}
 		err = tx.QueryRow(ctx, `WITH approved AS (
- SELECT c.id FROM app.meli_store_connections c JOIN app.cbt_publication_inputs i ON i.store_id=c.id AND i.owner_user_id=c.owner_user_id
+ SELECT c.id FROM app.meli_store_connections c JOIN app.cbt_reviewed_publication_inputs i ON i.store_id=c.id AND i.owner_user_id=c.owner_user_id
  WHERE c.id=$3::uuid AND c.owner_user_id=$1::uuid AND c.seller_id=$7 AND c.status='connected'
  AND c.access_token_ciphertext=$13 AND c.marketplaces_status='verified' AND c.marketplaces=$14::jsonb
  AND i.own_product_id=$2::uuid AND i.product_revision=$4 AND i.site_id=$5 AND i.parent_seller_id=$7 AND i.site_seller_id=$8
@@ -1774,13 +1762,13 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
  COALESCE(a.primary_request,a.request_id)=COALESCE(b.primary_request,b.request_id) AND b.site_id<>a.site_id
  AND b.owner_user_id=a.owner_user_id AND b.store_id=a.store_id AND b.own_product_id=a.own_product_id AND b.released_at IS NULL
  JOIN app.cbt_publication_identities i ON i.request_id=b.request_id
- JOIN app.cbt_publication_inputs t ON t.store_id=a.store_id AND t.owner_user_id=a.owner_user_id AND t.product_revision=a.product_revision
+ JOIN app.cbt_reviewed_publication_inputs t ON t.store_id=a.store_id AND t.owner_user_id=a.owner_user_id AND t.product_revision=a.product_revision
  AND t.site_id=a.site_id AND t.own_product_id=a.own_product_id AND t.approved_until>now()
  WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.retry_version=$3 AND i.verified_listing->>'SitelessUPID'=$4
  AND a.product_revision=$5 LIMIT 1`, request, owner, version, id, p.Revision).Scan(&sku, &source, &listingType)
 		if errors.Is(err, pgx.ErrNoRows) && a.failures[id] != "local.not_submitted" {
 			err = s.db.QueryRow(ctx, `SELECT t.listing_type_id FROM app.cbt_publication_attempts a
- JOIN app.cbt_publication_inputs t USING(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id)
+ JOIN app.cbt_reviewed_publication_inputs t USING(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id)
  WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.retry_version=$3 AND a.product_revision=$4 AND t.approved_until>now()`, request, owner, version, p.Revision).Scan(&listingType)
 			if err != nil {
 				return empty, ErrPublicationConflict
@@ -1853,13 +1841,12 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
  SELECT a.request_id,gen_random_uuid() AS send_id FROM app.cbt_publication_attempts a
  JOIN app.meli_store_connections c ON c.id=a.store_id AND c.owner_user_id=a.owner_user_id
  JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
- JOIN app.cbt_publication_inputs t ON t.store_id=a.store_id AND t.owner_user_id=a.owner_user_id AND t.own_product_id=p.id
+ JOIN app.cbt_reviewed_publication_inputs t ON t.store_id=a.store_id AND t.owner_user_id=a.owner_user_id AND t.own_product_id=p.id
  AND t.site_id=a.site_id AND t.parent_seller_id=a.parent_seller_id AND t.site_seller_id=a.site_seller_id AND t.product_revision=p.revision
  WHERE a.request_id=$1 AND a.owner_user_id=$2 AND a.store_id=$3 AND a.product_revision=p.revision AND p.revision=$4
  AND p.archived_at IS NULL AND c.seller_id=a.parent_seller_id AND c.status='connected' AND c.marketplaces_status='verified'
  AND c.marketplaces=$5::jsonb AND c.access_token_ciphertext=$6 AND c.access_token_expires_at>clock_timestamp()
  AND t.listing_type_id=$7 AND t.approved_until>clock_timestamp() AND (`+retrySiteEligible+`)
- AND NOT EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$2 AND product_id=p.id AND publication_blocked)
  AND EXISTS(SELECT FROM app.cbt_publication_identities i WHERE i.request_id=a.request_id AND i.seller_sku=$10 AND i.verified_listing IS NULL)
  AND NOT EXISTS (SELECT FROM app.cbt_publication_identities i JOIN app.cbt_publication_attempts b USING(request_id,store_id)
  WHERE i.store_id=a.store_id AND i.verified_listing->>'SitelessUPID'=$8 AND (i.seller_sku<>$10 OR COALESCE(b.primary_request,b.request_id)<>COALESCE(a.primary_request,a.request_id)))
@@ -1906,4 +1893,157 @@ func (s *Service) RetryPublicationSite(ctx context.Context, owner string, p coll
 		}
 	}
 	return s.VerifyPublication(ctx, owner, p.ID, store, site)
+}
+
+// Only the trusted image workflow may supply these verified upload results.
+// No request DTO, client-supplied Picture ID or platform call belongs here.
+type reviewedUploads struct {
+	owner, product, store, site, parent, child, listingType string
+	revision                                                int64
+	until                                                   time.Time
+	bySource                                                map[string]string // exact saved URL or owner-scoped managed asset UUID -> target Picture ID
+}
+
+func (s *Service) acceptReviewedUploads(ctx context.Context, r reviewedUploads) error {
+	return s.reviewPictureSet(ctx, r, nil)
+}
+
+func (s *Service) reviewPictureSet(ctx context.Context, r reviewedUploads, g *pictureGrant) error {
+	tx, err := s.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx)
+	var id string
+	err = tx.QueryRow(ctx, `SELECT id::text FROM app.meli_store_connections c WHERE id=$1 AND owner_user_id=$2
+ AND seller_id=$3 AND status='connected' AND unbound_at IS NULL AND marketplaces_status='verified'
+ AND access_token_expires_at>clock_timestamp()
+ AND (SELECT count(*)=1 AND bool_and(m->>'user_id'=$5) FROM jsonb_array_elements(c.marketplaces) m
+ WHERE m->>'site_id'=$4 AND m->>'logistic_type'='remote') FOR UPDATE`, r.store, r.owner, r.parent, r.site, r.child).Scan(&id)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPublicationNotReady
+	}
+	if err != nil {
+		return err
+	}
+	if err = checkLockedStoreAction(ctx, tx, r.owner, r.store, storePublish, false); err != nil {
+		return err
+	}
+	var raw, original []byte
+	var managed bool
+	err = tx.QueryRow(ctx, `SELECT listing_fields,images,collected_images_managed OR EXISTS(SELECT FROM app.meli_copy_tasks WHERE owner_user_id=$1 AND product_id=$2)
+ FROM app.own_products WHERE owner_user_id=$1 AND id=$2 AND revision=$3 AND archived_at IS NULL FOR UPDATE`, r.owner, r.product, r.revision).Scan(&raw, &original, &managed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrPublicationConflict
+	}
+	if err != nil {
+		return err
+	}
+	var f collections.ListingFields
+	if err = json.Unmarshal(raw, &f); err != nil {
+		return err
+	}
+	groups := map[string][]string{}
+	if managed {
+		state, e := collections.LockedCopyImageState(ctx, tx, r.owner, r.product)
+		if e != nil {
+			return e
+		}
+		if state.Revision == r.revision && slices.Contains(state.Reasons, "image_too_large") {
+			return publication.ErrPictureTooLarge
+		}
+		if !state.LocalReady || state.Revision != r.revision {
+			return ErrPublicationNotReady
+		}
+		for _, slot := range state.Slots {
+			groups[slot.VariantKey] = append(groups[slot.VariantKey], *slot.AssetID)
+		}
+	} else {
+		if f.Images == nil {
+			if err = json.Unmarshal(original, &f.Images); err != nil {
+				return err
+			}
+		}
+		if f.Images != nil {
+			for _, img := range *f.Images {
+				groups[""] = append(groups[""], img.URL)
+			}
+		}
+		if f.Variants != nil {
+			for _, v := range *f.Variants {
+				groups[v.VariantID] = v.ImageURLs
+			}
+		}
+	}
+	if len(groups[""]) == 0 {
+		return ErrPublicationNotReady
+	}
+	if f.Variants != nil && len(*f.Variants) > 0 {
+		if f.VariantIdentityVersion != 1 || len(groups) != len(*f.Variants)+1 {
+			return ErrPublicationNotReady
+		}
+		for _, v := range *f.Variants {
+			if _, exists := groups[v.VariantID]; v.VariantID == "" || !exists {
+				return ErrPublicationNotReady
+			}
+		}
+	}
+	if g != nil {
+		if err = g.lock(ctx, tx, r, groups, managed); err != nil {
+			return err
+		}
+		if g.id == "" || g.next != "" {
+			return tx.Commit(ctx)
+		}
+	}
+	pictures := publicationPictures{}
+	used := map[string]bool{}
+	for key, sources := range groups {
+		seen := map[string]bool{}
+		for _, source := range sources {
+			pic := r.bySource[source]
+			if source == "" || pic == source || collections.ValidUserID(pic) || !actionIdentifier.MatchString(pic) || seen[pic] {
+				return ErrPublicationNotReady
+			}
+			seen[pic] = true
+			used[source] = true
+			pictures[key] = append(pictures[key], pic)
+		}
+	}
+	if len(used) != len(r.bySource) {
+		return ErrPublicationNotReady
+	}
+	if f.Variants == nil || len(*f.Variants) == 0 {
+		pictures[publication.SingleKey] = pictures[""]
+	} else {
+		for _, v := range *f.Variants {
+			if len(pictures[v.VariantID]) == 0 {
+				pictures[v.VariantID] = pictures[""]
+			}
+		}
+	}
+	delete(pictures, "")
+	data, err := json.Marshal(pictures)
+	if err != nil {
+		return err
+	}
+	tag, err := tx.Exec(ctx, `INSERT INTO app.cbt_publication_inputs(owner_user_id,own_product_id,store_id,product_revision,
+ site_id,parent_seller_id,site_seller_id,listing_type_id,pictures_by_variant,approved_until,image_review)
+ SELECT $1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::text,$6::text,$7::text,$8::text,$9::jsonb,$10::timestamptz,
+ jsonb_build_array($1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::text,$6::text,$7::text,$8::text,$9::jsonb,extract(epoch FROM $10::timestamptz))
+ WHERE $10::timestamptz>clock_timestamp()
+ ON CONFLICT (owner_user_id,own_product_id,store_id,product_revision,site_id)
+ DO UPDATE SET approved_until=excluded.approved_until,image_review=excluded.image_review
+ WHERE app.cbt_publication_inputs.approved_until<=clock_timestamp()
+ AND app.cbt_publication_inputs.parent_seller_id=excluded.parent_seller_id
+ AND app.cbt_publication_inputs.site_seller_id=excluded.site_seller_id
+ AND app.cbt_publication_inputs.listing_type_id=excluded.listing_type_id
+ AND app.cbt_publication_inputs.pictures_by_variant=excluded.pictures_by_variant`, r.owner, r.product, r.store, r.revision, r.site, r.parent, r.child, r.listingType, string(data), r.until)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return ErrPublicationConflict
+	}
+	return tx.Commit(ctx)
 }

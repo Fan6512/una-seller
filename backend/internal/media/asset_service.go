@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/Fan6512/una-seller/backend/internal/publication"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -128,6 +129,26 @@ func (s *AssetService) SignedRead(ctx context.Context, owner, assetID string) (S
 		return SignedAssetRead{}, ErrOriginalStorage
 	}
 	return SignedAssetRead{URL: signed, ExpiresInSeconds: int(AssetReadTTL / time.Second)}, nil
+}
+
+func (s *AssetService) PublicationOriginal(ctx context.Context, owner, assetID string) ([]byte, error) {
+	key, digest, err := s.originalKey(ctx, owner, assetID)
+	if err != nil {
+		return nil, err
+	}
+	body, err := s.objects.Get(ctx, key)
+	if err != nil {
+		return nil, ErrOriginalStorage
+	}
+	defer body.Close()
+	meta, data, err := InspectPublicationOriginal(body)
+	if errors.Is(err, publication.ErrPictureTooLarge) {
+		return nil, err
+	}
+	if err != nil || meta.SHA256 != digest {
+		return nil, ErrOriginalMismatch
+	}
+	return data, nil
 }
 
 func (s *AssetService) originalKey(ctx context.Context, owner, assetID string) (string, string, error) {

@@ -1262,6 +1262,7 @@ try {
         ?Response.json({url:"https://asset-preview.invalid/original.png",expires_in_seconds:60})
         :Response.json({error:"expired"},{status:401}));
     }
+    if(url.pathname==="/api/v1/products/"+managedId+"/publication"&&options.method==="GET")return Promise.resolve(Response.json({targets:[]}));
     if(url.pathname==="/api/v1/products/"+managedId+"/copy-images"){
       if(options.method==="GET"){imageReads++;return Promise.resolve(Response.json(imageResponse()));}
       const body=JSON.parse(options.body);imageWrites.push(body);
@@ -1318,6 +1319,8 @@ try {
     throw Error("Managed image fixture timeout: "+label);
   };
   await waitFor(()=>retryButton()&&!retryButton().disabled,"initial actionable retry");
+  await click("button","准备刊登");
+  await waitFor(()=>document.body.textContent.includes("目标店铺图片审批"),"missing managed publication guidance");
   const assetSelect=document.querySelector('[aria-label="选择已有图片资产"]');
   assert(assetSelect&&[...assetSelect.options].some(o=>o.value===assetB)&&![...assetSelect.options].some(o=>o.value===assetA),
     "asset picker exposed already occupied same-group asset");

@@ -348,7 +348,7 @@ func (s *Service) runPublicationJob(parent context.Context) (bool, error) {
 		}
 		return "后台处理未完成，未取得具体原因，请按批次核实刊登记录"
 	}
-	if err != nil || p.Archived || p.ManagedCopyImages || p.Revision != in.Revision || settings.Draft {
+	if err != nil || p.Archived || p.Revision != in.Revision || settings.Draft {
 		for site := range targets {
 			reasons[site] = "商品不可用或版本发生变化"
 			if settings.Draft {
