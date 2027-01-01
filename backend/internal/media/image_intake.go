@@ -44,15 +44,18 @@ func (s *AssetService) UploadOriginal(ctx context.Context, owner, expected strin
 // storage profile. A hit must still independently verify current object bytes.
 // A missing metadata row is a miss even if an orphan object exists.
 func (s *AssetService) FindVerifiedOriginal(ctx context.Context, owner, digest string) (string, error) {
-	key, err := OriginalObjectKey(owner, digest)
-	if err != nil {
-		return "", err
-	}
 	release, err := s.acquireIntake()
 	if err != nil {
 		return "", err
 	}
 	defer release()
+	return s.findVerifiedOriginal(ctx, owner, digest)
+}
+func (s *AssetService) findVerifiedOriginal(ctx context.Context, owner, digest string) (string, error) {
+	key, err := OriginalObjectKey(owner, digest)
+	if err != nil {
+		return "", err
+	}
 	var id, storedKey string
 	var size int64
 	err = s.db.QueryRow(ctx, `SELECT id::text, object_key, byte_size FROM app.media_assets

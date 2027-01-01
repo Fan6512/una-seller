@@ -87,7 +87,7 @@ func TestAssetServicePostgresVerifiedLifecycle(t *testing.T) {
 	if err != nil || cosID == first {
 		t.Fatal("COS namespace isolation", err)
 	}
-	if again, err := cosService.SaveOriginal(ctx, owner, bytes.NewReader(data)); err != nil || again != cosID || fixture.created != 1 {
+	if again, err := cosService.SaveOriginal(ctx, owner, bytes.NewReader(data)); err != nil || again != cosID || fixture.created != 1 || fixture.puts != 1 {
 		t.Fatal("COS deduplication", err)
 	}
 	if _, err := cosService.SignedRead(ctx, other, cosID); !errors.Is(err, ErrAssetNotFound) {
@@ -108,6 +108,19 @@ func TestAssetServicePostgresVerifiedLifecycle(t *testing.T) {
 	}
 	if read, err := previewService.SignedRead(ctx, owner, cosID); err != nil || read.ExpiresInSeconds != 60 || fixture.previewProbes != 1 {
 		t.Fatal("COS owner preview", err)
+	}
+	usage, err := cosService.Usage(ctx, owner)
+	if err != nil || usage != (Usage{Assets: 1, Bytes: int64(len(data))}) {
+		t.Fatal("unexpected profile usage", usage, err)
+	}
+	product := seedCopyImageProduct(t, ctx, tx, owner)
+	if _, err := tx.Exec(ctx, `INSERT INTO app.media_refs(owner_user_id,own_product_id,variant_key,position,asset_id,state)
+ VALUES($1::uuid,$2::uuid,'',0,$3::uuid,'ready'),($1::uuid,$2::uuid,'0123456789abcdef0123456789abcdef',0,$3::uuid,'ready')`, owner, product, cosID); err != nil {
+		t.Fatal(err)
+	}
+	usage, err = cosService.Usage(ctx, owner)
+	if err != nil || usage != (Usage{Assets: 1, Bytes: int64(len(data)), Refs: 2, ReferencedAssets: 1, ReferencedBytes: int64(len(data))}) {
+		t.Fatal("shared original counted twice", usage, err)
 	}
 	fixture.public = true
 	if _, err := cosService.SaveOriginal(ctx, other, bytes.NewReader(data)); err == nil {

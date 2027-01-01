@@ -57,6 +57,10 @@ func storeVerifiedOriginal(ctx context.Context, objects PrivateOriginalObjects, 
 	if expected != "" && expected != original.SHA256 {
 		return VerifiedOriginal{}, ErrInvalidOriginal
 	}
+	return storeInspectedOriginal(ctx, objects, owner, original, data)
+}
+
+func storeInspectedOriginal(ctx context.Context, objects PrivateOriginalObjects, owner string, original Original, data []byte) (VerifiedOriginal, error) {
 	key, err := OriginalObjectKey(owner, original.SHA256)
 	if err != nil {
 		return VerifiedOriginal{}, err
