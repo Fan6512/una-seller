@@ -22,7 +22,8 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 	default:
 		return nil, media.ErrInvalidStorageConfig
 	}
-	if db == nil || os.Getenv("UNA_SELLER_MEDIA_DRIVER") != "s3" {
+	driver := os.Getenv("UNA_SELLER_MEDIA_DRIVER")
+	if db == nil || (driver != "s3" && driver != "cos") {
 		return nil, media.ErrInvalidStorageConfig
 	}
 	cfg := media.S3OriginalConfig{
@@ -46,11 +47,30 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 	if strings.ContainsAny(session, "\r\n") {
 		return nil, media.ErrInvalidStorageConfig
 	}
-	objects, err := media.NewS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
-		return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret, SessionToken: session, Source: "una-seller-media-env"}, nil
-	}))
+	var service *media.AssetService
+	var err error
+	if driver == "cos" {
+		if cfg.ForcePathStyle {
+			return nil, media.ErrInvalidStorageConfig
+		}
+		service, err = media.NewCOSAssetService(db, media.COSConfig{
+			Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
+			SecretID: id, SecretKey: secret, Token: session,
+			AcceptedBucket: os.Getenv("UNA_SELLER_MEDIA_COS_ACCEPTED_ENDPOINT"),
+			PreviewOrigin:  os.Getenv("UNA_SELLER_MEDIA_COS_PREVIEW_ORIGIN"),
+		})
+	} else {
+		objects, initErr := media.NewS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return aws.Credentials{AccessKeyID: id, SecretAccessKey: secret, SessionToken: session, Source: "una-seller-media-env"}, nil
+		}))
+		if initErr != nil {
+			return nil, media.ErrInvalidStorageConfig
+		}
+
+		service, err = media.NewAssetService(db, objects)
+	}
 	if err != nil {
-		return nil, media.ErrInvalidStorageConfig
+		return nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -62,5 +82,5 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 	if !ready {
 		return nil, errors.New("media storage requires migration 0038")
 	}
-	return media.NewAssetService(db, objects)
+	return service, nil
 }

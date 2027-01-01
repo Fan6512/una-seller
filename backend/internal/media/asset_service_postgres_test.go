@@ -75,4 +75,45 @@ func TestAssetServicePostgresVerifiedLifecycle(t *testing.T) {
 	if err := tx.QueryRow(ctx, `SELECT count(*) FROM app.media_assets WHERE owner_user_id IN ($1::uuid,$2::uuid)`, owner, other).Scan(&count); err != nil || count != 2 {
 		t.Fatalf("unexpected metadata count: %d, %v", count, err)
 	}
+
+	// The same intake path is used by the copy worker and reviewed collected images.
+	// COS must not reinterpret IDs or deduplicate against a different namespace.
+	fixture := newCOSFixture(t)
+	cosService, err := newCOSAssetService(tx, testCOSConfig(), fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cosID, err := cosService.SaveOriginal(ctx, owner, bytes.NewReader(data))
+	if err != nil || cosID == first {
+		t.Fatal("COS namespace isolation", err)
+	}
+	if again, err := cosService.SaveOriginal(ctx, owner, bytes.NewReader(data)); err != nil || again != cosID || fixture.created != 1 {
+		t.Fatal("COS deduplication", err)
+	}
+	if _, err := cosService.SignedRead(ctx, other, cosID); !errors.Is(err, ErrAssetNotFound) {
+		t.Fatal("COS cross-owner read")
+	}
+	if _, err := cosService.SignedRead(ctx, owner, first); !errors.Is(err, ErrOriginalStorage) {
+		t.Fatal("COS remapped old asset")
+	}
+	previewConfig := testCOSConfig()
+	previewConfig.PreviewOrigin = previewOrigin
+	fixture.rules = previewRule
+	previewService, err := newCOSAssetService(tx, previewConfig, fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := previewService.SignedRead(ctx, other, cosID); !errors.Is(err, ErrAssetNotFound) || fixture.previewProbes != 0 {
+		t.Fatal("cross-owner preview probe")
+	}
+	if read, err := previewService.SignedRead(ctx, owner, cosID); err != nil || read.ExpiresInSeconds != 60 || fixture.previewProbes != 1 {
+		t.Fatal("COS owner preview", err)
+	}
+	fixture.public = true
+	if _, err := cosService.SaveOriginal(ctx, other, bytes.NewReader(data)); err == nil {
+		t.Fatal("COS public object persisted")
+	}
+	if err := tx.QueryRow(ctx, "SELECT count(*) FROM app.media_assets WHERE storage_profile=$1 AND owner_user_id=$2::uuid", cosService.profile, other).Scan(&count); err != nil || count != 0 {
+		t.Fatal("COS private check must precede insert", err)
+	}
 }
