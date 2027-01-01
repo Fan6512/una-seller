@@ -2016,6 +2016,11 @@ func TestPublicationRulesOriginalPreserved(t *testing.T) {
 }
 
 func TestPublicationDraftMissingFields(t *testing.T) {
+	f0 := collections.ListingFields{Variants: &[]collections.ListingVariant{{SellerSKU: "RED"}, {SellerSKU: "BLUE"}}}
+	issues := strings.Join(PublicationDraftIssues(f0), "；")
+	if !strings.Contains(issues, "规格 2：缺少库存") || !strings.Contains(issues, "规格 1：缺少目标净回款") || strings.Contains(issues, "站点标题") {
+		t.Fatal(issues)
+	}
 	f := collections.ListingFields{}
 	in := PublicationConfirmation{Site: "MLB", TitleMode: publication.Localized}
 	var invalid PublicationInputError

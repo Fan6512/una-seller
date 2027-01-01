@@ -559,6 +559,7 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   const ask = useConfirmation();
   const [open,setOpen]=useState(Boolean(complete));
   const [pictures,setPictures]=useState<PictureTarget[]>([]);
+  const [issues,setIssues]=useState<string[]>([]);
   const [pictureMessage,setPictureMessage]=useState("");
   const [targets,setTargets]=useState<ProductPublicationTarget[]>([]);
   const [records,setRecords]=useState<ProductPublicationRecord[]>([]);
@@ -656,9 +657,13 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     if(!open||batch)return;
     const controller=new AbortController();
     setLoading(true);
-    setPictures([]);
-    void getPublicationTargets(product.id,controller.signal).then(({targets:next,records:history,picture_targets})=>{
+    setPictures([]);setIssues([]);
+    void getPublicationTargets(product.id,controller.signal).then(({targets:next,records:history,picture_targets,draft_issues,product_revision})=>{
       if(controller.signal.aborted)return;
+      if(product_revision!=null&&product_revision!==product.revision){
+        setStaleRevision(true);setTargets([]);setSelection("");setLoadMessage("商品版本已变化，请重新加载商品再准备刊登。");return;
+      }
+      setIssues(draft_issues??[]);
       if(complete){
         if(retry){
           const latest=history?.find(r=>r.store_id===retry.store_id && r.site_id===retry.site_id && r.logistic_type==="remote");
@@ -862,6 +867,10 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
   };
   if(!open)return <button type="button" disabled={disabled||suspended} onClick={()=>{if(suspended)return;setManualMode(null);setOpen(true);}}>准备刊登</button>;
   return <div className="working-draft">
+    {issues.length>0&&<details open className="listing-fields-note">
+      <summary>已保存商品有 {issues.length} 项待补充 · 在上方编辑并保存后重新检查</summary>
+      <ul>{issues.map(issue=><li key={issue}>{issue}</li>)}</ul>
+    </details>}
     {pictureMessage&&<p role="status">{pictureMessage}</p>}
     {uploadingPictures&&<Button disabled={stoppingPictures} onClick={()=>{
       pictureStop.current?.abort();
