@@ -389,6 +389,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 			if managed || collected || variantImages {
 				key := sourceURL
+				var cosPic *cosPictureFixture
+				if managed || scenario.name == "queue_collected" {
+					cosPic = setupCOSPicture(t, db, owner)
+				}
 				revision := int64(1)
 				if managed {
 					t.Cleanup(func() {
@@ -406,9 +410,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						t.Fatal("save copy", e)
 					}
 					revision = edited.Revision
-					if err = db.QueryRow(ctx, `INSERT INTO app.media_assets(owner_user_id,sha256,storage_profile,object_key,byte_size,content_type,width,height)
- VALUES ($1::uuid,$2,'test','originals/'||$1::uuid::text||'/'||$2,100,'image/png',10,10) RETURNING id::text`, owner, strings.Repeat("b", 64)).Scan(&key); err != nil {
-						t.Fatal(err)
+					key, err = cosPic.service.SaveOriginal(ctx, owner, bytes.NewReader(cosPic.raw))
+					if err != nil {
+						t.Fatal("save copy original", err)
 					}
 					replacement, e := box.EditCopyImages(ctx, owner, product, collections.CopyImageEdit{Action: "set_group", ExpectedRevision: revision, Slots: &[]collections.CopyImageSelection{{AssetID: key}}})
 					if e != nil || len(replacement.Slots) != 1 || replacement.Slots[0].AssetID == nil || *replacement.Slots[0].AssetID != key {
@@ -448,8 +452,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					}
 				}
 				if managed || scenario.name == "queue_collected" {
-					testPictureGrant(t, s, db, receipt, true)
-					testPictureGrant(t, s, db, receipt, false)
+					testPictureGrant(t, s, db, receipt, cosPic, true)
+					testPictureGrant(t, s, db, receipt, cosPic, false)
 				} else if e := s.acceptReviewedUploads(ctx, receipt); e != nil {
 					t.Fatal("valid handoff", e)
 				}
