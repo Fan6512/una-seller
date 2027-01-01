@@ -750,7 +750,7 @@ try {
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
   flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
   const buyerRead = await takePurchase("GET");
-  assert(buyerRead.path.includes("&evidence=buyer"), "buyer read scope");
+  assert(buyerRead.path.includes("&evidence=buyer&revision=" + encodeURIComponent(purchase.updated_at)), "buyer read scope");
   buyerRead.resolve(Response.json({ revision:purchase.updated_at, reference:"match", cost:"different", domestic:"multiple",
     tracking:["SF001","SF002"], net_cny:"10.00", refund_cny:"2.00", review:true }));
   await waitFor(() => document.body.textContent.includes("包裹 2 · SF002"), "buyer parcel missing");
@@ -758,12 +758,17 @@ try {
     "buyer conflict or refund missing");
   flushSync(() => [...document.querySelectorAll('section[aria-label="采购核对"] button')].find(b => b.textContent === "核对货小易物流").click());
   const hxyRead = await takePurchase("GET");
-  assert(hxyRead.path.includes("&evidence=hxy"), "hxy read scope");
+  assert(hxyRead.path.includes("&evidence=hxy&revision=" + encodeURIComponent(purchase.updated_at)), "hxy read scope");
   hxyRead.resolve(Response.json({ revision:purchase.updated_at, domestic:"different", purchase:"match",
     processing:"unknown", warehouse:"unknown", international:"INT-001" }));
   await waitFor(() => document.body.textContent.includes("美客多官方运单 INT-001"), "official evidence missing");
   assert(document.body.textContent.includes("国内运单 冲突") && document.body.textContent.includes("仓库 待核实"),
     "conflict displayed as warehouse fact");
+  flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
+  (await takePurchase("GET")).resolve(Response.json({error:"order_unavailable"}, {status:503}));
+  await waitFor(() => document.body.textContent.includes("无法核对，请检查账号授权"), "failed read not reported");
+  assert(!document.body.textContent.includes("INT-001") && !document.body.textContent.includes("包裹 2 · SF002"),
+    "stale evidence remained after failed revalidation");
   flushSync(() => save().click());
   const conflict = await takePurchase("POST");
   const submitted = JSON.parse(conflict.body);

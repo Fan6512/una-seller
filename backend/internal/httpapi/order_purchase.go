@@ -35,16 +35,16 @@ func (a storeAPI) orderPurchase(w http.ResponseWriter, r *http.Request, store, o
 		kind := q.Get("evidence")
 		buyer := kind == "buyer" && a.service.BuyerReadEnabled()
 		hxy := kind == "hxy" && a.service.HXYEnabled()
-		if len(q["evidence"]) != 1 || r.Method != http.MethodGet || (!buyer && !hxy) {
+		if len(q["revision"]) != 1 || q.Get("revision") == "" || len(q["evidence"]) != 1 || r.Method != http.MethodGet || (!buyer && !hxy) {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "order_purchase_invalid"})
 			return
 		}
 		var result any
 		var err error
 		if buyer {
-			result, err = a.service.ReadBuyerOrder(r.Context(), owner, store, scope, orderID)
+			result, err = a.service.ReadBuyerOrder(r.Context(), owner, store, scope, orderID, q.Get("revision"))
 		} else {
-			result, err = a.service.ReadHXY(r.Context(), owner, store, scope, orderID)
+			result, err = a.service.ReadHXY(r.Context(), owner, store, scope, orderID, q.Get("revision"))
 		}
 		if err != nil {
 			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "order_unavailable"})
