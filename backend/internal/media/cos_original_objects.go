@@ -19,9 +19,9 @@ import (
 // COS uses its native conditional PUT and signature. Product data cannot
 // supply a host, credentials, object name, ACL or signing lifetime.
 type COSConfig struct {
-	Endpoint, Region, Bucket   string
-	SecretID, SecretKey, Token string
-	AcceptedBucket             string
+	Endpoint, Region, Bucket      string
+	SecretID, SecretKey, Token    string
+	AcceptedBucket, PreviewOrigin string
 }
 
 type cosObjects struct {
@@ -31,6 +31,7 @@ type cosObjects struct {
 }
 
 var emptyCOSVersion = regexp.MustCompile(`^\s*(<Status>\s*</Status>|<Status\s*/>)?\s*$`)
+var cosPreviewOrigin = regexp.MustCompile(`^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 var cosBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[1-9][0-9]+$`)
 
 func NewCOSAssetService(db AssetDB, c COSConfig) (*AssetService, error) {
@@ -43,7 +44,14 @@ func newCOSAssetService(db AssetDB, c COSConfig, transport http.RoundTripper) (*
 		c.SecretID == "" || c.SecretKey == "" || strings.ContainsAny(c.SecretID+c.SecretKey+c.Token, " \t\r\n") {
 		return nil, ErrInvalidStorageConfig
 	}
-	endpoint, err := url.Parse(c.Endpoint)
+	// Only presigning uses the alias. The immutable profile and every
+	// authenticated storage request stay on the accepted bucket endpoint.
+	if c.PreviewOrigin == "" {
+		c.PreviewOrigin = c.Endpoint
+	} else if len(c.PreviewOrigin) > len("https://")+253 || !cosPreviewOrigin.MatchString(c.PreviewOrigin) || strings.HasSuffix(c.PreviewOrigin, ".myqcloud.com") || strings.HasSuffix(c.PreviewOrigin, ".tencentcos.cn") {
+		return nil, ErrInvalidStorageConfig
+	}
+	endpoint, err := url.Parse(c.PreviewOrigin)
 	if err != nil {
 		return nil, ErrInvalidStorageConfig
 	}
@@ -149,8 +157,8 @@ func (o *cosObjects) Create(ctx context.Context, key, mime string, data []byte) 
 
 // A private bucket ACL alone cannot rule out a public object ACL or policy.
 // Probe the exact object without credentials, including after deduplication.
-func (o *cosObjects) requirePrivate(ctx context.Context, key string) error {
-	req, err := http.NewRequestWithContext(ctx, "GET", o.cfg.Endpoint+"/"+key, nil)
+func (o *cosObjects) requirePrivate(ctx context.Context, origin, key string) error {
+	req, err := http.NewRequestWithContext(ctx, "GET", origin+"/"+key, nil)
 	if err != nil {
 		return ErrOriginalStorage
 	}
@@ -180,7 +188,7 @@ func (o *cosObjects) Get(ctx context.Context, key string) (io.ReadCloser, error)
 	if !validOriginalStorageKey(key) {
 		return nil, ErrInvalidOriginal
 	}
-	if err := o.requirePrivate(ctx, key); err != nil {
+	if err := o.requirePrivate(ctx, o.cfg.Endpoint, key); err != nil {
 		return nil, err
 	}
 	resp, err := o.request(ctx, "GET", key, "", nil)
@@ -201,15 +209,43 @@ func (o *cosObjects) SignRead(ctx context.Context, key string, ttl time.Duration
 	if !validOriginalStorageKey(key) || ttl < time.Second || ttl > MaxSignedReadTTL || ttl%time.Second != 0 {
 		return "", ErrInvalidOriginal
 	}
-	if err := o.requirePrivate(ctx, key); err != nil {
+	if err := o.requirePrivate(ctx, o.cfg.Endpoint, key); err != nil {
 		return "", err
+	}
+	if o.cfg.PreviewOrigin != o.cfg.Endpoint {
+		// A custom website, accelerator or alias bound to a different bucket
+		// must never receive a signed preview URL. Do not follow redirects.
+		resp, err := o.request(ctx, "GET", "?domain", "", nil)
+		if err != nil {
+			return "", err
+		}
+		var domains cos.BucketGetDomainResult
+		if !decodeCOS(resp, &domains) || resp.StatusCode != http.StatusOK {
+			return "", ErrOriginalStorage
+		}
+		matched := false
+		for _, rule := range domains.Rules {
+			if "https://"+strings.ToLower(rule.Name) != o.cfg.PreviewOrigin {
+				continue
+			}
+			if matched || rule.Status != "ENABLED" || rule.Type != "REST" {
+				return "", ErrOriginalStorage
+			}
+			matched = true
+		}
+		if !matched {
+			return "", ErrOriginalStorage
+		}
+		if err := o.requirePrivate(ctx, o.cfg.PreviewOrigin, key); err != nil {
+			return "", err
+		}
 	}
 	query := url.Values{}
 	if o.cfg.Token != "" {
 		query.Set("x-cos-security-token", o.cfg.Token)
 	}
 	signed, err := o.signer.Object.GetPresignedURL(ctx, "GET", key, o.cfg.SecretID, o.cfg.SecretKey, ttl, &cos.PresignedURLOptions{Query: &query}, true)
-	if err != nil || signed == nil || signed.Scheme != "https" || "https://"+signed.Host != o.cfg.Endpoint || signed.Path != "/"+key || signed.Query().Get("q-signature") == "" {
+	if err != nil || signed == nil || signed.Scheme != "https" || "https://"+signed.Host != o.cfg.PreviewOrigin || signed.Path != "/"+key || signed.Query().Get("q-signature") == "" {
 		return "", ErrOriginalStorage
 	}
 	return signed.String(), nil

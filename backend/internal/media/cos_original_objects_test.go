@@ -15,6 +15,8 @@ import (
 	"time"
 )
 
+const previewOrigin = "https://img.example.test"
+const previewRule = "<DomainRule><Status>ENABLED</Status><Name>img.example.test</Name><Type>REST</Type></DomainRule>"
 const cosOwner = "2a9c0000-0000-4000-8000-000000000091"
 const privateACL = "<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList><Grant><Grantee><ID>owner</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>"
 
@@ -24,12 +26,14 @@ func testCOSConfig() COSConfig {
 }
 
 type cosFixture struct {
-	public        bool
-	t             *testing.T
-	mu            sync.Mutex
-	data          map[string][]byte
-	version, acl  string
-	puts, created int
+	public                       bool
+	rules                        string
+	previewStatus, previewProbes int
+	t                            *testing.T
+	mu                           sync.Mutex
+	data                         map[string][]byte
+	version, acl                 string
+	puts, created                int
 }
 
 func newCOSFixture(t *testing.T) *cosFixture {
@@ -48,6 +52,17 @@ func (f *cosFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 			f.t.Error("credential leaked to anonymous probe")
 		}
 		w := httptest.NewRecorder()
+		origin := r.URL.Scheme + "://" + r.URL.Host
+		if origin == previewOrigin {
+			f.previewProbes++
+			if f.previewStatus != 0 {
+				w.Header().Set("Location", c.Endpoint+r.URL.Path)
+				w.WriteHeader(f.previewStatus)
+				return w.Result(), nil
+			}
+		} else if origin != c.Endpoint {
+			f.t.Error("unexpected anonymous probe destination")
+		}
 		if f.public {
 			w.Write([]byte("anonymous"))
 		} else {
@@ -61,6 +76,8 @@ func (f *cosFixture) RoundTrip(r *http.Request) (*http.Response, error) {
 	}
 	w := httptest.NewRecorder()
 	switch {
+	case r.Method == "GET" && r.URL.Path == "/" && r.URL.RawQuery == "domain":
+		io.WriteString(w, "<DomainConfiguration>"+f.rules+"</DomainConfiguration>")
 	case r.Method == "GET" && r.URL.Path == "/" && r.URL.RawQuery == "versioning":
 		io.WriteString(w, f.version)
 	case r.Method == "GET" && r.URL.Path == "/" && r.URL.RawQuery == "acl":
@@ -177,5 +194,49 @@ func TestCOSRefusesUnsafeBucket(t *testing.T) {
 				t.Fatal("unsafe PUT")
 			}
 		})
+	}
+}
+
+func TestCOSPreviewOrigin(t *testing.T) {
+	ctx := context.Background()
+	f := newCOSFixture(t)
+	c := testCOSConfig()
+	original, err := newCOSAssetService(assetTestDB{}, c, f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, invalid := range []string{"http://img.example.test", "https://127.0.0.1", "https://user@img.example.test", previewOrigin + "/", previewOrigin + ":8443", previewOrigin + "?a=b", previewOrigin + "#x", c.Endpoint} {
+		c.PreviewOrigin = invalid
+		if _, err := newCOSAssetService(assetTestDB{}, c, f); err == nil {
+			t.Fatalf("accepted origin %q", invalid)
+		}
+	}
+	c.PreviewOrigin = previewOrigin
+	s, err := newCOSAssetService(assetTestDB{}, c, f)
+	if err != nil || s.profile != original.profile {
+		t.Fatal("preview alias changed storage identity", err)
+	}
+	saved, err := StoreVerifiedOriginal(ctx, s.objects, cosOwner, bytes.NewReader(testStorePNG(t)))
+	if err != nil || f.previewProbes != 0 {
+		t.Fatal("original write or readback depends on preview", err)
+	}
+	for _, rules := range []string{"", previewRule + previewRule, strings.Replace(previewRule, "ENABLED", "DISABLED", 1), strings.Replace(previewRule, "REST", "WEBSITE", 1), strings.Replace(previewRule, "img.", "other.", 1)} {
+		f.rules = rules
+		if result, err := s.objects.SignRead(ctx, saved.ObjectKey, AssetReadTTL); err == nil || result != "" || f.previewProbes != 0 {
+			t.Fatal("unverified domain used")
+		}
+	}
+	f.rules = previewRule
+	for _, status := range []int{200, 302, 403, 503} {
+		f.previewStatus = status
+		if result, err := s.objects.SignRead(ctx, saved.ObjectKey, AssetReadTTL); err == nil || result != "" {
+			t.Fatal("unproven privacy accepted", status)
+		}
+	}
+	f.previewStatus = 0
+	signed, err := s.objects.SignRead(ctx, saved.ObjectKey, AssetReadTTL)
+	u, parseErr := url.Parse(signed)
+	if err != nil || parseErr != nil || "https://"+u.Host != previewOrigin || u.Path != "/"+saved.ObjectKey || u.Query().Get("q-header-list") != "host" || u.Query().Get("x-cos-security-token") != c.Token || f.previewProbes != 5 {
+		t.Fatal("invalid signed custom preview", err)
 	}
 }
