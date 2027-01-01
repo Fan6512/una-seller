@@ -21,7 +21,7 @@
 | AI / 采购 / Webhook | [#179](https://github.com/Fan6512/una-seller/pull/179) 同款组 AI 已合并且后端进入 Beta.3/4，真实付费 Provider 未验；[#295](https://github.com/Fan6512/una-seller/pull/295) 仅隔离 PG17 采购持久化合并，未接生产；[#289](https://github.com/Fan6512/una-seller/pull/289)、[#301](https://github.com/Fan6512/una-seller/pull/301)、[#303](https://github.com/Fan6512/una-seller/pull/303) 为隔离研发阶段交付，生产新调度未切换；[#304](https://github.com/Fan6512/una-seller/pull/304) 专项失败，冻结 HOLD。证据见 §3 与相关 ID |
 | CI 工程 | [#293](https://github.com/Fan6512/una-seller/pull/293) Shadow 与 [#296](https://github.com/Fan6512/una-seller/pull/296) 并行切换已合并（`5f863530`，[主线 CI 50434059507](https://github.com/Fan6512/una-seller/actions/runs/50434059507) 15/15、8m38s；#289 同步首轮 7m59s、#295 7m32s，最新两业务候选均绿，#296 不再重复实验）；各次耗时仅相应范围证据，不承诺所有 CI <10 分钟。独立可信门禁与分支保护治理另行批准，不降低验证覆盖。 |
 | 开放 PR（12-31，创建 #389 前的历史快照） | 共 20 个，19 Draft。#370–386 已整合，另有采购、Webhook、依赖更新各一项。详见下方 |
-| 对象存储 | 图片管理已选腾讯云 COS；现有 S3 适配器已通过 MinIO 隔离验证。COS 兼容性未验，区域未定，生产接入暂缓 |
+| 对象存储 | 图片管理已选腾讯云 COS；现有 S3 适配器已通过 MinIO 隔离验证。COS 隔离适配见 #404，真实桶未验，区域未定，生产接入暂缓 |
 
 ### 1.1 主线交付与开放 PR 核对
 
@@ -84,6 +84,12 @@
 - [七个固定提交的独立验证](https://github.com/Fan6512/una-seller/actions/runs/53092844364) 7/7 通过（按包定向 Go 与桌面构建，#400 另跑历史隔离，#401 另跑转入交互）。由 QA 分支单独运行，原堆叠 PR 不触发完整 CI。[首次](https://github.com/Fan6512/una-seller/actions/runs/53091052216)和[第二次](https://github.com/Fan6512/una-seller/actions/runs/53091432564)联合 CI 的订单测试均在 Chrome 启动期缺调试端口，后续推送取消旧运行。已保留总时限、记录启动耗时并调整端口等待。
 - [第三次 CI](https://github.com/Fan6512/una-seller/actions/runs/53091914812) 订单测试通过，刊登历史测试按旧返回字段截取源码失败，修复定位并保留历史回读不解锁未知请求的断言。最后一次增量仅涉及测试和 QA 工作流，重跑该单测与两项浏览器回归 3/3 通过。[联合 CI](https://github.com/Fan6512/una-seller/actions/runs/53092850612) 15/15、[隔离 PG17 升级、重放及恢复演练](https://github.com/Fan6512/una-seller/actions/runs/53092850663) 通过。#403 汇总 25 成功、6 跳过。
 - Windows 工作流跳过原生构建，WebView2、macOS、真实平台、正式对象存储和物流、付费服务、生产操作均未验。
+
+**IMG-01B · 腾讯云 COS（2027-01-02）**
+
+- [独立 Draft #404](https://github.com/Fan6512/una-seller/pull/404) `cefc57fa6` 基于 main `ab3d3d136`，复用原图资产服务。独立复审已补匿名访问检查和存储驱动误配拦截。本地 PG17.6 定向 8 项通过，[远端 CI](https://github.com/Fan6512/una-seller/actions/runs/53176683497) 10 项成功、5 项跳过。
+- 本地联合提交 `2f30830b1` 在 #403 `092271502` 上叠加 COS 适配，5 项顶层测试通过，含刊登 38 个子场景。采集原图与受管复制商品验证签名读回、审批、模拟平台上传、未知不重发与续审复用。匿名可读、原图损坏和来源不符会阻断。联合测试依赖未合并的刊登分支，未计入 #404 远端结果。
+- 正式启用前另验专用桶策略、禁止版本变更、匿名访问、旧资产可读性及真实桌面预览。未创建桶、迁移图片、接入生产或调用付费服务。
 
 | 顺序 | 复用入口与本轮增量 | 验收和停止条件 |
 |---|---|---|
@@ -235,7 +241,7 @@
 | WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 已部署待业务验收 | #358 原回执核实与 #369 会话退出恢复仅合并待验，生产 Worker 不变。#265（e1d192e2）D3.5A–F/D3.6–8 隔离验收与独立复审通过；QA-only WebView2 T0–T10 PASS（非默认沙箱正式原生），107/107 PG17、0 SKIP，100 行 81.74s/Family 75.58s ≤90s，单件等待 P95 增量 200.864ms ≤210ms（非端到端）。#274 中文错误指引与未知读回、重授权新批次已合并。#283 E1 控制/撤权/安全续接已合并，专项 50737934451 PASS；原生端到端仍 NOT RUN（负责人调整本次发布门禁，改实际使用验收），签名 smoke 不替代业务验收。#305 首次契约及同 digest/白名单检查已合并，随 Beta.4 部署且限 ZYC 受控试点；0043/0048/0049 applied。不得扩大白名单、开启其他 Worker、触发真实刊登。真实复制/图片与批量业务验收 NOT RUN，按现役允许范围先单件入库，独立核对入库来源与人工内容。见[WB-06E 门禁](../architecture/WB-06E-PRODUCTION-RELEASE-PLAN.md) | [#265](https://github.com/Fan6512/una-seller/pull/265) · [#265 main CI](https://github.com/Fan6512/una-seller/actions/runs/49465337427) · [#274](https://github.com/Fan6512/una-seller/pull/274) · [#283](https://github.com/Fan6512/una-seller/pull/283) · [E1 专项](https://github.com/Fan6512/una-seller/actions/runs/50737934451) · [#283 main CI](https://github.com/Fan6512/una-seller/actions/runs/50745519185) · [#305](https://github.com/Fan6512/una-seller/pull/305) · [精确 CI](https://github.com/Fan6512/una-seller/actions/runs/51099175392) · [#305 main CI](https://github.com/Fan6512/una-seller/actions/runs/51101402576) · [#369](https://github.com/Fan6512/una-seller/pull/369) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038–0041 随 Beta.3 迁移 applied。生产正式 S3 接入及图片业务仍待独立验收，不因 Schema applied 推断已启用 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
-| IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 已选[腾讯云 COS](../architecture/IMG-01AB-INDEPENDENT-ORIGINALS.md)。通用适配器已通过 MinIO 隔离验证，COS 防覆盖、私有访问及短期签名读取待验 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
+| IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 已选[腾讯云 COS](../architecture/IMG-01AB-INDEPENDENT-ORIGINALS.md)。通用适配器已通过 MinIO 隔离验证，[#404](https://github.com/Fan6512/una-seller/pull/404) 已隔离验证 COS 防覆盖、私有访问及短期签名读取，真实桶待验 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01C | 用户内 SHA-256 秒传、上传确认与缩略图 | 已合并待验收 | 依赖 A/B；先实现实际字节校验、并发防重和未确认对象隔离；#320 e53760f5 已合并：owner/hash 验证已提交原图引用，实际字节校验、孤儿/跨 owner 拒绝、并发有界；本地 PNG 缩略图函数 max edge 240、保留原图，非持久派生/客户端缓存。PG17/MinIO 与 Media Race 隔离 CI PASS；#323 复制商品图库接线见 IMG-01D。真实存储、原生和部署 NOT RUN | [#320](https://github.com/Fan6512/una-seller/pull/320) · [CI 51345387377](https://github.com/Fan6512/una-seller/actions/runs/51345387377) · [CI 51349286205](https://github.com/Fan6512/una-seller/actions/runs/51349286205) |
 | IMG-01D | 采集箱/产品箱异步图片持久化 | 已合并待验收 | 依赖 A/B/C；WB-06 必要原图任务不等于完整采集箱上传体系；#323 8e828654 已合并，仅复制商品图库本地显式上传：digest 命中不发送字节，未命中确认后 CAS 附着，未知不重发、重复组 no-op；Chromium 场景通过。通用采集/产品箱异步持久队列、关闭重启前未附着文件恢复、真实存储/原生及上线仍 NOT RUN | [#323](https://github.com/Fan6512/una-seller/pull/323) · [CI 51371686731](https://github.com/Fan6512/una-seller/actions/runs/51371686731) · [CI 51374789128](https://github.com/Fan6512/una-seller/actions/runs/51374789128) |
 | IMG-01E | 无引用资产与异常上传清理 | 待开发 | 依赖 A–D；按真实引用关系、保留期和并发保护设计，生产清理另行批准 | — |
