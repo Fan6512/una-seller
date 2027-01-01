@@ -153,10 +153,32 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b *Publica
 	if err := checkLockedStoreAction(ctx, tx, owner, store, storePublish, false); err != nil {
 		return err
 	}
+	// Serialize admission with SetProductArchive before checking eligibility.
+	// Take shared locks in the archive path's UUID order, not client order.
+	products := make([]string, 0, len(b.Items)+len(b.Retry))
+	for _, item := range b.Items {
+		products = append(products, item.Product)
+	}
+	for _, retry := range b.Retry {
+		products = append(products, retry.Product)
+	}
+	for _, product := range products {
+		if !validUUID(product) {
+			return ErrPublicationConflict
+		}
+	}
+	locked, e := tx.Exec(ctx, `SELECT id FROM app.own_products
+ WHERE owner_user_id=$1 AND id=ANY($2::uuid[]) AND archived_at IS NULL ORDER BY id FOR SHARE`, owner, products)
+	if e != nil {
+		return e
+	}
+	if locked.RowsAffected() != int64(len(products)) {
+		return ErrPublicationConflict
+	}
 	if len(b.Retry) > 0 {
 		// Never accept a client-supplied retry target without checking current durable evidence.
 		for _, r := range b.Retry {
-			if !validUUID(r.Product) || len(r.Sites) == 0 || len(r.Sites) > 5 {
+			if len(r.Sites) == 0 || len(r.Sites) > 5 {
 				return ErrPublicationConflict
 			}
 			tag, e := tx.Exec(ctx, `WITH allowed AS (SELECT jsonb_object_agg(d.site,eligible) AS sites`+jobTargets+`
@@ -199,7 +221,7 @@ func (s *Service) QueuePublication(ctx context.Context, owner string, b *Publica
 	}
 	in.AllowPartial = true
 	for i, item := range b.Items {
-		if !validUUID(item.Product) || item.Revision < 1 {
+		if item.Revision < 1 {
 			return ErrPublicationConflict
 		}
 		// own_product_id is the immutable FK of the server-assigned product number.
