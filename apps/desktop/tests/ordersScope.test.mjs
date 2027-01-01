@@ -1935,6 +1935,7 @@ try {
     let product={id:"fixture-copy",revision:1,listing_fields:{variants:[]}};
     let mode="hit",disabled=false,unknown=false;
     const intake=[],edits=[];
+    let holdRead=false,releaseRead;
     window.fetch=async (path,options)=>{
       const {pathname,searchParams}=new URL(path,location.href);
       if(pathname.endsWith("/copy-images/upload")){
@@ -1950,7 +1951,10 @@ try {
         assert(options.body instanceof File&&options.body.size>0&&/^[0-9a-f]{64}$/.test(searchParams.get("sha256")),"miss did not upload real bytes with declared hash");
         return Response.json({asset_id:ids[1]},{status:201});
       }
-      if(pathname.endsWith("/copy-images"))return Response.json(state);
+      if(pathname.endsWith("/copy-images")){
+        if(holdRead)await new Promise(resolve=>{releaseRead=resolve;});
+        return Response.json(state);
+      }
       if(pathname.endsWith("/signed-read"))return Response.json({url:"https://example.invalid/image.png",expires_in_seconds:60});
       throw new Error("unexpected picture fixture request");
     };
@@ -1985,6 +1989,40 @@ try {
       mode="denied";await pick();
       await waitFor(()=>host.textContent.includes("商品或图片权限已变化"),"wrong 404 did not fail closed");
       assert(intake.length===5&&edits.length===2,"authorization miss replayed original");
+      // An editor candidate is local work. Closing it requires a saved (or already present) image.
+      const button=(scope,label)=>[...scope.querySelectorAll("button")].find(b=>b.textContent.trim()===label);
+      const oldAnswer=window.answerConfirmation;
+      window.answerConfirmation=undefined;
+      try{
+        flushSync(()=>button(host,"本地图片编辑").click());
+        const dialog=host.querySelector("dialog[open]"), input=dialog.querySelector('input[type="file"]');
+        const data=new DataTransfer();data.items.add(new File([blob],"editor.png",{type:"image/png"}));
+        input.files=data.files;flushSync(()=>input.dispatchEvent(new Event("change",{bubbles:true})));
+        await waitFor(()=>button(dialog,"生成 PNG 副本")&&!button(dialog,"生成 PNG 副本").disabled,"editor source not ready");
+        flushSync(()=>button(dialog,"生成 PNG 副本").click());
+        await waitFor(()=>button(dialog,"添加到商品"),"editor candidate not ready");
+        const href=dialog.querySelector("a[download]").href;
+        const request=async()=>{
+          flushSync(()=>button(dialog,"添加到商品").click());
+          await waitFor(()=>document.querySelector("dialog[open] .una-confirm-actions"),"gallery confirmation absent");
+          return document.querySelector("dialog[open] .una-confirm-actions button:last-child");
+        };
+        const accept=await request();
+        holdRead=true;flushSync(()=>button(host,"刷新图片").click());
+        await waitFor(()=>releaseRead,"refresh not pending");
+        flushSync(()=>accept.click());
+        await waitFor(()=>!document.querySelector("dialog[open] .una-confirm-actions"),"confirmation did not close");
+        await new Promise(resolve=>setTimeout(resolve,0));
+        assert(dialog.open&&dialog.querySelector("a[download]")?.href===href&&intake.length===5&&edits.length===2,"stale gallery confirmation closed editor or sent a request");
+        holdRead=false;releaseRead();
+        await waitFor(()=>button(dialog,"添加到商品"),"gallery did not recover");
+        const denied=await request();flushSync(()=>denied.click());
+        await waitFor(()=>intake.length===6&&host.textContent.includes("商品或图片权限已变化")&&button(dialog,"添加到商品"),"rejected attachment lost editor");
+        assert(dialog.open&&dialog.querySelector("a[download]")?.href===href&&edits.length===2,"rejected attachment discarded candidate");
+        mode="hit";const accepted=await request();flushSync(()=>accepted.click());
+        await waitFor(()=>!dialog.isConnected,"verified duplicate left editor open");
+        assert(intake.length===7&&edits.length===2,"verified duplicate sent another edit");
+      }finally{holdRead=false;releaseRead?.();window.answerConfirmation=oldAnswer;}
       unknown=true;mode="unknown";await pick();
       await waitFor(()=>host.textContent.includes("图片编辑结果待核实"),"unknown CAS not shown");
       assert(edits.length===3&&host.querySelector('input[type="file"]').disabled,"unknown CAS allowed automatic replay");

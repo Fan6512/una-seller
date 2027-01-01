@@ -95,11 +95,14 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   };
   const reviewItems=Array.isArray(current?.source_review)?current.source_review:[];
   const blocked=disabled||busy||loading||uploading||!current;
-  const latest=useRef({active,disabled,busy,product,groupKey,current,onEdit});
-  latest.current={active,disabled,busy,product,groupKey,current,onEdit};
+  const latest=useRef({active,disabled,busy,loading,product,groupKey,current,onEdit});
+  latest.current={active,disabled,busy,loading,product,groupKey,current,onEdit};
   useEffect(()=>{if(!active)setUploadStatus("");return()=>{uploadRequest.current?.abort();};},[product.id,active]);
-  async function addLocalFile(file:File){
-    if(blocked||!current||uploadRequest.current)return;
+  async function addLocalFile(file:File):Promise<boolean>{
+    const start=latest.current;
+    if(!alive.current||!start.active||start.disabled||start.busy||start.loading||!current||!start.current||
+      start.product.id!==product.id||start.current.revision!==current.revision||start.groupKey!==groupKey||
+      imageGroup(start.current,groupKey).length>=(groupKey?30:60)||uploadRequest.current)return false;
     const revision=current.revision,targetGroup=groupKey,id=product.id;
     const controller=new AbortController(),lifetime=authLifetime();
     const signal=AbortSignal.any([controller.signal,lifetime,AbortSignal.timeout(90_000)]);
@@ -108,19 +111,22 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
       const confirmed=await uploadCopyImage(id,file,signal);
       signal.throwIfAborted();
       const now=latest.current;
-      if(!now.active||now.disabled||now.busy||now.product.id!==id||now.product.revision!==revision||
+      if(!now.active||now.disabled||now.busy||now.loading||now.product.id!==id||now.product.revision!==revision||
         now.groupKey!==targetGroup||now.current?.revision!==revision)
         throw new Error("原图已确认，但商品或图片组已变化；请重新选择同一文件后保存");
       const edit=appendConfirmedImage(now.current,targetGroup,confirmed);
-      if(!edit){setUploadStatus("该图片已在当前图片组中");return;}
+      if(!edit){setUploadStatus("该图片已在当前图片组中");return true;}
       setUploadStatus(confirmed.reused?"已复用原图，正在保存图片引用…":"原图已确认，正在保存图片引用…");
       const next=await now.onEdit(edit);
-      if(alive.current&&!signal.aborted){setState(next);setUploadStatus("图片已保存到商品，重新打开后可读取");}
+      if(!alive.current||signal.aborted)return false;
+      setState(next);setUploadStatus("图片已保存到商品，重新打开后可读取");
+      return true;
     }catch(e){
       if(alive.current&&!controller.signal.aborted&&!lifetime.aborted){
         setUploadStatus("");
         setActionError(e instanceof Error?e.message:"图片未确认保存，请重新读取商品。");
       }
+      return false;
     }finally{
       if(uploadRequest.current===controller){uploadRequest.current=null;if(alive.current)setUploading(false);}
     }
@@ -162,11 +168,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
         onApply={blocked||slots.length>=(groupKey?30:60)?undefined:async file=>{
           const target=groupKey?(groups.find(v=>v.variant_id===groupKey)?.seller_sku||"所选 SKU"):"商品图片";
           if(!await ask("上传 PNG 副本并追加到「"+target+"」？原图会保留。","添加到商品"))return false;
-          const now=latest.current;
-          if(!alive.current||!now.active||now.disabled||now.busy||now.product.id!==product.id||
-            now.groupKey!==groupKey||now.current?.revision!==current?.revision||uploadRequest.current)return false;
-          void addLocalFile(file);
-          return true;
+          return addLocalFile(file);
         }} onChange={()=>{}} active={active} disabled={blocked}
         managed={{
           keys:slots.map(s=>String(s.position)),
