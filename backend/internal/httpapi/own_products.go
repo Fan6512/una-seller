@@ -325,7 +325,19 @@ func (a collectionAPI) productPublication(service *meli.Service, assets *media.A
 					return
 				}
 			}
-			writeJSON(w, 200, map[string]any{"targets": targets, "records": records, "picture_targets": pictures, "draft_issues": meli.PublicationDraftIssues(p.ListingFields), "product_revision": p.Revision})
+			var copyIssues []string
+			if p.ManagedCopyImages {
+				state, readErr := a.store.GetCopyImageState(ctx, owner, p.ID)
+				if readErr != nil || state.Revision != p.Revision {
+					writeError(w, 409, "副本图片状态已变化，请重新加载商品")
+					return
+				}
+				copyIssues = state.Reasons
+				if !state.LocalReady {
+					pictures = nil
+				}
+			}
+			writeJSON(w, 200, map[string]any{"targets": targets, "records": records, "picture_targets": pictures, "copy_issues": copyIssues, "draft_issues": meli.PublicationDraftIssues(p.ListingFields), "product_revision": p.Revision})
 			return
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
