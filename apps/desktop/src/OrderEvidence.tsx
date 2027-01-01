@@ -36,7 +36,7 @@ export default function OrderEvidence({ scope, saved, enabled, hxy }: {
     setError("");
     try {
       const result = await orderRead<BuyerReport | TrackingReport>(
-        purchasePath(scope, saved.order_id) + "&evidence=" + kind, current.signal);
+        purchasePath(scope, saved.order_id) + "&evidence=" + kind + "&revision=" + encodeURIComponent(saved.updated_at), current.signal);
       if (current.signal.aborted) return;
       if (result.revision !== saved.updated_at) {
         setTracking(undefined);
@@ -49,8 +49,8 @@ export default function OrderEvidence({ scope, saved, enabled, hxy }: {
       else throw new Error("采购核对结果不一致");
     } catch {
       if (!current.signal.aborted) {
-        if (kind === "buyer") setBuyer(undefined);
-        else setTracking(undefined);
+        setBuyer(undefined);
+        setTracking(undefined);
         setError("无法核对，请检查账号授权和采购关联。");
       }
     } finally {

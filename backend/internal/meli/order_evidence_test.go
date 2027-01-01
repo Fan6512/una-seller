@@ -47,7 +47,9 @@ func TestBuyerOrderRead(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	read := func() (procurement.BuyerReport, error) { return s.ReadBuyerOrder(ctx, owner, store, scope, "401") }
+	read := func() (procurement.BuyerReport, error) {
+		return s.ReadBuyerOrder(ctx, owner, store, scope, "401", original.UpdatedAt.Format(time.RFC3339Nano))
+	}
 	if _, err = read(); err == nil {
 		t.Fatal("default enabled")
 	}
@@ -59,7 +61,13 @@ func TestBuyerOrderRead(t *testing.T) {
 		t.Fatal("missing historical permission")
 	}
 	r.grant.HistoricalOrders = true
-	if _, err = s.ReadBuyerOrder(ctx, "550e8400-e29b-41d4-a716-446655440000", store, scope, "401"); err == nil || r.calls != 0 {
+	if _, err = s.ReadBuyerOrder(ctx, owner, store, scope, "401", original.UpdatedAt.Add(time.Microsecond).Format(time.RFC3339Nano)); err != ErrOrderPurchaseConflict || r.calls != 0 {
+		t.Fatal("stale manual revision reached buyer")
+	}
+	if _, err = s.ReadHXY(ctx, owner, store, scope, "401", ""); err != ErrOrderPurchaseConflict {
+		t.Fatal("missing manual revision reached logistics")
+	}
+	if _, err = s.ReadBuyerOrder(ctx, "550e8400-e29b-41d4-a716-446655440000", store, scope, "401", original.UpdatedAt.Format(time.RFC3339Nano)); err == nil || r.calls != 0 {
 		t.Fatal("wrong owner")
 	}
 	got, err := read()
