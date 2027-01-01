@@ -28,7 +28,7 @@ func (s *Service) PictureTargets(ctx context.Context, owner string, p collection
 	rows, err := s.db.Query(ctx, `SELECT g.id::text,g.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),g.site_id,g.pending_asset IS NOT NULL
  FROM app.cbt_picture_grants g JOIN app.meli_store_connections c ON c.id=g.store_id AND c.owner_user_id=g.owner_user_id
  WHERE g.owner_user_id=$1 AND g.own_product_id=$2 AND g.product_revision=$3 AND g.completed_at IS NULL
- AND g.approved_until>clock_timestamp() AND c.status='connected' AND c.unbound_at IS NULL AND c.seller_id=g.parent_seller_id
+ AND (g.pending_asset IS NOT NULL OR g.approved_until>clock_timestamp()) AND c.status='connected' AND c.unbound_at IS NULL AND c.seller_id=g.parent_seller_id
  AND c.operations_enabled AND c.publication_enabled AND NOT c.read_only_protection AND c.marketplaces_status='verified'
  AND EXISTS(SELECT FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=g.site_id AND m->>'user_id'=g.site_seller_id AND m->>'logistic_type'='remote')
  ORDER BY 3,4`, owner, p.ID, p.Revision)

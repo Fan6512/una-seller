@@ -111,6 +111,9 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 		t.Fatal(e)
 	}
 	if unknown {
+		if pending, err := s.PictureTargets(ctx, r.owner, p); err != nil || len(pending) != 1 || !pending[0].Pending || pending[0].ID != grant {
+			t.Fatal("expired unresolved upload must remain visible", pending, err)
+		}
 		if e = s.reviewPictureSet(ctx, r, &g); !errors.Is(e, ErrPublicationConflict) {
 			t.Fatal("renewed unresolved upload", e)
 		}
