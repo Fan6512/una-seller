@@ -80,6 +80,9 @@ func TestAssetSaveRequiresVerifiedBytes(t *testing.T) {
 	objects := &assetTestObjects{testPrivateObjects: &testPrivateObjects{data: map[string][]byte{}, readOverride: []byte("wrong")}}
 	calls := 0
 	db := assetTestDB{row: func(query string, args ...any) pgx.Row {
+		if strings.HasPrefix(query, "SELECT") {
+			return assetTestRow(func(...any) error { return pgx.ErrNoRows })
+		}
 		calls++
 		return assetTestRow(func(dest ...any) error {
 			*dest[0].(*string) = "saved"

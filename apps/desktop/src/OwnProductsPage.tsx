@@ -4,6 +4,7 @@ import { useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useS
 import { createProductDraftStore } from "./productDraftStore";
 import SizeCharts,{type ChartState} from "./SizeCharts";
 import CopyImageWall from "./CopyImageWall";
+import {AssetPicture} from "./CopyImageWall";
 import { ProductImage } from "./ProductImage";
 import { Dialog, SegmentedControl } from "./uiInteractions";
 import { Button, Checkbox } from "./ui";
@@ -13,7 +14,7 @@ import SourceProductLink from "./SourceProductMaterials";
 import { marketplaceSiteLabel, siteName } from "./marketplaceLabels";
 import { PublicationOwner,publicationReceipts } from "./publicationReceipts";
 import { authLifetime } from "./auth";
-import { editCopyImages } from "./ownProducts";
+import { editCopyImages, importCollectedImages } from "./ownProducts";
 import type { CopyImageEdit, CopyImageState } from "./copyImageModel";
 import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
@@ -199,7 +200,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       // Product-library order is based on immutable created_at; editing must not move a card.
       setItems(old=>old.map(x=>x.id===next.id?{...x,revision:next.revision,title:next.title,updated_at:next.updated_at,
-        main_image_url:next.listing_fields.images!==undefined
+        main_asset_id:next.main_asset_id,main_image_url:next.managed_copy_images?null:next.listing_fields.images!==undefined
           ?next.listing_fields.images[0]?.url??null
           :next.images[0]?.url??null}:x));
       setStatus("已保存到产品箱，重启后可恢复");
@@ -213,14 +214,16 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
       return false;
     } finally {mutation.current=false;saveInFlight.current=false;setSaving(false);}
   };
-  const changeImages=async(edit:CopyImageEdit):Promise<CopyImageState>=>{
-    if(!product?.managed_copy_images||selectedRef.current!==product.id||mutation.current||publicationInFlight.current||archiveNeedsReadback||saving||unknown||store.getDirty()||
+  const changeImages=async(edit:CopyImageEdit|{action:"import";manual:boolean;expected_revision:number}):Promise<CopyImageState>=>{
+    if(!product||product.archived||(edit.action==="import"?(!product.source_product_id||product.managed_copy_images):!product.managed_copy_images)||selectedRef.current!==product.id||mutation.current||publicationInFlight.current||archiveNeedsReadback||saving||unknown||store.getDirty()||
       edit.expected_revision!==product.revision)throw new Error("请先保存或重新读取商品资料");
     const id=product.id,lifetime=authLifetime();
     mutation.current=true;setImageBusy(true);setStatus("");
     let writeAccepted=false;
     try{
-      const result=await editCopyImages(id,edit,AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
+      const result=edit.action==="import"
+        ?await importCollectedImages(id,edit.expected_revision,edit.manual,AbortSignal.any([lifetime,AbortSignal.timeout(125_000)]))
+        :await editCopyImages(id,edit,AbortSignal.any([lifetime,AbortSignal.timeout(12_000)]));
       writeAccepted=true;
       const expected=edit.expected_revision+(edit.action==="confirm_review"?0:1);
       if(result.revision!==expected)throw new Error("图片编辑返回版本待核实");
@@ -231,7 +234,8 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
       store.reset({title:next.title,description:next.description,notes:next.notes,
         listing_fields:initialListingFields(next.listing_fields,next,next.title)});
       setProduct(next);
-      setItems(old=>old.map(item=>item.id===id?{...item,revision:next.revision,updated_at:next.updated_at}:item));
+      setItems(old=>old.map(item=>item.id===id?{...item,revision:next.revision,updated_at:next.updated_at,
+        main_asset_id:next.main_asset_id,main_image_url:null}:item));
       return result;
     }catch(e){
       const rejected=!writeAccepted&&e instanceof ProductRequestError&&e.status>=400&&e.status<500&&e.status!==401&&e.status!==408;
@@ -261,6 +265,17 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
   const lifecycleLocked=archiveBusy||publicationBusy;
   const recoveryLock=recovery?.lock;
   useLayoutEffect(()=>recoveryLock?.(saving||imageBusy),[recoveryLock,saving,imageBusy]);
+  const importImages=async(manual:boolean)=>{
+    if(!product||!await ask(manual
+      ?"切换后将从空图片墙开始，需手动上传主图和 SKU 图片。原采集图片保留，不能自动切回。"
+      :"将已保存的商品图和 SKU 配图原图存入私有图库，切换后使用图库图片刊登。原采集图片保留，不能自动切回。",
+      manual?"手动建立图片墙":"导入采集原图"))return;
+    try{
+      await changeImages({action:"import",manual,expected_revision:product.revision});
+    }catch(error){
+      if(selectedRef.current===product.id)setStatus(error instanceof Error?error.message:"请重新读取商品图片");
+    }
+  };
   const editorLocked=recovery?.busy||saving||unknown||imageBusy||lifecycleLocked||archiveNeedsReadback;
   const listLocked=dirty||imageBusy||saving||lifecycleLocked;
   const mayMove=!(listLocked||archiveNeedsReadback||unknown||loading||detailLoading);
@@ -327,7 +342,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
           {items.map(item=><article key={item.id} className={"product-card-tile "+(item.id===selected?"selected":"")}>
             {item.revision!==undefined&&<label><input aria-label={"选择 "+item.title} type="checkbox" checked={checked.includes(item.id)} disabled={!mayMove} onChange={e=>{if(!listAction())return;setChecked(old=>e.target.checked?[...old,item.id]:old.filter(x=>x!==item.id));}}/>选择</label>}
             <button type="button" disabled={lifecycleLocked} onClick={()=>changeSelection(item.id)} aria-label={"打开产品箱商品 "+item.title}>
-              <ProductImage src={item.main_image_url} alt={item.title} placeholder={<span className="image-fallback">暂无图片</span>} />
+              {item.main_asset_id?<AssetPicture key={item.main_asset_id} slot={{state:"ready",asset_id:item.main_asset_id}} label={item.title} size={200}/>:<ProductImage src={item.main_image_url} alt={item.title} placeholder={<span className="image-fallback">暂无图片</span>} />}
               <strong title={item.title}>{item.title}</strong>{item.product_number&&<small>产品编号 {item.product_number}</small>}
               <small>来源参考价：{formatMoney(item.price,item.currency)}</small>
               <small className="product-added-date">加入：{formatOwnProductAddedAt(item.created_at)} 北京时间</small>
@@ -349,7 +364,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
             {!recovery&&product.product_number&&<button type="button" disabled={!mayMove} onClick={()=>void moveProducts([product],true)}>移入回收站</button>}
             <button className="refresh-button" type="button" disabled={lifecycleLocked} onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
-            <ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />
+            {product.main_asset_id?<AssetPicture key={product.main_asset_id} slot={{state:"ready",asset_id:product.main_asset_id}} label={fields.title} size={600}/>:product.managed_copy_images?<span>暂无图片</span>:<ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />}
             <div><strong>{product.source_title}</strong><small><SourceProductLink url={product.source_url} label={siteName(product.source_platform, product.source_site)}/></small>
               <small>来源参考价：{formatMoney(product.published_listing_source?.source_price??product.price,product.published_listing_source?.source_currency??product.currency)}</small>
               {product.published_listing_source&&<details><summary>已刊登来源与待完善资料</summary>
@@ -376,6 +391,11 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
               </details>}</div>
           </div>
           <div className="working-draft" inert={lifecycleLocked} onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||editorLocked)}>
+            {product.source_product_id&&!product.managed_copy_images&&!product.archived&&<div className="listing-fields-note">
+              <button type="button" disabled={dirty||editorLocked} onClick={()=>void importImages(false)}>导入采集原图</button>
+              <button type="button" disabled={dirty||editorLocked} onClick={()=>void importImages(true)}>手动建立图片墙</button>
+              <span role="status">{imageBusy?"正在建立图片墙…":dirty?"请先保存商品资料":"图片链接不可用时，可手动上传原图。"}</span>
+            </div>}
             <ListingFieldsEditor key={product.id} store={store} disabled={editorLocked}
               aiProduct={aiProduct} aiSaved={product.listing_fields}
               renderManagedImages={product.managed_copy_images?active=><CopyImageWall key={product.id} product={product} active={active}

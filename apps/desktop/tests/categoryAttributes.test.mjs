@@ -33,7 +33,7 @@ import BackgroundTaskIsland from "/src/BackgroundTaskIsland.tsx";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
-import { getAssetSignedRead } from "/src/ownProducts.ts";
+import { getAssetSignedRead, getAssetThumbnail, localThumbnailUsage } from "/src/ownProducts.ts";
 import SourceProductLink, { SourceProductHeading } from "/src/SourceProductMaterials.tsx";
 import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
 import "/src/styles.css";
@@ -1232,11 +1232,31 @@ try {
   const imageResponse=()=>({revision:managedRecord.revision,slots:imageSlots,source_review:[],review_confirmed:true,
     local_ready:false,publication_blocked:true,reasons:["images_not_ready"]});
   const beforeManagedFetch=window.fetch;
+  const thumbs=[],usageRequests=[],signedPaths=[];
+  const fixturePNG=width=>{const canvas=document.createElement("canvas");canvas.width=width;canvas.height=2;return canvas.toDataURL();};
+  // Deterministic visibility under Chrome virtual time. Decode the signed original locally.
+  const originalObserver=window.IntersectionObserver;
+  window.IntersectionObserver=class {constructor(cb){this.cb=cb;} observe(){this.cb([{isIntersecting:true}]);} disconnect(){}};
+  const srcDescriptor=Object.getOwnPropertyDescriptor(HTMLImageElement.prototype,"src");
+  Object.defineProperty(HTMLImageElement.prototype,"src",{...srcDescriptor,set(value){
+    srcDescriptor.set.call(this,value==="https://asset-preview.invalid/original.png"?fixturePNG(32):value);
+  }});
   window.fetch=(path,options)=>{
     const url=new URL(path,location.href);
     if(url.pathname==="/api/v1/products")return Promise.resolve(Response.json({items:[managedRecord]}));
     if(url.pathname==="/api/v1/products/"+managedId){detailReads++;return Promise.resolve(Response.json(managedRecord));}
+    if(url.pathname.endsWith("/thumbnail")){
+      const id=url.pathname.split("/").at(-2),size=url.searchParams.get("size");
+      assert(options.method==="POST"&&[assetA,assetB].includes(id)&&["200","600"].includes(size),"invalid thumbnail request");
+      thumbs.push(id+"/"+size);
+      return Promise.resolve(Response.json({data_url:fixturePNG((id===assetA?2:3)*(size==="600"?2:1))}));
+    }
+    if(url.pathname.endsWith("/media-assets/usage")){
+      usageRequests.push(options.method);
+      return Promise.resolve(Response.json({assets:2,bytes:3072,referenced_assets:2,referenced_bytes:3072,refs:imageSlots.length}));
+    }
     if(url.pathname.endsWith("/signed-read")){
+      signedPaths.push(url.pathname);
       signTokens.push(options.headers.Authorization);
       return Promise.resolve(options.headers.Authorization==="Bearer fixture-renewed"
         ?Response.json({url:"https://asset-preview.invalid/original.png",expires_in_seconds:60})
@@ -1262,6 +1282,14 @@ try {
         const result=imageResponse();
         managedRecord={...managedRecord,revision:managedRecord.revision+1};
         return Promise.resolve(Response.json(result));
+      }
+      if(imageMode==="edit"){
+        assert(body.expected_revision===managedRecord.revision&&body.action==="set_group","unfenced image edit");
+        const group=imageSlots.filter(s=>s.variant_key===body.variant_key);
+        imageSlots=[...imageSlots.filter(s=>s.variant_key!==body.variant_key),...body.slots.map((choice,i)=>({
+          ...ready(i,choice.asset_id??group[choice.position].asset_id),variant_key:body.variant_key}))];
+        managedRecord={...managedRecord,revision:managedRecord.revision+1,main_asset_id:imageSlots.find(s=>!s.variant_key).asset_id};
+        return Promise.resolve(Response.json(imageResponse()));
       }
       throw Error("unexpected managed image write");
     }
@@ -1339,6 +1367,114 @@ try {
   await click(".detail-toolbar button","重新加载");
   await waitFor(()=>managedNotes()&&!managedNotes().disabled,"explicit reload clears unknown");
   assert(imageReads>=4&&imageWrites.length===4,"managed write/read sequence was not exercised");
+  imageMode="edit";
+  imageSlots=[ready(0,assetA),ready(1,assetB),{...ready(0,assetB),variant_key:"sku-fixture"}];
+  managedRecord={...managedRecord,revision:12,main_asset_id:assetA};
+  const reopenImages=async()=>{
+    flushSync(()=>root.render(null));
+    flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+      React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave,copyTaskStore:imageTaskStore}))));
+    await click(".product-card-tile button","Managed copy");
+    await click('[role="tab"]',"图片管理");
+  };
+  const galleryWidths=()=>[...document.querySelectorAll(".listing-gallery-wall img")].map(el=>el.naturalWidth).join();
+  const chooseSku=()=>input(document.querySelector(".listing-gallery-toolbar label select"),"sku-fixture");
+  await reopenImages();
+  await waitFor(()=>galleryWidths()==="2,3","two decoded managed thumbnails");
+  assert(signTokens.length===2&&thumbs.includes(assetA+"/600"),"thumbnail view requested signed originals or omitted detail");
+  flushSync(()=>document.querySelector('[aria-label="预览第 2 张商品图片"]').click());
+  await waitFor(()=>document.querySelector(".listing-gallery-dialog img")?.naturalWidth===32,"signed original decode");
+  assert(signedPaths.at(-1).endsWith(assetB+"/signed-read"),"preview used wrong asset");
+  input(document.querySelector(".listing-gallery-dialog-actions select"),"0");
+  await click("button","应用顺序");
+  await waitFor(()=>galleryWidths()==="3,2"&&managedRecord.main_asset_id===assetB,"saved new main image");
+  assert(imageWrites.at(-1).slots.map(c=>c.position).join()==="1,0","unexpected main order");
+  chooseSku();
+  await waitFor(()=>galleryWidths()==="3","SKU before add");
+  input(document.querySelector('[aria-label="选择已有图片资产"]'),assetA);
+  await click("button","添加已有图片");
+  await waitFor(()=>imageWrites.length===6&&galleryWidths()==="3,2","saved SKU image");
+  assert(imageWrites.at(-1).variant_key==="sku-fixture"&&imageWrites.at(-1).slots[1].asset_id===assetA,"wrong SKU assignment");
+  const beforeReopen=thumbs.length;
+  await reopenImages();
+  await waitFor(()=>galleryWidths()==="3,2","persisted main order");
+  chooseSku();
+  await waitFor(()=>galleryWidths()==="3,2","persisted SKU order");
+  assert(thumbs.length===beforeReopen&&localThumbnailUsage().hits>0&&localThumbnailUsage().bytes>0,"reopen bypassed local cache");
+  await click("button","图片用量");
+  await loaded('[role="status"]',"原图 2 张（3.0 KiB）");
+  assert(usageRequests.join()==="GET"&&document.body.textContent.includes("共 4 处引用")&&document.body.textContent.includes("缓存命中 "+localThumbnailUsage().hits+" 次"),"wrong image usage");
+  flushSync(()=>root.render(null));
+  window.rotateFixtureLogin();
+  assert(localThumbnailUsage().hits===0&&localThumbnailUsage().bytes===0,"logout retained thumbnail usage");
+  const firstReader=new AbortController(),secondReader=new AbortController(),previousCount=thumbs.length;
+  const cancelled=getAssetThumbnail(assetA,200,firstReader.signal).then(()=>false,e=>e.name==="AbortError");
+  const retained=getAssetThumbnail(assetA,200,secondReader.signal);
+  firstReader.abort();
+  assert(await cancelled&&await retained===fixturePNG(2)&&thumbs.length===previousCount+1,"session isolation or concurrent thumbnail sharing failed");
+  assert(await getAssetThumbnail(assetA,200,secondReader.signal)===fixturePNG(2)&&localThumbnailUsage().hits===1,"shared thumbnail failed to populate local cache");
+  // Independent collected product. Switch a saved link draft to managed assets only after the real confirmation.
+  const copyFetch=window.fetch,previousDecision=window.answerConfirmation;
+  window.answerConfirmation=undefined;
+  const collectedId="own-collected",collectedPath="/api/v1/products/"+collectedId;
+  const collectedCalls=[];
+  let collected={...record,id:collectedId,title:"Collected image fixture",source_product_id:"source-collected",
+    managed_copy_images:false,main_asset_id:null,revision:21,
+    listing_fields:{...managedRecord.listing_fields,titles:{en:"Collected image fixture",es:"",pt:""},
+      images:[{url:"https://asset-preview.invalid/main.png",type:"main"}],
+      variants:[{...managedRecord.listing_fields.variants[0],image_urls:["https://asset-preview.invalid/secondary.png"]}]}};
+  const importedWall={revision:22,slots:[ready(0,assetA),{...ready(0,assetB),variant_key:"sku-fixture"}],
+    source_review:[],review_confirmed:true,local_ready:true,publication_blocked:true,reasons:[]};
+  window.fetch=async (path,options)=>{
+    const {pathname}=new URL(path,location.href);
+    if(pathname==="/api/v1/products")return Response.json({items:[collected]});
+    if(pathname===collectedPath){
+      collectedCalls.push("detail-"+collected.revision);
+      return Response.json(collected);
+    }
+    if(pathname===collectedPath+"/images/import"){
+      collectedCalls.push("import");
+      const body=JSON.parse(options.body);
+      assert(options.method==="POST"&&body.expected_revision===21&&body.manual===false&&body.confirm===true&&
+        Object.keys(body).length===3,"import must use the saved revision without sending source links");
+      collected={...collected,managed_copy_images:true,main_asset_id:assetA,revision:22};
+      return Response.json(importedWall);
+    }
+    if(pathname===collectedPath+"/copy-images"){
+      assert(options.method==="GET"&&collected.managed_copy_images,"unexpected collected image request");
+      collectedCalls.push("wall");
+      return Response.json(importedWall);
+    }
+    return copyFetch(path,options);
+  };
+  const openCollected=async()=>{
+    flushSync(()=>root.render(null));
+    flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
+      React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave}))));
+    await click(".product-card-tile button","Collected image fixture");
+    await click('[role="tab"]',"图片管理");
+  };
+  await openCollected();
+  await click(".working-draft button","导入采集原图");
+  await loaded("dialog[open] .una-dialog-description","原采集图片保留");
+  await click(".una-confirm-actions button","取消");
+  await waitFor(()=>!document.querySelector("dialog[open]"),"cancel collected import");
+  assert(collectedCalls.join()==="detail-21","cancelled import changed product");
+  await click(".working-draft button","导入采集原图");
+  await click(".una-confirm-actions button","确认导入采集原图");
+  await waitFor(()=>galleryWidths()==="2"&&document.querySelector('[aria-label="选择已有图片资产"]'),"imported collected wall");
+  assert(collectedCalls.join()==="detail-21,import,detail-22,wall","import did not verify detail and slots");
+  chooseSku();
+  await waitFor(()=>galleryWidths()==="3","collected SKU asset after import");
+  await openCollected();
+  await waitFor(()=>galleryWidths()==="2"&&document.querySelector('[aria-label="选择已有图片资产"]'),"reopened collected main");
+  assert(!document.querySelector(".working-draft").textContent.includes("导入采集原图")&&
+    collectedCalls.join()==="detail-21,import,detail-22,wall,detail-22,wall","reopen did not restore managed state");
+  chooseSku();
+  await waitFor(()=>galleryWidths()==="3","reopened collected SKU");
+  window.answerConfirmation=previousDecision;
+  window.IntersectionObserver=originalObserver;
+  Object.defineProperty(HTMLImageElement.prototype,"src",srcDescriptor);
   window.fetch=beforeManagedFetch;
 
   const showSource=(url,converted=false)=>flushSync(()=>root.render(React.createElement("div",null,
@@ -1380,7 +1516,7 @@ try {
   const targetPoint=center(tile(0));
   assert(document.elementFromPoint(targetPoint.clientX,targetPoint.clientY)?.closest("[data-gallery-index]")?.dataset.galleryIndex==="0","fixture target not hittable");
   pointer(source,"pointermove",targetPoint,{buttons:1});
-  await wait(0); // React continuous event commit
+  for(let i=0;i<30&&document.querySelector(".listing-gallery-hover");i++)await wait(12); // React continuous event commit
   assert(wallWrites===0,"drag mutated before release");
   assert(document.querySelector('[data-gallery-index="0"]').hasAttribute("data-drop-target"),"no target placeholder");
   pointer(source,"pointerup",center(tile(0)));
@@ -1397,7 +1533,7 @@ try {
   pointer(hoverTile,"pointerover",center(hoverTile));await wait(1050);
   assert(document.querySelector(".listing-gallery-hover"),"1-second hover preview missing");
   pointer(hoverTile,"pointerout",center(hoverTile),{relatedTarget:document.body});
-  await wait(0); // React continuous event commit
+  for(let i=0;i<30&&document.querySelector(".listing-gallery-hover");i++)await wait(12); // React continuous event commit
   assert(!document.querySelector(".listing-gallery-hover"),"hover preview remained after leave");
   // Stale modal cannot edit a different image after external draft replacement.
   flushSync(()=>tile(0).click());
@@ -1829,7 +1965,7 @@ for(const [mode,title] of [
       },
       load(id) {
         if (id === "\0cbt-fixture.js") return "window.fixtureMode="+JSON.stringify(mode)+";\n"+fixture;
-        if (id === "\0cbt-auth") return 'const lifetime = new AbortController().signal; export const authLifetime = () => lifetime; export const getAccessToken = async (force = false) => force ? "fixture-renewed" : "fixture"; export const rejectSession = () => {};';
+        if (id === "\0cbt-auth") return 'let session = new AbortController(); window.rotateFixtureLogin=()=>{session.abort();session=new AbortController();}; export const authLifetime = () => session.signal; export const getAccessToken = async (force = false) => force ? "fixture-renewed" : "fixture"; export const rejectSession = () => {};';
       },
       configureServer(server) {
         server.middlewares.use(async (req, res, next) => {
