@@ -1930,12 +1930,12 @@ try {
   {
     const host=document.createElement("div");document.body.append(host);
     const imageRoot=createRoot(host), originalFetch=window.fetch;
-    const ids=["11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-222222222222","33333333-3333-3333-3333-333333333333"];
+    const ids=["11111111-1111-1111-1111-111111111111","22222222-2222-2222-2222-222222222222","33333333-3333-3333-3333-333333333333","44444444-4444-4444-4444-444444444444"];
     let state={revision:1,slots:[],source_review:[],review_confirmed:true,local_ready:false,publication_blocked:true,reasons:["images_not_ready"]};
     let product={id:"fixture-copy",revision:1,listing_fields:{variants:[]}};
     let mode="hit",disabled=false,unknown=false;
     const intake=[],edits=[];
-    let holdRead=false,releaseRead;
+    let holdRead=false,releaseRead,holdEdit=false,releaseEdit,rejectEdit=false;
     window.fetch=async (path,options)=>{
       const {pathname,searchParams}=new URL(path,location.href);
       if(pathname.endsWith("/copy-images/upload")){
@@ -1945,6 +1945,7 @@ try {
           assert(/^[0-9a-f]{64}$/.test(JSON.parse(options.body).sha256),"missing digest");
           if(mode==="hit")return Response.json({asset_id:ids[0]});
           if(mode==="unknown")return Response.json({asset_id:ids[2]});
+          if(mode==="extra")return Response.json({asset_id:ids[3]});
           if(mode==="denied")return Response.json({error:"copied product not found"},{status:404});
           return Response.json({error:"media asset not found"},{status:404});
         }
@@ -1961,6 +1962,8 @@ try {
     const render=()=>flushSync(()=>imageRoot.render(React.createElement(CopyImageWall,{product,active:true,disabled,busy:false,onEdit:async edit=>{
       edits.push(edit);
       assert(edit.expected_revision===state.revision&&edit.action==="set_group","attachment was not revision fenced");
+      if(holdEdit)await new Promise(resolve=>{releaseEdit=resolve;});
+      if(rejectEdit)throw new Error("图片引用 CAS 冲突，请重新读取商品.");
       if(unknown){disabled=true;render();throw new Error("图片编辑结果待核实，请重新加载商品后继续。");}
       const added=edit.slots.at(-1).asset_id;
       assert(ids.includes(added),"unconfirmed original attached");
@@ -2019,13 +2022,73 @@ try {
         const denied=await request();flushSync(()=>denied.click());
         await waitFor(()=>intake.length===6&&host.textContent.includes("商品或图片权限已变化")&&button(dialog,"添加到商品"),"rejected attachment lost editor");
         assert(dialog.open&&dialog.querySelector("a[download]")?.href===href&&edits.length===2,"rejected attachment discarded candidate");
-        mode="hit";const accepted=await request();flushSync(()=>accepted.click());
-        await waitFor(()=>!dialog.isConnected,"verified duplicate left editor open");
-        assert(intake.length===7&&edits.length===2,"verified duplicate sent another edit");
-      }finally{holdRead=false;releaseRead?.();window.answerConfirmation=oldAnswer;}
-      unknown=true;mode="unknown";await pick();
+        // Hold the real attachment callback, not just the preceding intake request.
+        mode="unknown";holdEdit=true;rejectEdit=true;releaseEdit=undefined;
+        const conflict=await request();flushSync(()=>conflict.click());
+        await waitFor(()=>releaseEdit,"attachment CAS not reached");
+        const checkFrozen=(editor,href)=>{
+          const fieldset=editor.querySelector("fieldset");
+          assert(fieldset.disabled&&button(editor,"关闭").disabled,"saving did not lock edit and close controls");
+          editor.dispatchEvent(new Event("cancel",{cancelable:true}));
+          editor.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+          button(editor,"关闭").click();
+          const select=fieldset.querySelector("select");
+          select.value=Array.from(select.options).find(option=>option.value!==select.value).value;
+          select.dispatchEvent(new Event("change",{bubbles:true}));
+          fieldset.dispatchEvent(new KeyboardEvent("keydown",{key:"z",ctrlKey:true,bubbles:true}));
+          assert(editor.open&&!button(editor,"放弃并关闭")&&editor.querySelector("a[download]")?.href===href,"saving allowed edits or close/discard");
+        };
+        checkFrozen(dialog,href);
+        // The product snapshot may be replaced while its attachment is awaiting a result.
+        const previous=product;product={...product,revision:product.revision+1};render();
+        assert(dialog.isConnected&&dialog.open&&dialog.querySelector("a[download]")?.href===href,"revision drift destroyed the active editor");
+        product=previous;render();holdEdit=false;releaseEdit();
+        await waitFor(()=>host.textContent.includes("图片引用 CAS 冲突")&&button(dialog,"添加到商品"),"CAS refusal did not unlock local editor");
+        assert(dialog.open&&dialog.querySelector("a[download]")?.href===href&&edits.length===3&&intake.length===7,"CAS refusal lost candidate or duplicated attachment");
+        rejectEdit=false;mode="unknown";holdEdit=true;releaseEdit=undefined;
+        const accepted=await request();flushSync(()=>accepted.click());
+        await waitFor(()=>releaseEdit,"successful attachment CAS not reached");
+        checkFrozen(dialog,href);
+        holdEdit=false;releaseEdit();
+        await waitFor(()=>!dialog.isConnected&&host.textContent.includes("图片已保存到商品"),"confirmed save did not close editor");
+        assert(intake.length===8&&edits.length===4&&state.revision===4,"confirmed save duplicated an edit");
+        assert(document.activeElement===button(host,"本地图片编辑"),"confirmed save lost the editor return-focus target");
+
+        // The pure-color editor uses the same result contract and must retain its
+        // generated file when a real attachment callback reports unknown.
+        flushSync(()=>button(host,"本地背景去除").click());
+        const background=host.querySelector("dialog[open]");
+        const pixels=document.createElement("canvas");pixels.width=3;pixels.height=3;
+        const ctx=pixels.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,3,3);
+        ctx.fillStyle="#000";ctx.fillRect(1,1,1,1);
+        const image=await new Promise(resolve=>pixels.toBlob(resolve,"image/png"));
+        const files=new DataTransfer();files.items.add(new File([image],"background.png",{type:"image/png"}));
+        const source=background.querySelector('input[type="file"]');source.files=files.files;
+        flushSync(()=>source.dispatchEvent(new Event("change",{bubbles:true})));
+        await waitFor(()=>button(background,"分析背景")&&!button(background,"分析背景").disabled,"background editor source not ready");
+        flushSync(()=>button(background,"分析背景").click());
+        await waitFor(()=>button(background,"生成 PNG 副本")&&!button(background,"生成 PNG 副本").disabled,"background selection not ready");
+        flushSync(()=>button(background,"生成 PNG 副本").click());
+        await waitFor(()=>button(background,"添加到商品"),"background candidate not ready");
+        const candidate=background.querySelector("a[download]").href;
+        unknown=true;mode="extra";holdEdit=true;releaseEdit=undefined;
+        flushSync(()=>button(background,"添加到商品").click());
+        await waitFor(()=>document.querySelector("dialog[open] .una-confirm-actions"),"background confirmation absent");
+        flushSync(()=>document.querySelector("dialog[open] .una-confirm-actions button:last-child").click());
+        await waitFor(()=>releaseEdit,"background CAS not reached");
+        checkFrozen(background,candidate);
+        holdEdit=false;releaseEdit();
+        await waitFor(()=>host.textContent.includes("图片编辑结果待核实")&&!button(background,"关闭").disabled,"unknown CAS did not unlock editor");
+        assert(background.open&&background.querySelector("a[download]")?.href===candidate&&!button(background,"添加到商品")&&intake.length===9&&edits.length===5,"unknown attachment lost candidate or enabled unsafe resend");
+        flushSync(()=>button(background,"关闭").click());
+        flushSync(()=>button(background,"放弃并关闭").click());
+        await waitFor(()=>!background.isConnected,"manual close after unknown did not work");
+        // Simulate the operator reloading verified state before the pre-existing direct-upload check.
+        disabled=false;unknown=false;render();
+      }finally{holdRead=false;releaseRead?.();holdEdit=false;releaseEdit?.();window.answerConfirmation=oldAnswer;}
+      unknown=true;mode="extra";await pick();
       await waitFor(()=>host.textContent.includes("图片编辑结果待核实"),"unknown CAS not shown");
-      assert(edits.length===3&&host.querySelector('input[type="file"]').disabled,"unknown CAS allowed automatic replay");
+      assert(edits.length===6&&host.querySelector('input[type="file"]').disabled,"unknown CAS allowed automatic replay");
     }finally{imageRoot.unmount();host.remove();window.fetch=originalFetch;}
   }
   stage("complete");

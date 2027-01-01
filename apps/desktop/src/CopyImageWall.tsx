@@ -48,6 +48,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   const [loading,setLoading]=useState(false);
   const [uploading,setUploading]=useState(false);
   const [uploadStatus,setUploadStatus]=useState("");
+  const [editorOpen,setEditorOpen]=useState(false);
   const uploadRequest=useRef<AbortController|null>(null);
   const groups=product.listing_fields.variants??[];
   const groupKey=groups.some(v=>v.variant_id===group)?group:"";
@@ -147,6 +148,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   function setGroupPositions(positions:number[]){
     saveGroup(positions.map(position=>({position})));
   }
+  useEffect(()=>{if(!active)setEditorOpen(false);},[active]);
   if(!active)return null;
   return <>
     <div className="listing-gallery-toolbar">
@@ -163,8 +165,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
     {error&&<p role="alert">{error}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
     {loading&&!current&&<p role="status">读取图片槽位…</p>}
-    {current&&<>
-      <ListingGalleryWall key={JSON.stringify([groupKey,current?.revision])} images={placeholders}
+    {(current||editorOpen)&&<ListingGalleryWall scope={JSON.stringify([groupKey,product.revision])} onEditorOpenChange={setEditorOpen} images={placeholders}
         onApply={blocked||slots.length>=(groupKey?30:60)?undefined:async file=>{
           const target=groupKey?(groups.find(v=>v.variant_id===groupKey)?.seller_sku||"所选 SKU"):"商品图片";
           if(!await ask("上传 PNG 副本并追加到「"+target+"」？原图会保留。","添加到商品"))return false;
@@ -177,7 +178,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
           onRemove:index=>setGroupPositions(slots.filter((_,i)=>i!==index).map(s=>s.position)),
           renderActions:index=><>
             {slots[index]?.can_retry&&<button type="button" disabled={blocked}
-              onClick={()=>void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position})}>重试此图</button>}
+              onClick={()=>{if(current)void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position});}}>重试此图</button>}
             {chosenAsset&&slots[index]?.asset_id!==asset&&<button type="button" disabled={blocked}
               aria-label={"替换第 "+(index+1)+" 张图片"} onClick={async ()=>{
                 if(!await ask("确认使用所选资产替换此图？原资产不会删除。", "替换图片"))return;
@@ -194,7 +195,8 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
         extraPanel={chosenAsset&&<div className="listing-gallery-toolbar"><div className="listing-gallery-thumb" style={{width:64}}>
           <AssetPicture key={asset} slot={chosenAsset} label="所选图片资产" large={false} epoch={epoch}/>
         </div><span>{assetLabel(chosenAsset)}</span></div>}
-      />
+      />}
+      {current&&<>
       {dirtyHint(disabled,busy)}
       {pending&&<p role="status">图片正在后台处理</p>}
       <p role="status">{current.local_ready?"本地资料已就绪":"本地资料待补全"}{current.publication_blocked?" · 官方刊登仍受保护":""}</p>
