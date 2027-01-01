@@ -77,6 +77,18 @@ func TestPublicationRecordsExactTargetsPostgres(t *testing.T) {
 			t.Fatalf("missing product cover for %s", r.State)
 		}
 	}
+	if _, err := db.Exec(ctx, "UPDATE app.own_products SET collected_images_managed=true WHERE id=$1 AND owner_user_id=$2", product, owner); err != nil {
+		t.Fatal(err)
+	}
+	managed, err := s.PublicationHistory(ctx, owner, "", "", 0)
+	if err != nil || len(managed) == 0 {
+		t.Fatal("managed history", err)
+	}
+	for _, r := range managed {
+		if r.MainImageURL != "" {
+			t.Fatal("managed history exposed a stale source image")
+		}
+	}
 	bySite := map[string]PublicationRecord{}
 	for _, r := range records {
 		if r.MainImageURL != "" {

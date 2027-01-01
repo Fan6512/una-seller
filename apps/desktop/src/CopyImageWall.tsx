@@ -1,14 +1,43 @@
 import { useConfirmation } from "./uiInteractions";
-import {useEffect,useMemo,useRef,useState} from "react";
+import {useEffect,useMemo,useRef,useState,useSyncExternalStore} from "react";
 import type {OwnProduct} from "./ownProducts";
-import {getAssetSignedRead,getCopyImageState,uploadCopyImage} from "./ownProducts";
+import {discardAssetThumbnail,getAssetSignedRead,getAssetThumbnail,getCopyImageState,getMediaUsage,localThumbnailUsage,subscribeThumbnailUsage,uploadCopyImage} from "./ownProducts";
+import {Button} from "./ui";
 import {appendConfirmedImage} from "./copyImageUpload";
 import {authLifetime} from "./auth";
 import type {CollectionImage} from "./collections";
 import ListingGalleryWall from "./ListingGalleryWall";
 import {imageGroup,imageGroupEdit,imageReasonLabel,uniqueImagePositions,type CopyImageState,type CopyImageEdit,type CopyImageSlot} from "./copyImageModel";
 
-function AssetPicture({slot,label,large,epoch}:{slot:CopyImageSlot;label:string;large:boolean;epoch:number}){
+function formatSize(bytes:number){
+  if(bytes<1024)return bytes+" B";
+  const index=Math.min(3,Math.floor(Math.log(bytes)/Math.log(1024)));
+  return (bytes/1024**index).toFixed(1)+" "+["B","KiB","MiB","GiB"][index];
+}
+
+function MediaUsagePanel({revision}:{revision:number}){
+  const [refresh,setRefresh]=useState(0);
+  const [usage,setUsage]=useState<Awaited<ReturnType<typeof getMediaUsage>>>();
+  const [error,setError]=useState(false);
+  useEffect(()=>{
+    const controller=new AbortController(),life=authLifetime();
+    setUsage(undefined);setError(false);
+    void getMediaUsage(AbortSignal.any([controller.signal,life,AbortSignal.timeout(8_000)]))
+      .then(next=>{if(!controller.signal.aborted&&!life.aborted)setUsage(next);})
+      .catch(()=>{if(!controller.signal.aborted&&!life.aborted)setError(true);});
+    return ()=>controller.abort();
+  },[revision,refresh]);
+  const local=useSyncExternalStore(subscribeThumbnailUsage,localThumbnailUsage);
+  return <div className="listing-gallery-toolbar">
+    <span role="status">{usage
+      ? "当前账号 · 原图 "+usage.assets+" 张（"+formatSize(usage.bytes)+"） · 已引用 "+usage.referenced_assets+" 张（"+formatSize(usage.referenced_bytes)+"） · 共 "+usage.refs+" 处引用"
+      : error?"图片用量暂时无法读取":"正在读取图片用量…"}</span>
+    <span>本次登录 · 本机收到的缩略图 {formatSize(local.bytes)} · 缓存命中 {local.hits} 次（按图片大小统计，不含原图和传输开销，不代表云端账单）</span>
+    <Button variant="secondary" size="compact" disabled={!usage&&!error} onClick={()=>setRefresh(n=>n+1)}>刷新用量</Button>
+  </div>;
+}
+
+export function AssetPicture({slot,label,size}:{slot:Pick<CopyImageSlot,'asset_id'|'state'>&Partial<Pick<CopyImageSlot,'error_code'>>;label:string;size:200|600|"original"}){
   const ref=useRef<HTMLSpanElement>(null);
   const [url,setURL]=useState("");
   const [failed,setFailed]=useState(false);
@@ -22,15 +51,21 @@ function AssetPicture({slot,label,large,epoch}:{slot:CopyImageSlot;label:string;
     const load=()=>{
       if(started||c.signal.aborted)return;
       started=true;observer?.disconnect();
-      void getAssetSignedRead(slot.asset_id!,AbortSignal.any([c.signal,lifetime,AbortSignal.timeout(8_000)]))
+      const loadURL=size==="original"
+        ?getAssetSignedRead(slot.asset_id!,AbortSignal.any([c.signal,lifetime,AbortSignal.timeout(8_000)]))
+        :getAssetThumbnail(slot.asset_id!,size,c.signal);
+      void loadURL
         .then(next=>{if(!c.signal.aborted&&!lifetime.aborted)setURL(next);})
         .catch(()=>{if(!c.signal.aborted&&!lifetime.aborted)setFailed(true);});
     };
-    if(large||typeof IntersectionObserver==="undefined")load();
+    if(size!==200||typeof IntersectionObserver==="undefined")load();
     else if(ref.current){observer=new IntersectionObserver(entries=>{if(entries.some(entry=>entry.isIntersecting))load();});observer.observe(ref.current);}
     return()=>{c.abort();observer?.disconnect();};
-  },[slot.asset_id,slot.state,large,epoch]);
-  if(slot.state==="ready"&&url&&!failed)return <img src={url} alt={label} draggable={false} referrerPolicy="no-referrer" onError={()=>setFailed(true)}/>;
+  },[slot.asset_id,slot.state,size]);
+  if(slot.state==="ready"&&url&&!failed)return <img src={url} alt={label} draggable={false} referrerPolicy="no-referrer" onError={()=>{
+    if(size!=="original"&&slot.asset_id)discardAssetThumbnail(slot.asset_id,size,url);
+    setFailed(true);
+  }}/>;
   return <span ref={ref} className="image-fallback">{slot.state==="ready"?(failed?"预览失败":"读取图片…"):
     slot.state==="pending"?"待处理":slot.error_code==="source_missing"?"来源缺失":"下载失败"}</span>;
 }
@@ -45,6 +80,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   const [group,setGroup]=useState("");
   const [asset,setAsset]=useState("");
   const [epoch,setEpoch]=useState(0);
+  const [showUsage,setShowUsage]=useState(false);
   const [loading,setLoading]=useState(false);
   const [uploading,setUploading]=useState(false);
   const [uploadStatus,setUploadStatus]=useState("");
@@ -151,7 +187,9 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
       <button type="button" disabled={busy||loading||uploading} onClick={()=>{setActionError("");setEpoch(n=>n+1);}}>刷新图片</button>
       {current&&<label>添加本地图片 <input type="file" accept="image/jpeg,image/png" disabled={blocked||slots.length>=(groupKey?30:60)}
         onChange={e=>{const file=e.currentTarget.files?.[0];e.currentTarget.value="";if(file)void addLocalFile(file);}}/></label>}
+      <Button variant="secondary" size="compact" aria-expanded={showUsage} onClick={()=>setShowUsage(show=>!show)}>图片用量</Button>
     </div>
+    {showUsage&&<MediaUsagePanel revision={product.revision}/>}
     {uploading&&<p role="status">未保存的本地图片在退出后需重新选择；请等待图片引用保存完成。</p>}
     {uploadStatus&&<p role="status">{uploadStatus}</p>}
     {error&&<p role="alert">{error}</p>}
@@ -161,7 +199,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
       <ListingGalleryWall key={groupKey} images={placeholders} onChange={()=>{}} active={active} disabled={blocked}
         managed={{
           keys:slots.map(s=>String(s.position)),
-          renderPicture:(index,label,large)=>slots[index]?<AssetPicture key={slots[index].asset_id??slots[index].position} slot={slots[index]} label={label} large={large} epoch={epoch}/>:null,
+          renderPicture:(index,label,size)=>slots[index]?<AssetPicture key={epoch+":"+(slots[index].asset_id??slots[index].position)} slot={slots[index]} label={label} size={size}/>:null,
           onReorder:(from,to)=>{const order=slots.map(s=>s.position);const [chosen]=order.splice(from,1);if(chosen===undefined)return;order.splice(to,0,chosen);setGroupPositions(order);},
           onRemove:index=>setGroupPositions(slots.filter((_,i)=>i!==index).map(s=>s.position)),
           renderActions:index=><>
@@ -181,7 +219,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
         </select><button type="button" disabled={blocked||!chosenAsset||slots.length>=(groupKey?30:60)}
           onClick={()=>{if(!current||!chosenAsset)return;saveGroup([...slots.map(s=>({position:s.position})),{asset_id:asset}]);}}>添加已有图片</button></>}</>}
         extraPanel={chosenAsset&&<div className="listing-gallery-toolbar"><div className="listing-gallery-thumb" style={{width:64}}>
-          <AssetPicture key={asset} slot={chosenAsset} label="所选图片资产" large={false} epoch={epoch}/>
+          <AssetPicture key={epoch+":"+asset} slot={chosenAsset} label="所选图片资产" size={200}/>
         </div><span>{assetLabel(chosenAsset)}</span></div>}
       />
       {dirtyHint(disabled,busy)}

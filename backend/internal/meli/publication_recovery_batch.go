@@ -60,7 +60,7 @@ func (s *Service) recoveryBatch(ctx context.Context, owner string, now, start, e
  SELECT (SELECT count(*) FROM app.cbt_publication_attempts h WHERE h.owner_user_id=a.owner_user_id AND h.own_product_id=a.own_product_id AND h.store_id=a.store_id AND h.site_id=a.site_id AND h.logistic_type=a.logistic_type)
  FROM app.cbt_publication_attempts a
  JOIN app.own_products p ON p.id=a.own_product_id AND p.owner_user_id=a.owner_user_id
- JOIN app.cbt_publication_inputs i ON i.owner_user_id=p.owner_user_id AND i.own_product_id=p.id AND i.store_id=a.store_id AND i.site_id=a.site_id
+ JOIN app.cbt_reviewed_publication_inputs i ON i.owner_user_id=p.owner_user_id AND i.own_product_id=p.id AND i.store_id=a.store_id AND i.site_id=a.site_id
  AND i.parent_seller_id=a.parent_seller_id AND i.site_seller_id=a.site_seller_id
  AND i.product_revision=p.revision AND i.approved_until>clock_timestamp()
  WHERE a.owner_user_id=$1::uuid AND a.request_id=$2::uuid AND p.revision=$3

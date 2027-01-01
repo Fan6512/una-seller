@@ -26,8 +26,15 @@ func (a collectionAPI) copyImageRoute(gate copyImageGate, assets *media.AssetSer
 			return
 		}
 		if gate == nil || !gate.CopyTasksEnabled() {
-			writeError(w, http.StatusServiceUnavailable, "product copy disabled")
-			return
+			if assets == nil {
+				writeError(w, 503, "product copy disabled")
+				return
+			}
+			managed, err := a.store.IsCollectedImagesManaged(r.Context(), owner, r.PathValue("id"))
+			if err != nil || !managed {
+				writeError(w, 503, "product copy disabled")
+				return
+			}
 		}
 		if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
 			writeError(w, http.StatusForbidden, "origin not allowed")
@@ -138,5 +145,75 @@ func writeCopyImageError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusBadRequest, "invalid image edit")
 	default:
 		writeError(w, http.StatusServiceUnavailable, "image editor unavailable; reload product")
+	}
+}
+
+func (a collectionAPI) importCollectedImages(assets *media.AssetService) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		owner, ok := a.owner(w, r)
+		if !ok {
+			return
+		}
+		if r.Method != "POST" {
+			w.Header().Set("Allow", "POST")
+			writeError(w, 405, "method not allowed")
+			return
+		}
+		if origin := r.Header.Get("Origin"); origin != "" && !allowedAppOrigin(origin) {
+			writeError(w, 403, "origin not allowed")
+			return
+		}
+		if assets == nil {
+			writeError(w, 503, "图片存储未启用")
+			return
+		}
+		kind, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		if err != nil || kind != "application/json" {
+			writeError(w, 415, "expected application/json")
+			return
+		}
+		var in struct {
+			Revision int64 `json:"expected_revision"`
+			Confirm  bool  `json:"confirm"`
+			Manual   bool  `json:"manual"`
+		}
+		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
+		dec.DisallowUnknownFields()
+		if dec.Decode(&in) != nil || dec.Decode(new(any)) != io.EOF || !in.Confirm || in.Revision < 1 {
+			writeError(w, 400, "请核对当前商品版本并确认转存")
+			return
+		}
+		ctx, cancel := context.WithTimeout(r.Context(), 120*time.Second)
+		defer cancel()
+		id := r.PathValue("id")
+		var ids map[string][]string
+		if !in.Manual {
+			sources, err := a.store.CollectedImageSources(ctx, owner, id, in.Revision)
+			if err != nil {
+				writeCopyImageError(w, err)
+				return
+			}
+			ids, err = assets.ImportCollected(ctx, owner, sources)
+			if errors.Is(err, media.ErrIntakeBusy) {
+				writeError(w, 429, "图片处理繁忙，请稍后重试")
+				return
+			}
+			if errors.Is(err, media.ErrInvalidOriginal) {
+				writeError(w, 422, "原图来源、数量或格式不支持，请检查图片或手动上传")
+				return
+			}
+			if err != nil || ids == nil {
+				writeError(w, 503, "转存未完成，未替换商品图片。请重试或手动上传")
+				return
+			}
+		}
+		state, err := a.store.AttachCollectedImages(ctx, owner, id, in.Revision, ids)
+		if err != nil {
+			writeCopyImageError(w, err)
+			return
+		}
+		writeJSON(w, 200, state)
 	}
 }

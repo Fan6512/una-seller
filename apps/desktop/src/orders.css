@@ -152,7 +152,7 @@
   border-radius: var(--ui-radius-card); background: var(--ui-surface); color: var(--ui-text);
   box-shadow: var(--ui-shadow-dialog); overflow: hidden; }
 .orders-modal::backdrop { background: var(--ui-scrim); }
-.orders-purchase-modal { width: min(530px, calc(100vw - 24px)); }
+.orders-purchase-modal { width: min(640px, calc(100vw - 24px)); overflow: auto; }
 .orders-purchase-compact { padding: 12px 20px 16px; display: grid; gap: 8px; }
 .orders-purchase-compact p { margin: 0; line-height: 1.65; }
 .orders-shipping-refs { font-variant-numeric: tabular-nums; }
@@ -207,8 +207,8 @@
 .orders-detail-block-title > span { color: var(--ui-warning); background: var(--ui-warning-bg); border-radius: 5px;
   padding: 3px 8px; font-size: 12px; white-space: nowrap; }
 .orders-purchase-form { display: grid; gap: 8px; }
-.orders-purchase-form label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ui-muted); }
-.orders-purchase-form input, .orders-purchase-form select { width: 100%; min-width: 0; height: 36px; border: 1px solid var(--ui-control-border);
+.orders-purchase-form > label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ui-muted); }
+.orders-purchase-form > label input, .orders-purchase-form select { width: 100%; min-width: 0; height: 36px; border: 1px solid var(--ui-control-border);
   border-radius: 7px; background: var(--ui-surface); padding: 0 11px; color: var(--ui-text); font-size: 12px; }
 .orders-purchase-form :is(input,select):focus-visible { outline: 2px solid var(--ui-focus); outline-offset: 1px; }
 .orders-purchase-actions { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
@@ -342,7 +342,7 @@
 
 @media (min-width:560px) {
   .orders-purchase-form { grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
-  .orders-purchase-form > :not(label), .orders-purchase-form > label:first-child,
+  .orders-purchase-form > .orders-warehouse, .orders-purchase-form > :not(label), .orders-purchase-form > label:first-child,
   .orders-purchase-form > label:last-of-type { grid-column:1/-1; }
   .orders-purchase-form > label { min-width:0; align-content:end; }
 }

@@ -67,7 +67,8 @@ func setupRefreshTest(t *testing.T) (*Service, *pgxpool.Pool, string, string) {
 		for _, query := range []string{
 			"DELETE FROM app.meli_store_connections WHERE owner_user_id=$1::uuid",
 			"DELETE FROM app.meli_oauth_states WHERE owner_user_id=$1::uuid",
-			"DELETE FROM app.users WHERE id=$1::uuid",
+			// Immutable originals retain their synthetic owner until the test DB is discarded.
+			"DELETE FROM app.users WHERE id=$1::uuid AND NOT EXISTS (SELECT FROM app.media_assets WHERE owner_user_id=$1::uuid)",
 		} {
 			if _, err := db.Exec(c, query, owner); err != nil {
 				t.Errorf("refresh fixture cleanup: %v", err)
