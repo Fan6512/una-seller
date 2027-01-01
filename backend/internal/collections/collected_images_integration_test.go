@@ -93,6 +93,16 @@ func TestCollectedImageWallPostgres(t *testing.T) {
 	if ok, err := store.IsCollectedImagesManaged(ctx, owner, p.ID); !ok || err != nil {
 		t.Fatalf("source removal detached image wall: %v %v", ok, err)
 	}
+	fields := got.ListingFields
+	fields.Variants = &[]collections.ListingVariant{}
+	updated, err := store.UpdateOwnProduct(ctx, owner, p.ID, collections.OwnProductEdit{Title: got.Title, ExpectedRevision: got.Revision, ListingFields: &fields})
+	if err != nil || updated.MainAssetID == nil || *updated.MainAssetID != b {
+		t.Fatal("remove SKU", err)
+	}
+	after, err := store.GetCopyImageState(ctx, owner, p.ID)
+	if err != nil || len(after.Slots) != 1 || after.Slots[0].VariantKey != "" || *after.Slots[0].AssetID != b {
+		t.Fatal("removed SKU left stale image references", after, err)
+	}
 	manual := create("B111119792")
 	if _, err = store.AttachCollectedImages(ctx, owner, manual.ID, manual.Revision+1, nil); !errors.Is(err, collections.ErrDraftConflict) {
 		t.Fatalf("wrong revision: %v", err)

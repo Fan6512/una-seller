@@ -54,7 +54,7 @@ const targetSuccess = `EXISTS (SELECT FROM app.cbt_publication_attempts ok
 // PublicationHistory includes previous attempts, with no new platform reads.
 func (s *Service) PublicationHistory(ctx context.Context, owner, query, state string, offset int) ([]PublicationRecord, error) {
 	return s.readPublicationRecords(ctx, publicationColumns+`,
- COALESCE(CASE WHEN p.listing_fields ? 'images' THEN p.listing_fields->'images'->0->>'url'
+ COALESCE(CASE WHEN p.collected_images_managed THEN NULL WHEN p.listing_fields ? 'images' THEN p.listing_fields->'images'->0->>'url'
                ELSE p.images->0->>'url' END,''), ''::text
  FROM app.cbt_publication_attempts a `+publicationJoins+`
  WHERE a.owner_user_id=$1::uuid AND ($2='' OR strpos(lower(concat_ws(' ',p.title,p.product_number,c.display_name,c.nickname,a.site_id,a.logistic_type,a.request_id,a.own_product_id,a.store_id)),lower($2))>0)
