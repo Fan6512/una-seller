@@ -2150,7 +2150,8 @@ test("scope changes discard delayed order results and a purchase conflict requir
     const chrome = process.env.CHROME_BIN ?? (process.platform === "win32"
       ? "C:/Program Files/Google/Chrome/Application/chrome.exe" : "google-chrome");
     const runFixture=async (path,browserProfile,viewport,fixtureBudget,processBudget)=>{
-      const browser=spawn(chrome,["--headless","--no-sandbox","--disable-background-networking",
+      const started=Date.now();
+      const browser=spawn(chrome,["--headless","--no-sandbox","--no-first-run","--no-default-browser-check","--disable-background-networking",
         "--disable-background-timer-throttling","--disable-renderer-backgrounding",
         ...viewport,"--remote-debugging-port=0",`--user-data-dir=${browserProfile}`,"about:blank"],{stdio:["ignore","pipe","pipe"]});
       const process=observeChrome(browser);
@@ -2180,7 +2181,8 @@ test("scope changes discard delayed order results and a purchase conflict requir
             portRead=parseDevToolsPort(await readFile(join(browserProfile,"DevToolsActivePort"),"utf8"));
             return portRead.port;
           }catch(error){portRead={status:"read_error",code:error.code??null};return null;}
-        },10_000,"Chrome CDP endpoint missing");
+        },25_000,"Chrome CDP endpoint missing");
+        console.info(path+" Chrome CDP ready in "+(Date.now()-started)+"ms");
         startupStage="waiting_for_target";
         const target=await until(async()=>{
           try{return (await (await fetch("http://127.0.0.1:"+debugPort+"/json/list")).json()).find(item=>item.type==="page");}
