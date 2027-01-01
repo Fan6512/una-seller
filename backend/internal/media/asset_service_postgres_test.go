@@ -96,7 +96,17 @@ func TestAssetServicePostgresVerifiedLifecycle(t *testing.T) {
 	if _, err := cosService.SignedRead(ctx, owner, first); !errors.Is(err, ErrOriginalStorage) {
 		t.Fatal("COS remapped old asset")
 	}
-	if read, err := cosService.SignedRead(ctx, owner, cosID); err != nil || read.ExpiresInSeconds != 60 {
+	previewConfig := testCOSConfig()
+	previewConfig.PreviewOrigin = previewOrigin
+	fixture.rules = previewRule
+	previewService, err := newCOSAssetService(tx, previewConfig, fixture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := previewService.SignedRead(ctx, other, cosID); !errors.Is(err, ErrAssetNotFound) || fixture.previewProbes != 0 {
+		t.Fatal("cross-owner preview probe")
+	}
+	if read, err := previewService.SignedRead(ctx, owner, cosID); err != nil || read.ExpiresInSeconds != 60 || fixture.previewProbes != 1 {
 		t.Fatal("COS owner preview", err)
 	}
 	fixture.public = true

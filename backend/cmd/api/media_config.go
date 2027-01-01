@@ -57,6 +57,7 @@ func configuredMediaAssets(db *pgxpool.Pool) (*media.AssetService, error) {
 			Endpoint: cfg.Endpoint, Region: cfg.Region, Bucket: cfg.Bucket,
 			SecretID: id, SecretKey: secret, Token: session,
 			AcceptedBucket: os.Getenv("UNA_SELLER_MEDIA_COS_ACCEPTED_ENDPOINT"),
+			PreviewOrigin:  os.Getenv("UNA_SELLER_MEDIA_COS_PREVIEW_ORIGIN"),
 		})
 	} else {
 		objects, initErr := media.NewS3OriginalObjects(cfg, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {

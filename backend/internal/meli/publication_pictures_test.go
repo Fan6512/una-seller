@@ -96,7 +96,7 @@ func setupCOSPicture(t *testing.T, db *pgxpool.Pool, owner string) *cosPictureFi
 	old := http.DefaultTransport
 	http.DefaultTransport = f
 	defer func() { http.DefaultTransport = old }()
-	f.service, err = media.NewCOSAssetService(db, media.COSConfig{Endpoint: "https://" + cosMockHost, AcceptedBucket: "https://" + cosMockHost, Region: "ap-guangzhou", Bucket: "fixture-123456", SecretID: "synthetic", SecretKey: "synthetic"})
+	f.service, err = media.NewCOSAssetService(db, media.COSConfig{PreviewOrigin: "https://img.example.test", Endpoint: "https://" + cosMockHost, AcceptedBucket: "https://" + cosMockHost, Region: "ap-guangzhou", Bucket: "fixture-123456", SecretID: "synthetic", SecretKey: "synthetic"})
 	if err != nil {
 		t.Fatal(err)
 	}
