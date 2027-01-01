@@ -764,6 +764,10 @@ try {
   fillPurchase("国内运费", "1.20");
   fillPurchase("国内采购运单号", "SF123");
   flushSync(() => modal.querySelector('input[type="checkbox"]').click());
+  fillPurchase("1688 采购订单号", "12345679");
+  assert(!modal.querySelector('input[type="checkbox"]').checked, "dispatch confirmation followed a different buyer order");
+  fillPurchase("1688 采购订单号", purchase.purchase_order_id);
+  flushSync(() => modal.querySelector('input[type="checkbox"]').click());
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
   flushSync(() => save().click());
   const conflict = await takePurchase("POST");
@@ -2111,7 +2115,7 @@ test("Chrome startup diagnostics observe signal exit and validate a complete por
 test("scope changes discard delayed order results and a purchase conflict requires rereading", { timeout: 150_000 }, async () => {
   const profile = await mkdtemp(join(tmpdir(), "una-order-scope-"));
   const server = await createServer({
-    server: { port: 0 },
+    server: { port: 0, strictPort: false },
     optimizeDeps: { include: ["react", "react-dom", "react-dom/client", "react/jsx-runtime", "@yusufceng1z/ding-react"] },
     plugins: [{
       name: "orders-scope-fixture",

@@ -1502,7 +1502,10 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 <input type="text" inputMode="numeric" maxLength={40}
                   placeholder="填写实际采购单号" aria-label="1688 采购订单号"
                   value={purchaseNumber} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id)}
-                  onChange={(event) => setPurchaseNumber(event.target.value)} />
+                  onChange={(event) => {
+                    setPurchaseNumber(event.target.value);
+                    if (sourcing.dispatched) setSourcing({ ...sourcing, dispatched: false });
+                  }} />
               </label>
               <label>实际采购总价 CNY（含国内运费）{trackingEnabled && !purchaseNumber && !pendingSource ? "（必填）" : "（可选）"}
                 <input type="text" inputMode="decimal" maxLength={20}
