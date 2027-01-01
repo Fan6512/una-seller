@@ -1,0 +1,83 @@
+name: Seven Draft heads (isolated QA only)
+on:
+  push:
+    branches: [qa/wp-seven-joint]
+    paths: ['.github/workflows/qa-seven-heads.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    name: Draft ${{ matrix.pr }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - pr: 400
+            sha: '42406c4bdf9c8fa2fb3bb08b43202d957220204a'
+            tests: 'DuplicateOriginalInPictureGroup|ProductPublicationPostgresHTTP'
+          - pr: 401
+            sha: '88ec32f9e41505ac950f3f0ccc2338c94c59b155'
+            tests: 'ProductPublicationPostgresHTTP|PublicationHistoryHTTP'
+          - pr: 402
+            sha: '06f95007e2a74dd238bf4e7f17414dd5c39f902c'
+            tests: 'ProductPublicationPostgresHTTP|PublicationHistoryHTTP'
+          - pr: 397
+            sha: '744316b3b7133c246455d84b11c81d9994340efd'
+            tests: 'ProductPublicationPostgresHTTP|ListingBindingArchivePostgres|PublicationBatchReceiptPostgres'
+          - pr: 399
+            sha: 'd91e55bf693f9825889df064a346ad1b4c8aadd2'
+            tests: 'ManualProcurementPG17|ManualTrackingPurchasePG17'
+          - pr: 396
+            sha: '1ed23caf00edf385e8a69423f9219aec15d438d9'
+            tests: 'BuyerOrderRead|BuyerOrderEvidenceProjection|BuyerOrderEvidenceScopeFence'
+          - pr: 398
+            sha: 'a6c027e443b30e503d58b156b26bd8f8e6423018'
+            tests: 'BuyerOrderRead|BuyerAndHXYComparison|HXYStoredOrderPilotPostgres'
+    services:
+      postgres:
+        image: postgres:17@sha256:2c8b5bd9fc09bfde001dd6a6f7cd19294a20be098d555b64c945a1de8a233a49
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: una_seller_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d una_seller_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      GOTOOLCHAIN: 'local'
+      TEST_DATABASE_URL: postgresql://postgres:postgres@127.0.0.1:5432/una_seller_test?sslmode=disable
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ matrix.sha }}
+          persist-credentials: false
+      - run: |
+          git rev-parse HEAD
+          test "$(git rev-parse HEAD)" = "${{ matrix.sha }}"
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: '1.26.12'
+          cache: false
+      - working-directory: backend
+        env:
+          TESTS: ${{ matrix.tests }}
+        run: |
+          set -eo pipefail
+          go test -p 1 -count=1 -v -run "^Test($TESTS)$" ./internal/meli ./internal/httpapi ./internal/procurement | tee "$RUNNER_TEMP/tests"
+          for test in ${TESTS//|/ }; do
+            grep -F -- "--- PASS: Test$test (" "$RUNNER_TEMP/tests"
+          done
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '22.24.0'
+          package-manager-cache: false
+      - working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run build
