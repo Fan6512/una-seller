@@ -141,8 +141,8 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 		a, e = repo.ActivateAccount(ctx, v.owner, a.ID, a.CredentialRevision, "tenant-"+v.owner, example.externalAccount, "only-synthetic")
 		must(e)
 		v.account = a.ID
-		exec(`INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,order_items,shipment_id)
-  VALUES($1,'MLB','remote',$2,$3,'paid','USD',15,clock_timestamp(),clock_timestamp(),'[{"quantity":2}]','OFFICIAL-PLACEHOLDER')`, v.store, v.child, example.order)
+		exec(`INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated,order_items,shipment_id,shipment_snapshot)
+  VALUES($1,'MLB','remote',$2,$3,'paid','USD',15,clock_timestamp(),clock_timestamp(),'[{"quantity":2}]','OFFICIAL-PLACEHOLDER','{"shipment_id":"OFFICIAL-PLACEHOLDER","tracking_number":"INT-001"}')`, v.store, v.child, example.order)
 		exec(`INSERT INTO app.meli_order_purchases(store_id,site_id,logistic_type,seller_id,order_id,purchase_order_id,cost_cny,purchase_tracking_number)
    VALUES($1,'MLB','remote',$2,$3,'',39,'DOM-TEST')`, v.store, v.child, example.order)
 		must(db.QueryRow(ctx, `INSERT INTO app.procurement_hxy_shop_bindings(owner_user_id,account_id,store_id,parent_seller_id,child_seller_id,site_id,logistic_type,store_generation,
@@ -244,6 +244,41 @@ func TestHXYStoredOrderPilotPostgres(t *testing.T) {
 			t.Fatalf("projection %#v calls=%d", p, calls.Load())
 		}
 		state(v, "observed", 6)
+		var link SalesLink
+		var revision time.Time
+		link.Owner, link.Store, link.Child, link.Site, link.Logistic, link.Order, link.Tracking = v.owner, v.store, v.child, "MLB", "remote", example.order, "DOM-TEST"
+		must(db.QueryRow(ctx, `SELECT c.seller_id,c.procurement_generation::text,o.updated_at,p.updated_at
+ FROM app.meli_store_connections c JOIN app.meli_orders o ON c.id=o.store_id JOIN app.meli_order_purchases p ON p.store_id=c.id WHERE c.id=$1`, v.store).Scan(&link.Parent, &link.Generation, &link.UpdatedAt, &revision))
+		link.ManualRevision = revision.Format(time.RFC3339Nano)
+		snapshot := func(context.Context) (SalesLink, error) { return link, nil }
+		h := HXYTracking{Receipts: repo}
+		report, e := h.Read(ctx, snapshot)
+		must(e)
+		if report.Domestic != "match" || report.Warehouse != "unknown" || report.Processing != "pending_processing" || report.International != "INT-001" {
+			t.Fatal(report)
+		}
+		for _, status := range []string{"not_received", "received", "forwarded", "exception", "unexpected"} {
+			h.Warehouse = func(_ context.Context, s ParcelScope) (WarehouseEvent, error) {
+				return WarehouseEvent{Scope: s, ObservedAt: time.Now(), State: status}, nil
+			}
+			report, e = h.Read(ctx, snapshot)
+			must(e)
+			if status == "unexpected" {
+				status = "unknown"
+			}
+			if report.Warehouse != status || calls.Load() != 6 {
+				t.Fatal(report, calls.Load())
+			}
+		}
+		h.Warehouse = func(_ context.Context, s ParcelScope) (WarehouseEvent, error) {
+			s.Link.Tracking = "OTHER"
+			return WarehouseEvent{Scope: s, ObservedAt: time.Now(), State: "received"}, nil
+		}
+		report, e = h.Read(ctx, snapshot)
+		must(e)
+		if report.Warehouse != "unknown" {
+			t.Fatal("other parcel accepted")
+		}
 		recovered, e := repo.readStoredHXYOrderReceipt(ctx, v.owner, v.approval)
 		must(e)
 		if recovered != p {

@@ -27,7 +27,7 @@ export function purchasePath(scope: OrderScope, orderId: string) {
 }
 
 export async function loadPurchase(scope: OrderScope, orderId: string, signal?: AbortSignal) {
-  return orderRead<{ purchase: OrderPurchase | null; buyer_read_enabled?: boolean; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
+  return orderRead<{ purchase: OrderPurchase | null; hxy_enabled?: boolean; buyer_read_enabled?: boolean; warehouse_addresses?: string[]; tracking_purchase_enabled?:boolean }>(purchasePath(scope, orderId), signal);
 }
 
 // Explicit user action only. Do not automatically repeat a POST after ambiguous network failure.

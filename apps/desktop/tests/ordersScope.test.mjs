@@ -743,24 +743,37 @@ try {
   const purchase = { order_id: "102", purchase_order_id: "12345678", cost_cny: "16",
     source: "manual", warehouse_address: "", purchase_tracking_number: "",
     updated_at: "2026-11-20T00:00:00.123456Z" };
-  currentRead.resolve(Response.json({ purchase, buyer_read_enabled:true }));
+  currentRead.resolve(Response.json({ purchase:{...purchase, purchase_tracking_number:"SF001"}, buyer_read_enabled:true, hxy_enabled:true }));
   staleRead.resolve(Response.json({ purchase: { ...purchase, purchase_order_id: "87654321" } }));
   const save = () => purchaseButton("保存采购关联");
   await waitFor(() => save() && !save().disabled, "purchase form unavailable after read");
   assert(staleRead.signal.aborted, "previous purchase read was not canceled");
   flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
   const buyerRead = await takePurchase("GET");
-  assert(buyerRead.path.includes("&evidence=buyer"), "buyer read scope");
+  assert(buyerRead.path.includes("&evidence=buyer&revision=" + encodeURIComponent(purchase.updated_at)), "buyer read scope");
   buyerRead.resolve(Response.json({ revision:purchase.updated_at, reference:"match", cost:"different", domestic:"multiple",
     tracking:["SF001","SF002"], net_cny:"10.00", refund_cny:"2.00", review:true }));
   await waitFor(() => document.body.textContent.includes("包裹 2 · SF002"), "buyer parcel missing");
   assert(document.body.textContent.includes("人工成本 冲突") && document.body.textContent.includes("已退 ¥2.00"),
     "buyer conflict or refund missing");
+  flushSync(() => [...document.querySelectorAll('section[aria-label="采购核对"] button')].find(b => b.textContent === "核对货小易物流").click());
+  const hxyRead = await takePurchase("GET");
+  assert(hxyRead.path.includes("&evidence=hxy&revision=" + encodeURIComponent(purchase.updated_at)), "hxy read scope");
+  hxyRead.resolve(Response.json({ revision:purchase.updated_at, domestic:"different", purchase:"match",
+    processing:"unknown", warehouse:"unknown", international:"INT-001" }));
+  await waitFor(() => document.body.textContent.includes("美客多官方运单 INT-001"), "official evidence missing");
+  assert(document.body.textContent.includes("国内运单 冲突") && document.body.textContent.includes("仓库 待核实"),
+    "conflict displayed as warehouse fact");
+  flushSync(() => document.querySelector('section[aria-label="采购核对"] button').click());
+  (await takePurchase("GET")).resolve(Response.json({error:"order_unavailable"}, {status:503}));
+  await waitFor(() => document.body.textContent.includes("无法核对，请检查账号授权"), "failed read not reported");
+  assert(!document.body.textContent.includes("INT-001") && !document.body.textContent.includes("包裹 2 · SF002"),
+    "stale evidence remained after failed revalidation");
   flushSync(() => save().click());
   const conflict = await takePurchase("POST");
   const submitted = JSON.parse(conflict.body);
   assert(submitted.cost_cny === purchase.cost_cny && submitted.purchase_order_id === purchase.purchase_order_id, "previous purchase read entered current form");
-  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "",
+  assert(submitted.warehouse_address === "" && submitted.purchase_tracking_number === "SF001",
     "compact purchase form must submit explicit forwarding fields");
   assert(submitted.updated_at === purchase.updated_at, "save did not send the full version");
   conflict.resolve(Response.json({ error: "order_purchase_conflict" }, { status: 409 }));
