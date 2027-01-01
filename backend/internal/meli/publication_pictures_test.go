@@ -13,6 +13,7 @@ import (
 	"net/http/httptest"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUploads, unknown bool) {
@@ -103,5 +104,50 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 	list, e := s.PictureTargets(ctx, r.owner, p)
 	if e != nil || (unknown && (len(list) != 1 || !list[0].Pending)) || (!unknown && len(list) > 0) {
 		t.Fatal("incorrect receipt", list, e)
+	}
+	// Offline renewal must fence old confirmations and retain both unknown
+	// reservations and known receipts across the original deadline.
+	if _, e = db.Exec(ctx, "UPDATE app.cbt_picture_grants SET approved_until=now()-interval '1 minute' WHERE id=$1", grant); e != nil {
+		t.Fatal(e)
+	}
+	if unknown {
+		if e = s.reviewPictureSet(ctx, r, &g); !errors.Is(e, ErrPublicationConflict) {
+			t.Fatal("renewed unresolved upload", e)
+		}
+		return
+	}
+	if _, e = db.Exec(ctx, "UPDATE app.cbt_publication_inputs SET approved_until=now()-interval '1 minute' WHERE own_product_id=$1", r.product); e != nil {
+		t.Fatal(e)
+	}
+	r.until = r.until.Add(time.Hour)
+	changed := r
+	changed.listingType = "gold_special"
+	if e = s.reviewPictureSet(ctx, changed, &g); !errors.Is(e, ErrPublicationConflict) {
+		t.Fatal("changed scope", e)
+	}
+	if e = s.reviewPictureSet(ctx, r, &g); e != nil {
+		t.Fatal("renewal", e)
+	}
+	if !errors.Is(send(), ErrPublicationConflict) {
+		t.Fatal("old confirmation accepted")
+	}
+	list, e = s.PictureTargets(ctx, r.owner, p)
+	if e != nil || len(list) != 1 {
+		t.Fatal("missing renewed approval", e)
+	}
+	grant = list[0].ID
+	if e = send(); e != nil || count.Load() != 1 {
+		t.Fatal("renewal repeated upload", count.Load(), e)
+	}
+}
+
+func TestDuplicateOriginalInPictureGroup(t *testing.T) {
+	id := "33333333-3333-4333-8333-333333333333"
+	g := pictureGrant{preflight: true, assets: map[string]string{"a": id, "b": id}}
+	if e := g.lock(context.Background(), nil, reviewedUploads{}, map[string][]string{"": {"a", "b"}}, false); !errors.Is(e, ErrPublicationNotReady) {
+		t.Fatal("duplicate asset accepted", e)
+	}
+	if e := g.lock(context.Background(), nil, reviewedUploads{}, map[string][]string{"": {"a"}, "sku": {"b"}}, false); e != nil {
+		t.Fatal("cross-group reuse", e)
 	}
 }

@@ -96,11 +96,13 @@ type pictureGrant struct {
 func (g *pictureGrant) lock(ctx context.Context, tx pgx.Tx, r reviewedUploads, groups map[string][]string, managed bool) error {
 	used := map[string]bool{}
 	for _, sources := range groups {
+		seen := map[string]bool{}
 		for _, source := range sources {
 			asset := g.assets[source]
-			if source == "" || asset == "" || (!g.preflight && !collections.ValidUserID(asset)) || (managed && source != asset) {
+			if seen[asset] || source == "" || asset == "" || (!g.preflight && !collections.ValidUserID(asset)) || (managed && source != asset) {
 				return ErrPublicationNotReady
 			}
+			seen[asset] = true
 			used[source] = true
 			if g.id != "" && g.next == "" {
 				r.bySource[source] = g.receipts[asset]
@@ -118,9 +120,15 @@ func (g *pictureGrant) lock(ctx context.Context, tx pgx.Tx, r reviewedUploads, g
 		return err
 	}
 	if g.id == "" {
-		tag, err := tx.Exec(ctx, `INSERT INTO app.cbt_picture_grants(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,listing_type_id,approved_until,assets)
+		// Renewal rotates the confirmation ID but keeps receipts for an unchanged set.
+		tag, err := tx.Exec(ctx, `INSERT INTO app.cbt_picture_grants AS prior(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,listing_type_id,approved_until,assets)
  SELECT $1::uuid,$2::uuid,$3::uuid,$4::bigint,$5::text,$6::text,$7::text,$8::text,$9::timestamptz,$10::jsonb
- WHERE $9::timestamptz>clock_timestamp() ON CONFLICT DO NOTHING`, r.owner, r.product, r.store, r.revision, r.site, r.parent, r.child, r.listingType, r.until, string(assets))
+ WHERE $9::timestamptz>clock_timestamp()
+ ON CONFLICT (owner_user_id,own_product_id,product_revision,store_id,site_id)
+ DO UPDATE SET id=excluded.id,approved_until=excluded.approved_until,completed_at=NULL
+ WHERE prior.approved_until<=clock_timestamp() AND prior.pending_asset IS NULL
+ AND prior.parent_seller_id=excluded.parent_seller_id AND prior.site_seller_id=excluded.site_seller_id
+ AND prior.listing_type_id=excluded.listing_type_id AND prior.assets=excluded.assets`, r.owner, r.product, r.store, r.revision, r.site, r.parent, r.child, r.listingType, r.until, string(assets))
 		if err != nil {
 			return err
 		}
