@@ -279,6 +279,12 @@ func TestManualProcurementPG17(t *testing.T) {
 	s, db, owner, store := setupRefreshTest(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	var private bool
+	if err := db.QueryRow(ctx, `SELECT c.relrowsecurity AND NOT EXISTS (
+		SELECT 1 FROM aclexplode(COALESCE(c.relacl, acldefault('r', c.relowner))) AS p WHERE p.grantee = 0
+	) FROM pg_class AS c WHERE c.oid = 'app.order_manual_sourcing'::regclass`).Scan(&private); err != nil || !private {
+		t.Fatalf("manual sourcing must enable RLS and grant no PUBLIC privileges: private=%v err=%v", private, err)
+	}
 	scope := OrderScope{Site: "MLB", Logistic: "remote"}
 	if _, err := db.Exec(ctx, `INSERT INTO app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id,status,currency_id,total_amount,date_created,last_updated)
 	VALUES($1::uuid,'MLB','remote','987654','556','paid','USD',12.34,now(),now())`, store); err != nil {

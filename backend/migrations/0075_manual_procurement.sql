@@ -15,3 +15,4 @@ CREATE TABLE IF NOT EXISTS app.order_manual_sourcing (
       REFERENCES app.meli_orders(store_id,site_id,logistic_type,seller_id,order_id) ON DELETE CASCADE
 );
 ALTER TABLE app.order_manual_sourcing ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON app.order_manual_sourcing FROM PUBLIC;
