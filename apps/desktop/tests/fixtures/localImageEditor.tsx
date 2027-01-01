@@ -59,6 +59,10 @@ async function run(){
   click("添加到商品");
   assert(applied?.type==="image/png"&&applied.size===png.size&&applied.name===a.download,"wrong gallery file");
   assert(document.querySelector("dialog[open]"),"cancel discarded edit");
+  // The callback may resolve synchronously, but its awaited confirmation still
+  // owns the edit lock until settlement. Never mutate on the same event stack.
+  await wait(()=>!getField("输出宽").matches(":disabled")&&!button("关闭").disabled,"rejected gallery attachment did not release edit lock");
+  assert(document.querySelector("a[download]")===a,"cancel replaced or discarded local candidate");
   a.click();const name=a.download;assert(/^una-edited-\d+\.png$/.test(name),"name");
   field("输出宽","6");assert(!document.querySelector("a[download]"),"stale export retained");
   const d=document.querySelector("dialog[open]")!;
