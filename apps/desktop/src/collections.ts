@@ -12,6 +12,8 @@ export type CollectionImage = {
 
 export type CollectionVariant = {
   attributes: Record<string, string>;
+  source_child_id?: string | null;
+  source_child_id_provenance?: "amazon_option_asin" | "amazon_option_url" | null;
   price: string | null;
   currency: string | null;
   image_urls: string[];
