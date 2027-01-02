@@ -20,6 +20,7 @@ import Login from "./Login";
 import DevelopmentDiagnostics, { diagnosticsEnabled } from "./DevelopmentDiagnostics";
 import StoresPage from "./StoresPage";
 import AccountSettingsPage from "./AccountSettingsPage";
+import ProductShortcutSettings from "./ProductShortcutSettings";
 import TitleModeSettingsPage from "./TitleModeSettingsPage";
 import ProductPricingSettingsPage from "./ProductPricingSettingsPage";
 import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./workbenchSplit";
@@ -791,6 +792,7 @@ function CollectionWorkspace({ accountId, email, onPasswordChanged, onLogout, up
                 <span>本次登录播放操作提示音</span>
               </label>
             </section>
+            <ProductShortcutSettings key={accountId} owner={accountId}/>
             {diagnosticsEnabled && <DevelopmentDiagnostics />}
           </>}
           {settingsSection === "account" && <>

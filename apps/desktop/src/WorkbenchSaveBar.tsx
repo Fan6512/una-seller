@@ -10,11 +10,13 @@ export function handleWorkbenchSaveKey(event:KeyboardEvent<HTMLElement>,save:()=
   if(event.target instanceof Element&&event.target.closest("dialog,[role=dialog]"))return;
   if(!disabled&&!event.repeat)save();
 }
-export function WorkbenchSaveBar({status,label,saving,disabled,onSave}:{
-  status:string;label:string;saving:boolean;disabled:boolean;onSave:()=>void;
+export function WorkbenchSaveBar({status,label,saving,disabled,onSave,shortcut}:{
+  status:string;label:string;saving:boolean;disabled:boolean;onSave:()=>void;shortcut?:string;
 }) {
   return <div className="workbench-save-bar">
     <span role="status">{saving?"保存中…":status}</span>
-    <Button size="standard" loading={saving} disabled={disabled} onClick={onSave}>{label}</Button>
+    {shortcut?<div className="product-shortcut-action"><Button size="standard" data-product-shortcut="save" aria-keyshortcuts={shortcut}
+      loading={saving} disabled={disabled} onClick={onSave}>{label}</Button><kbd aria-hidden="true">{shortcut}</kbd></div>:
+      <Button size="standard" loading={saving} disabled={disabled} onClick={onSave}>{label}</Button>}
   </div>;
 }
