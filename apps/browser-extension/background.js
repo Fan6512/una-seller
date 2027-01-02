@@ -141,7 +141,7 @@ async function readAmazonDetail(rawURL, sender, nonce) {
       headers: { Accept: "text/html" }
     }));
     if (!res.ok) throw new Error("Amazon 详情请求失败（HTTP " + res.status + "），请手动查看页面后重试");
-    if (!amazonProductURL(res.url) || !String(res.headers.get("content-type") || "").includes("text/html")) {
+    if (amazonProductURL(res.url) !== productURL || !String(res.headers.get("content-type") || "").includes("text/html")) {
       throw new Error("商品详情被重定向或不是网页，请手动检查");
     }
     if (Number(res.headers.get("content-length") || "0") > 6 * 1024 * 1024) throw new Error("商品详情过大，已停止采集");
@@ -151,7 +151,7 @@ async function readAmazonDetail(rawURL, sender, nonce) {
     return { html };
   } finally { clearTimeout(timeout); }
 }
-async function saveCollection(collection, sender, nonce) {
+async function saveCollection(collection, sender, nonce, sendResponse) {
   if (!fromAmazonContent(sender)) throw new Error("只允许 Amazon.com 页面发起采集");
   if (!collection || collection.source_platform !== "amazon" || collection.source_site !== "US" ||
       !amazonProductURL(collection.source_url)) throw new Error("采集来源校验失败");
@@ -169,13 +169,34 @@ async function saveCollection(collection, sender, nonce) {
   let response = await submit(token);
   if (response.status === 401) response = await submit(await getAccessToken(generation, token));
   if (response.status === 401) throw new Error("账号登录已失效，请在插件弹窗重新登录");
-  if (response.status === 202) return { ok: true, status: "unverified", action: "unverified", message: "服务端已提交，回读待确认；请在采集箱核对" };
-  if (!response.ok) throw new Error("商品未确认保存（HTTP " + response.status + "），请检查后重试");
-  const result = await response.json();
-  if ((result.result !== "created" && result.result !== "updated") || !result.collection?.id) {
-    throw new Error("服务端返回缺少保存确认，暂不标记成功");
+  // Only deliver a receipt while its original session still owns the capture.
+  // The old request may already have written; never reconcile it under a new login.
+  function requireReceiptSession(current) {
+    if (!current || current.generation !== generation) {
+      throw new Error("登录状态已变化，旧会话的保存请求已发送，结果不属于当前账号；请勿重复提交");
+    }
   }
-  return { ok: true, status: result.collection.collection_status || collection.collection_status, action: result.result, id: result.collection.id };
+  await withSessionLock(async () => requireReceiptSession(await loadSession()));
+  let receipt;
+  if (response.status === 202) {
+    receipt = { ok: true, status: "unverified", action: "unverified", message: "服务端已提交，回读待确认；请在采集箱核对" };
+  } else if (!response.ok) {
+    receipt = { ok: false, error: "商品未确认保存（HTTP " + response.status + "），请检查后重试" };
+  } else {
+    try {
+      const result = await response.json();
+      if ((result.result !== "created" && result.result !== "updated") || !result.collection?.id) {
+        throw new Error("服务端返回缺少保存确认，暂不标记成功");
+      }
+      receipt = { ok: true, status: result.collection.collection_status || collection.collection_status, action: result.result, id: result.collection.id };
+    } finally {
+      await withSessionLock(async () => requireReceiptSession(await loadSession()));
+    }
+  }
+  await withSessionLock(async () => {
+    requireReceiptSession(await loadSession());
+    sendResponse(receipt);
+  });
 }
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
@@ -215,9 +236,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       case "FETCH_AMAZON_HTML":
         return { ok: true, ...(await readAmazonDetail(msg.url, sender, msg.nonce)) };
       case "SAVE_COLLECTION":
-        return await saveCollection(msg.collection, sender, msg.nonce);
+        await saveCollection(msg.collection, sender, msg.nonce, sendResponse);
+        return undefined;
       default: throw new Error("未知操作");
     }
-  })().then(sendResponse).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : "插件操作失败" }));
+  })().then(result => { if (result !== undefined) sendResponse(result); }).catch(error => sendResponse({ ok: false, error: error instanceof Error ? error.message : "插件操作失败" }));
   return true; // Keep MV3 async message channel open.
 });
