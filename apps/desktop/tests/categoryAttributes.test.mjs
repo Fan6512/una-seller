@@ -1471,12 +1471,17 @@ try {
   assert(Array.from(document.querySelectorAll('.working-draft [role="status"]')).some(el=>el.textContent.includes("本地资料已就绪 · 请按目标店铺和站点核对图片刊登资格")),"wall confused local readiness with target publication approval");
   chooseSku();
   await waitFor(()=>galleryWidths()==="3","collected SKU asset after import");
+  importedWall.publication_blocked=false;
   await openCollected();
   await waitFor(()=>galleryWidths()==="2"&&document.querySelector('[aria-label="选择已有图片资产"]'),"reopened collected main");
   assert(!document.querySelector(".working-draft").textContent.includes("导入采集原图")&&
     collectedCalls.join()==="detail-21,import,detail-22,wall,detail-22,wall","reopen did not restore managed state");
+  assert(Array.from(document.querySelectorAll('.working-draft [role="status"]')).some(el=>el.textContent==="本地资料已就绪"),"unblocked wall kept the target eligibility prompt or claimed publication approval");
   chooseSku();
   await waitFor(()=>galleryWidths()==="3","reopened collected SKU");
+  importedWall.publication_blocked=null;
+  await openCollected();
+  await waitFor(()=>Array.from(document.querySelectorAll('.working-draft [role="status"]')).some(el=>el.textContent==="本地资料已就绪 · 请按目标店铺和站点核对图片刊登资格"),"unknown target status lost the eligibility hint");
   window.answerConfirmation=previousDecision;
   window.IntersectionObserver=originalObserver;
   Object.defineProperty(HTMLImageElement.prototype,"src",srcDescriptor);

@@ -237,7 +237,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
       {current&&<>
       {dirtyHint(disabled,busy)}
       {pending&&<p role="status">图片正在后台处理</p>}
-      <p role="status">{current.local_ready?"本地资料已就绪":"本地资料待补全"}{current.local_ready?" · 请按目标店铺和站点核对图片刊登资格":""}</p>
+      <p role="status">{current.local_ready?"本地资料已就绪":"本地资料待补全"}{current.local_ready&&current.publication_blocked!==false?" · 请按目标店铺和站点核对图片刊登资格":""}</p>
       {!current.local_ready&&current.reasons.length>0&&<p>{current.reasons.map(imageReasonLabel).join(" · ")}</p>}
       {!current.review_confirmed&&reviewItems.length>0&&<details className="listing-fields-note"><summary>查看来源资料核实项</summary>
         <ul>{reviewItems.map((item,index)=><li key={index}>{JSON.stringify(item)}</li>)}</ul>
