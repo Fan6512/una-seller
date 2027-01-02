@@ -395,7 +395,9 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 			title = pref
 		}
 	}
-	if description == nil {
+	// A direct promotion must not fail just because the raw description exceeds
+	// the legacy editable column. The independent source snapshot keeps it intact.
+	if description == nil || (revision == 0 && utf8.RuneCountInString(*description) > 20000) {
 		empty := ""
 		description = &empty
 	}

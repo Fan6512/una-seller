@@ -109,6 +109,18 @@ func TestCollectedSourceMaterialsPG17(t *testing.T) {
 		t.Fatal("invalid source was truncated, accepted, or lost")
 	}
 
+	oversize := strings.Repeat("Long raw source ", 1300)
+	longSource := save(owner, "B111119858", "")
+	if _, err = store.DB.Exec(ctx, "UPDATE app.source_products SET description=$1 WHERE id=$2 AND owner_user_id=$3", oversize, longSource.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	longOwn := promote(longSource, 0)
+	if longOwn.Description != "" || longOwn.ListingFields.Descriptions != nil ||
+		longOwn.CollectedSourceMaterials == nil || longOwn.CollectedSourceMaterials.Description == nil ||
+		*longOwn.CollectedSourceMaterials.Description != oversize {
+		t.Fatal("oversized raw description did not survive promotion without populating editable fields")
+	}
+
 	legacySrc := save(owner, "B111119852", `,"description":"Legacy current source","bullet_points":["Current point"]`)
 	legacy := promote(legacySrc, 0)
 	if _, err = store.DB.Exec(ctx, "UPDATE app.own_products SET collected_source_materials=NULL,description='Merchant-edited legacy' WHERE id=$1 AND owner_user_id=$2", legacy.ID, owner); err != nil {
