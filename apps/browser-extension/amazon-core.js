@@ -207,7 +207,7 @@
   }
   function optionPrice(row) {
     // Range/minimum prices can be split across visible text and accessibility nodes.
-    if (/\$\s*[\d,.]+\s*(?:-|–|—|to)\s*\$|\b(?:from|starting at)\s+\$/i.test(textOf(row))) return null;
+    if (/\$\s*[\d,.]+\s*(?:-|–|—|to)\s*(?:\$\s*)?\d|\b(?:from|starting at|as low as|up to|under|over|between)\s+\$/i.test(textOf(row))) return null;
     const nodes = [...row.querySelectorAll(".a-price:not(.a-text-price) .a-offscreen")];
     if (!nodes.length) return null;
     const values = nodes.map(node => parsePrice(textOf(node)));

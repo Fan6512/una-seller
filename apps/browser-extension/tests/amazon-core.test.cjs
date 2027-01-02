@@ -247,12 +247,16 @@ test("ambiguous identifiers, labels and multiaxis choices never synthesize varia
     option({detail:"https://evil.invalid/dp/B0EXAMPLE8",label:"Nine"}),
     option({asin:"B0EXAMPLE9",label:"Eight"}),
     option({asin:"B0EXAMPL10",label:"Ten",prices:["$9.50"],visibleText:"$9.50 – $15.00"}),
+    option({asin:"B0EXAMPL11",label:"Eleven",prices:["$9.50"],visibleText:"$9.50–15.00"}),
+    option({asin:"B0EXAMPL12",label:"Twelve",prices:["$9.50"],visibleText:"As low as $9.50"}),
   ];
   const parsed=core.parseProduct(variantPage(rows),"https://www.amazon.com/dp/B0PARENT01");
   assert.deepEqual(parsed.variants,[
     {attributes:{Color:"Six"},source_child_id:"B0EXAMPLE5",source_child_id_provenance:"amazon_option_asin"},
     {attributes:{Color:"Seven"},source_child_id:"B0EXAMPLE6",source_child_id_provenance:"amazon_option_asin"},
-    {attributes:{Color:"Ten"},source_child_id:"B0EXAMPL10",source_child_id_provenance:"amazon_option_asin"}
+    {attributes:{Color:"Ten"},source_child_id:"B0EXAMPL10",source_child_id_provenance:"amazon_option_asin"},
+    {attributes:{Color:"Eleven"},source_child_id:"B0EXAMPL11",source_child_id_provenance:"amazon_option_asin"},
+    {attributes:{Color:"Twelve"},source_child_id:"B0EXAMPL12",source_child_id_provenance:"amazon_option_asin"}
   ]);
   const multi=core.parseProduct(variantPage(rows,true),"https://www.amazon.com/dp/B0PARENT01");
   assert.equal(multi.variants,undefined);
