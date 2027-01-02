@@ -166,7 +166,7 @@ export function publicationRejectionReason(result: Pick<ProductPublicationResult
   return Object.prototype.hasOwnProperty.call(labels,code)?labels[code]+"（HTTP "+status+" · "+code+"）":"HTTP "+status+"（平台未提供可展示的具体原因）";
 }
 const publicationPath = (id: string) => "/api/v1/products/" + encodeURIComponent(id) + "/publication";
-export type PictureTarget={id:string;store_id:string;store_name:string;site_id:string;pending:boolean;remaining?:number};
+export type PictureTarget={id:string;store_id:string;store_name:string;site_id:string;pending:boolean;remaining?:number;product_revision?:number};
 export function uploadPublicationPictures(id:string,revision:number,grant:string,signal:AbortSignal){
   return request<{ready:boolean;more?:boolean}>(publicationPath(id)+"/pictures",signal,"POST",{grant_id:grant,expected_revision:revision,confirm:"upload"});
 }

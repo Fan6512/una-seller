@@ -111,7 +111,55 @@ func testPictureGrant(t *testing.T, s *Service, db *pgxpool.Pool, r reviewedUplo
 	if !errors.Is(err, publication.ErrPictureTooLarge) || count.Load() != 0 {
 		t.Fatal("oversized bytes crossed dispatch boundary", err)
 	}
-	err = send()
+	// Simulate a retained reservation on another revision alongside this already
+	// issued grant. Both registration and POST must respect the same identity.
+	if unknown {
+		var hold string
+		_, err = db.Exec(ctx, "UPDATE app.cbt_picture_grants SET product_revision=product_revision+100, pending_asset=$2 WHERE id=$1", grant, remaining[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := s.reviewPictureSet(ctx, r, &g); !errors.Is(e, ErrPublicationConflict) {
+			t.Fatal("new revision bypassed outstanding same-asset hold", e)
+		}
+		if visible, e := s.PictureTargets(ctx, r.owner, p); e != nil || len(visible) != 1 || !visible[0].Pending || visible[0].Revision != r.revision+100 || visible[0].ID != grant {
+			t.Fatal("cross-revision hold cannot be located", visible, e)
+		}
+		if _, err = db.Exec(ctx, "UPDATE app.cbt_picture_grants SET pending_asset=NULL WHERE id=$1", grant); err != nil {
+			t.Fatal(err)
+		}
+		if e := s.reviewPictureSet(ctx, r, &g); e != nil {
+			t.Fatal(e)
+		}
+		if err = db.QueryRow(ctx, "SELECT id::text FROM app.cbt_picture_grants WHERE owner_user_id=$1 AND own_product_id=$2 AND product_revision=$3", r.owner, r.product, r.revision).Scan(&hold); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(ctx, "UPDATE app.cbt_picture_grants SET pending_asset=$2 WHERE id=$1", grant, remaining[0]); err != nil {
+			t.Fatal(err)
+		}
+		e := s.UploadApprovedPictures(ctx, r.owner, r.product, hold, r.revision, read)
+		if !errors.Is(e, ErrPublicationConflict) || count.Load() != 0 {
+			t.Fatal("existing other revision dispatched", e, count.Load())
+		}
+		// An unrelated asset on the other revision must not block the current one.
+		old := grant
+		grant = hold
+		if _, err = db.Exec(ctx, "UPDATE app.cbt_picture_grants SET pending_asset='55555555-5555-4555-8555-555555555555' WHERE id=$1", old); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if _, e := db.Exec(ctx, "DELETE FROM app.cbt_picture_grants WHERE id=$1", old); e != nil {
+				t.Error(e)
+			}
+		}()
+		err = send()
+		// Remove the synthetic second revision before asserting the public target count.
+		if _, e := db.Exec(ctx, "DELETE FROM app.cbt_picture_grants WHERE id=$1", old); e != nil {
+			t.Fatal(e)
+		}
+	} else {
+		err = send()
+	}
 	if !unknown && len(remaining) > 1 {
 		if !errors.Is(err, ErrMoreApprovedPictures) || count.Load() != 1 {
 			t.Fatal("first step", err, count.Load())

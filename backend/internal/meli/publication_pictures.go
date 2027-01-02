@@ -24,6 +24,7 @@ type PictureTarget struct {
 	Site      string `json:"site_id"`
 	Pending   bool   `json:"pending"`
 	Remaining int    `json:"remaining"`
+	Revision  int64  `json:"product_revision"`
 }
 
 func (s *Service) PictureTargets(ctx context.Context, owner string, p collections.OwnProduct) ([]PictureTarget, error) {
@@ -31,9 +32,9 @@ func (s *Service) PictureTargets(ctx context.Context, owner string, p collection
 		return nil, nil
 	}
 	rows, err := s.db.Query(ctx, `SELECT g.id::text,g.store_id::text,COALESCE(NULLIF(c.display_name,''),NULLIF(c.nickname,''),c.seller_id),g.site_id,g.pending_asset IS NOT NULL,
- (SELECT count(DISTINCT a.value) FROM jsonb_each_text(g.assets) a WHERE NOT (g.receipts ? a.value))
+ (SELECT count(DISTINCT a.value) FROM jsonb_each_text(g.assets) a WHERE NOT (g.receipts ? a.value)),g.product_revision
  FROM app.cbt_picture_grants g JOIN app.meli_store_connections c ON c.id=g.store_id AND c.owner_user_id=g.owner_user_id
- WHERE g.owner_user_id=$1 AND g.own_product_id=$2 AND g.product_revision=$3 AND g.completed_at IS NULL
+ WHERE g.owner_user_id=$1 AND g.own_product_id=$2 AND (g.product_revision=$3 OR g.pending_asset IS NOT NULL) AND g.completed_at IS NULL
  AND (g.pending_asset IS NOT NULL OR g.approved_until>clock_timestamp()) AND c.status='connected' AND c.unbound_at IS NULL AND c.seller_id=g.parent_seller_id
  AND c.operations_enabled AND c.publication_enabled AND NOT c.read_only_protection AND c.marketplaces_status='verified'
  AND EXISTS(SELECT FROM jsonb_array_elements(c.marketplaces) m WHERE m->>'site_id'=g.site_id AND m->>'user_id'=g.site_seller_id AND m->>'logistic_type'='remote')
@@ -127,6 +128,23 @@ func (g *pictureGrant) lock(ctx context.Context, tx pgx.Tx, r reviewedUploads, g
 	assets, err := json.Marshal(g.assets)
 	if err != nil {
 		return err
+	}
+	// The caller holds the store and product locks. Changing revision or renewing an
+	// approval is not evidence that a previous POST of these bytes did not happen.
+	// Check both grant registration and dispatch (older grants may already exist).
+	if g.id == "" || g.next != "" {
+		var held bool
+		err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT FROM app.cbt_picture_grants p
+ WHERE p.owner_user_id=$1 AND p.own_product_id=$2 AND p.store_id=$3 AND p.site_id=$4
+ AND p.parent_seller_id=$5 AND p.site_seller_id=$6 AND p.pending_asset IS NOT NULL
+ AND p.pending_asset::text IN (SELECT value FROM jsonb_each_text($7::jsonb)))`,
+			r.owner, r.product, r.store, r.site, r.parent, r.child, string(assets)).Scan(&held)
+		if err != nil {
+			return err
+		}
+		if held {
+			return ErrPublicationConflict
+		}
 	}
 	if g.id == "" {
 		// Renewal rotates the confirmation ID but keeps receipts for an unchanged set.

@@ -888,8 +888,11 @@ export function ProductPublication({product,disabled,suspended=false,onMutation,
     {visibility.ready&&!visibility.loadError&&(batch
       ?batch.check?.product_revision===product.revision?batch.check.picture_targets??[]:[]
       :pictures).filter(g=>isStoreSiteVisible(visibility.hidden,g.store_id,g.site_id)).map(g=>
-      <Button key={g.id} disabled={busy||loading||disabled||suspended||g.pending||staleRevision} onClick={()=>void upload(g)}>
-        {g.store_name} · {marketplaceSiteLabel(g.site_id)} · {g.pending?"图片待核实":busy?"处理中…":"上传已审批图片"}
+      g.pending?<div key={g.id} role="status"><Button disabled>{g.store_name} · {marketplaceSiteLabel(g.site_id)} · 图片待核实</Button>
+        <p>平台可能已收到图片，请勿重传。请将核对编号交给管理员查询原上传记录。</p>
+        <small>核对编号：{g.id}{g.product_revision!=null?" · 商品版本 "+g.product_revision:""}</small>
+      </div>:<Button key={g.id} disabled={busy||loading||disabled||suspended||staleRevision} onClick={()=>void upload(g)}>
+        {g.store_name} · {marketplaceSiteLabel(g.site_id)} · {busy?"处理中…":"上传已审批图片"}
       </Button>)}
     {!complete&&records.length>0&&<section aria-label="刊登记录">
       <strong>各站点刊登记录（只读）</strong>

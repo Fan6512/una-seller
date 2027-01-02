@@ -160,6 +160,7 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  await wait(()=>settlePicture&&uploads===2,"explicit resume did not dispatch remaining image");
  const secondSettle=settlePicture;settlePicture=undefined;secondSettle(false);
  await wait(()=>[...document.querySelectorAll("button")].some(b=>b.textContent.includes("图片待核实")&&b.disabled)&&!button("停止后续上传"),"unknown second picture unlocked");
+ if(!document.body.textContent.includes("核对编号：")||!document.body.textContent.includes("请勿重传"))throw Error("missing read-only support path");
  assert(uploads===2&&manualApprovals===2&&posts===0,"unknown result replayed or created a listing");
  pictureTrial=false;uploads=0;window.answerConfirmation=()=>true;
  flushSync(()=>root.render(React.createElement(ProductPublication,{key:"manual-new-fixture",product,disabled:false})));

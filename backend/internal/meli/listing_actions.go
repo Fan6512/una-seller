@@ -439,7 +439,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	const unknownUpload = "该图片上传结果待核实，刊登图集未修改。若已在平台查到图片，请直接添加图片 ID"
 	if a.Kind == "upload" {
 		if len(a.Image) > 5<<20 || a.Confirm != "upload" {
-			return fail("请确认上传不超过 5 MB 的图片")
+			return fail("请确认上传不超过此编辑入口 5 MiB 上限的图片")
 		}
 		meta, data, err := media.InspectOriginal(bytes.NewReader(a.Image))
 		if err != nil {
