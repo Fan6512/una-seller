@@ -1441,7 +1441,12 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
         </div>
         <dialog ref={purchaseDialogRef} className="orders-modal orders-purchase-modal"
           aria-label="1688采购关联" onCancel={(event) => { event.preventDefault(); closePurchase(); }}
-          onClose={() => { if (purchaseSelectedId) setPurchaseSelectedId(""); setPurchaseRowScope(null); }}>
+          onClose={(event) => {
+            // close() queues an event; a later purchase may already have reopened this element.
+            if (event.currentTarget.open) return;
+            setPurchaseSelectedId("");
+            setPurchaseRowScope(null);
+          }}>
           <header className="orders-detail-head">
             <div><small>手动采购信息 · 不自动推送货代仓</small>
               <h2>采购物流</h2></div>

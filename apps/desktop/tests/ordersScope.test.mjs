@@ -828,8 +828,14 @@ try {
   pendingWrite.resolve(Response.json({order_id:"102",purchase:null,sourcing:{...pendingBody.sourcing,updated_at:purchase.updated_at}}));
   await waitFor(() => !pendingModal.open, "pending purchase save failed");
 
-  (await openPurchase()).resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
+  const reopened = await openPurchase(), reopenedModal = document.querySelector("dialog.orders-purchase-modal");
+  // A native close event from the saved dialog can be delivered after the same element reopens.
+  flushSync(() => reopenedModal.dispatchEvent(new Event("close")));
+  assert(reopenedModal.open && !reopened.signal.aborted, "stale close cancelled the newly opened purchase");
+  reopened.resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
   await waitFor(() => document.querySelector(".orders-purchase-modal").textContent.includes("厂家已发货（人工确认）"), "dispatched sourcing did not reload");
+  reopenedModal.close();
+  await waitFor(() => !reopenedModal.open && !reopenedModal.textContent.includes("美客多订单：102"), "current close did not clear the purchase selection");
 
   // A verified expired-token store must still be able to start one explicit
   // sync. Show the upstream failure code without leaking any request token.
