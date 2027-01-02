@@ -1119,6 +1119,7 @@ try {
   assert(document.querySelector(".workspace").dataset.workbenchView==="list"&&document.querySelector('[aria-label="工作台视图"] input[value="editor"]').disabled,"empty product selection exposed editor-only view");
   await click(".product-card-tile button","Fixture Product");
   await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(!document.querySelector(".collected-source-materials"),"non-collected product confused its editable description with source material");
   const grid=document.querySelector(".workspace[data-workbench-view]");
   const pane=grid.querySelector(".detail-pane"),list=grid.querySelector(".list-pane");
   const chooseView=view=>flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="'+view+'"]').click());
@@ -1424,6 +1425,7 @@ try {
   const collectedCalls=[];
   let collected={...record,id:collectedId,title:"Collected image fixture",source_product_id:"source-collected",
     managed_copy_images:false,main_asset_id:null,revision:21,
+    collected_source_materials:{provenance:"promotion_snapshot",description:"Raw captured description",bullet_points:["Raw point one","Raw point two","Raw point three","Raw point four","Raw point five"]},
     listing_fields:{...managedRecord.listing_fields,titles:{en:"Collected image fixture",es:"",pt:""},
       images:[{url:"https://asset-preview.invalid/main.png",type:"main"}],
       variants:[{...managedRecord.listing_fields.variants[0],image_urls:["https://asset-preview.invalid/secondary.png"]}]}};
@@ -1459,6 +1461,24 @@ try {
     await click('[role="tab"]',"图片管理");
   };
   await openCollected();
+  await click('[role="tab"]',"基础与类目属性");
+  const collectedMaterials=()=>document.querySelector(".collected-source-materials");
+  const collectedDraft=()=>document.querySelector(".working-draft .listing-active-title textarea");
+  assert(collectedMaterials()&&!collectedMaterials().open&&collectedMaterials().querySelector("summary").textContent.includes("原始采集资料"),"source material must default collapsed in own product detail");
+  const draftBeforeSource=collectedDraft().value;
+  const copiedSourceBefore=copied.length;
+  flushSync(()=>collectedMaterials().querySelector("summary").click());
+  assert(collectedMaterials().open&&collectedMaterials().querySelectorAll("li").length===5,"source fold did not show all five points");
+  assert(collectedMaterials().querySelector("p.collected-source-text").textContent==="Raw captured description"&&
+    !collectedMaterials().querySelector("textarea,input"),"source material not read-only");
+  flushSync(()=>collectedMaterials().querySelector('[aria-label="复制采集来源描述"]').click());
+  await waitFor(()=>copied.length===copiedSourceBefore+1,"copy captured description");
+  flushSync(()=>collectedMaterials().querySelector('[aria-label="复制采集来源要点"]').click());
+  await waitFor(()=>copied.length===copiedSourceBefore+2,"copy five collected points");
+  assert(copied[copiedSourceBefore]==="Raw captured description"&&copied[copiedSourceBefore+1]===collected.collected_source_materials.bullet_points.join("\n"),"source copy used edited or truncated text");
+  flushSync(()=>collectedMaterials().querySelector("summary").click());
+  assert(!collectedMaterials().open&&collectedDraft().value===draftBeforeSource&&!dirtyState&&collectedCalls.join()==="detail-21","source interaction changed or refetched the draft");
+  await click('[role="tab"]',"图片管理");
   await click(".working-draft button","导入采集原图");
   await loaded("dialog[open] .una-dialog-description","原采集图片保留");
   await click(".una-confirm-actions button","取消");
@@ -1482,6 +1502,13 @@ try {
   importedWall.publication_blocked=null;
   await openCollected();
   await waitFor(()=>Array.from(document.querySelectorAll('.working-draft [role="status"]')).some(el=>el.textContent==="本地资料已就绪 · 请按目标店铺和站点核对图片刊登资格"),"unknown target status lost the eligibility hint");
+  collected={...collected,collected_source_materials:{provenance:"current_source",description:"Current source only",bullet_points:[]}};
+  await openCollected();
+  await waitFor(()=>collectedMaterials()?.querySelector("summary")?.textContent.includes("当前采集来源资料"),"historical current-source provenance");
+  assert(!collectedMaterials().open,"reopened historical source was not collapsed");
+  flushSync(()=>collectedMaterials().querySelector("summary").click());
+  assert(collectedMaterials().textContent.includes("未保存转入时快照")&&collectedMaterials().textContent.includes("Current source only")&&
+    !collectedMaterials().querySelector("ol"),"historical source presented as snapshot or invented points");
   window.answerConfirmation=previousDecision;
   window.IntersectionObserver=originalObserver;
   Object.defineProperty(HTMLImageElement.prototype,"src",srcDescriptor);

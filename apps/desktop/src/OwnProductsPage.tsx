@@ -11,6 +11,7 @@ import { Button, Checkbox } from "./ui";
 import { useStoreSitePreferences } from "./StoreSitePreferences";
 import { isStoreSiteVisible } from "./storeSiteVisibility";
 import SourceProductLink from "./SourceProductMaterials";
+import CollectedSourceMaterials from "./CollectedSourceMaterials";
 import { marketplaceSiteLabel, siteName } from "./marketplaceLabels";
 import { PublicationOwner,publicationReceipts } from "./publicationReceipts";
 import { sendApprovedPictureSteps } from "./approvedPictureSteps";
@@ -391,6 +392,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
                    onClick={()=>{if(!listAction()||archiveNeedsReadback)return;const lang=sourceLanguage;const value=product.published_listing_source?.source_description;if(lang&&value)store.updateBase(v=>({...v,listing_fields:{...v.listing_fields,descriptions:{en:"",es:"",pt:"",...v.listing_fields.descriptions,[lang]:value}}}));}}>采用原始描述</button>
               </details>}</div>
           </div>
+          <CollectedSourceMaterials key={product.id} materials={product.collected_source_materials}/>
           <div className="working-draft" inert={lifecycleLocked} onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||editorLocked)}>
             {product.source_product_id&&!product.managed_copy_images&&!product.archived&&<div className="listing-fields-note">
               <button type="button" disabled={dirty||editorLocked} onClick={()=>void importImages(false)}>导入采集原图</button>
