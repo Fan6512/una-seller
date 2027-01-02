@@ -61,15 +61,18 @@
       button.textContent = "采集中…";
       update("正在读取商品详情…", "progress");
       try {
+        const begin = await chrome.runtime.sendMessage({ type: "BEGIN_COLLECTION", url });
+        if (!begin?.ok || typeof begin.nonce !== "string") throw new Error(begin?.error || "登录会话未确认");
+        const nonce = begin.nonce;
         let page = document;
         if (core.canonicalAmazonURL(location.href) !== url || !document.querySelector("#productTitle")) {
-          const result = await chrome.runtime.sendMessage({ type: "FETCH_AMAZON_HTML", url });
+          const result = await chrome.runtime.sendMessage({ type: "FETCH_AMAZON_HTML", url, nonce });
           if (!result?.ok || typeof result.html !== "string") throw new Error(result?.error || "获取商品详情失败");
           page = new DOMParser().parseFromString(result.html, "text/html");
         }
         const product = core.parseProduct(page, url);
         update("正在保存到云端采集箱…", "progress");
-        const result = await chrome.runtime.sendMessage({ type: "SAVE_COLLECTION", collection: product });
+        const result = await chrome.runtime.sendMessage({ type: "SAVE_COLLECTION", collection: product, nonce });
         if (!result?.ok) throw new Error(result?.error || "服务器没有确认保存");
         if (result.status === "unverified") {
           button.textContent = "待核对";

@@ -248,6 +248,9 @@ var cosDailyUsageSQL string
 //go:embed 0082_collected_source_materials.sql
 var collectedSourceMaterialsSQL string
 
+//go:embed 0083_source_variant_identity.sql
+var sourceVariantIdentitySQL string
+
 // One database-wide session lock serializes all cooperating migration runners.
 const migrationLockKey int64 = 0x554e415f4d494752
 
@@ -578,6 +581,9 @@ func Apply(ctx context.Context, db *pgxpool.Pool) error {
 	}
 	if _, err = conn.PgConn().Exec(ctx, collectedSourceMaterialsSQL).ReadAll(); err != nil {
 		return fmt.Errorf("apply collected source materials: %w", err)
+	}
+	if _, err = conn.PgConn().Exec(ctx, sourceVariantIdentitySQL).ReadAll(); err != nil {
+		return fmt.Errorf("apply source variant identity: %w", err)
 	}
 	return copycontrol.VerifyWorkerLock(ctx, conn, workerSession)
 }

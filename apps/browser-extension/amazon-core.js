@@ -150,6 +150,113 @@
     if (selected.filter(item => item.main).length !== 1) return [];
     return selected.map(item => ({ url: item.url, type: item.main ? "main" : "additional" }));
   }
+
+  // Explicit single-axis option evidence only. A displayed parent/current
+  // page ASIN, a default representative ASIN, or a Cartesian product is
+  // never a child identifier. We have not established exhaustive coverage.
+  const axisNames = {
+    variation_color_name: "Color",
+    variation_size_name: "Size",
+    variation_style_name: "Style",
+    variation_pattern_name: "Pattern",
+    variation_flavor_name: "Flavor",
+    variation_scent_name: "Scent",
+    variation_item_package_quantity: "Package Quantity"
+  };
+  const childASIN = value => /^[A-Z0-9]{10}$/i.test(value || "") ? value.toUpperCase() : null;
+  function optionChild(row) {
+    const candidates = new Map();
+    let invalid = false;
+    function add(id, provenance) {
+      if (!id) { invalid = true; return; }
+      const previous = candidates.get(id);
+      if (!previous || provenance === "amazon_option_asin") candidates.set(id, provenance);
+    }
+    const nodes = [row, ...row.querySelectorAll("[data-asin], [data-dp-url], a[href]")];
+    for (const node of nodes) {
+      const asin = node.getAttribute("data-asin");
+      if (asin) add(childASIN(asin), "amazon_option_asin");
+      const detail = node.getAttribute("data-dp-url");
+      const href = node.getAttribute("href");
+      // Ignore unrelated hrefs, but an explicit option detail URL must parse.
+      for (const raw of [detail, href && /\/(?:dp|gp\/product)\//i.test(href) ? href : null]) {
+        if (!raw) continue;
+        let canonical = null;
+        try { canonical = canonicalAmazonURL(new URL(raw, "https://www.amazon.com").href); } catch { /* malformed */ }
+        add(canonical ? childASIN(canonical.split("/").at(-1)) : null, "amazon_option_url");
+      }
+    }
+    const ids = [...candidates.keys()];
+    if (invalid || candidates.size !== 1) return { ids, identity: null };
+    const [id, provenance] = candidates.entries().next().value;
+    return { ids, identity: { source_child_id: id, source_child_id_provenance: provenance } };
+  }
+  function optionLabel(row) {
+    const labels = new Set();
+    function add(raw) {
+      const text = typeof raw === "string" ? raw.replace(/\s+/g, " ").trim() : "";
+      // Do not turn a price, generic action or selection instruction into an attribute.
+      if (text && text.length <= 200 && !/\$|click to select|^select\b|^choose\b/i.test(text)) labels.add(text);
+    }
+    add(row.getAttribute("data-variant-value"));
+    for (const node of row.querySelectorAll(".swatch-title-text, .twisterTextDiv .a-truncate-full, .a-button-text .a-truncate-full")) add(textOf(node));
+    for (const node of row.querySelectorAll("img[alt]")) add(node.getAttribute("alt"));
+    // Text-only choices have a single label. Ignore broad row text and prices.
+    if (!labels.size) for (const node of row.querySelectorAll(".a-button-text")) add(textOf(node));
+    return labels.size === 1 ? labels.values().next().value : null;
+  }
+  function optionPrice(row) {
+    // Range/minimum prices can be split across visible text and accessibility nodes.
+    if (/\$\s*[\d,.]+\s*(?:-|–|—|to)\s*(?:\$\s*)?\d|\b(?:from|starting at|as low as|up to|under|over|between)\s+\$/i.test(textOf(row))) return null;
+    const nodes = [...row.querySelectorAll(".a-price:not(.a-text-price) .a-offscreen")];
+    if (!nodes.length) return null;
+    const values = nodes.map(node => parsePrice(textOf(node)));
+    // A range, conflicting prices or ambiguous visible amount is not evidence.
+    return values.every(Boolean) && new Set(values).size === 1 ? values[0] : null;
+  }
+  function optionImages(row, label) {
+    const urls = new Map();
+    for (const image of row.querySelectorAll("img[alt]")) {
+      if ((image.getAttribute("alt") || "").replace(/\s+/g, " ").trim() !== label) continue;
+      // Keep actual URLs bound to this option. Never substitute the parent gallery
+      // or manufacture original image URLs from a thumbnail's transform.
+      const src = imageInfo(image.getAttribute("src"));
+      const explicit = [image.getAttribute("data-old-hires"), image.getAttribute("data-image-hires")].map(imageInfo).filter(Boolean);
+      const key = src?.key || (new Set(explicit.map(info => info.key)).size === 1 ? explicit[0].key : null);
+      if (!key) continue;
+      const best = explicit.find(info => info.key === key) || src;
+      if (best && !urls.has(key)) urls.set(key, best.raw);
+    }
+    return [...urls.values()].slice(0, 30);
+  }
+  function collectExplicitVariants(doc) {
+    const groups = [...doc.querySelectorAll('[id^="variation_"]')].filter(group =>
+      !group.parentElement?.closest?.('[id^="variation_"]'));
+    if (groups.length !== 1) return [];
+    const group = groups[0];
+    const axis = axisNames[group.id || group.getAttribute("id")];
+    if (!axis) return [];
+    const candidates = [];
+    const childCount = new Map(), labelCount = new Map();
+    for (const row of group.querySelectorAll("li")) {
+      const {ids, identity} = optionChild(row);
+      const label = optionLabel(row);
+      for (const id of ids) childCount.set(id, (childCount.get(id) || 0) + 1);
+      if (label) labelCount.set(label, (labelCount.get(label) || 0) + 1);
+      if (!identity || !label) continue;
+      const item = { attributes: { [axis]: label }, ...identity };
+      const price = optionPrice(row);
+      if (price) { item.price = price; item.currency = "USD"; }
+      const images = optionImages(row, label);
+      if (images.length) item.image_urls = images;
+      candidates.push(item);
+    }
+    // Do not persist either side of an ambiguous association. Unrelated unique
+    // evidence may still be collected, with the existing partial warning.
+    return candidates.filter(item => childCount.get(item.source_child_id) === 1 &&
+      labelCount.get(item.attributes[axis]) === 1).slice(0, 100);
+  }
+
   function parseProduct(doc, rawURL) {
     const sourceURL = canonicalAmazonURL(rawURL);
     if (!sourceURL) throw new Error("不是受支持的 Amazon.com 商品链接");
@@ -188,6 +295,8 @@
     const category = [...doc.querySelectorAll("#wayfinding-breadcrumbs_feature_div a")].map(textOf).filter(Boolean).join(" > ");
     if (category) product.category = category;
     if (doc.querySelector('#twister, [id^="variation_"]')) {
+      const variants = collectExplicitVariants(doc);
+      if (variants.length) product.variants = variants;
       missing.push("variants_not_exhaustive");
       warnings.push("该商品存在规格选项，完整变体关系尚未采集");
     }

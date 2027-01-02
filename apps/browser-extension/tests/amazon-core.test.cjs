@@ -183,3 +183,83 @@ test("storage isolation failure blocks session operations and network requests",
     assert.deepEqual(calls, []);
   }
 });
+
+// Synthetic Amazon option structure: explicit ASIN/direct detail URL on the
+// option, accessible option label, row-local price and image. No network.
+function variantNode(attrs={}, textContent="", queries={}) {
+  return {
+    getAttribute: name => attrs[name] ?? null,
+    id: attrs.id,
+    textContent,
+    querySelectorAll: selector => queries[selector] || []
+  };
+}
+function option({asin, detail, defaultAsin, label, prices=[], img, childLinks=[], otherLabel, visibleText=""}={}) {
+  const imgs=img?[variantNode({alt:label,src:img, "data-old-hires":"https://evil.invalid/images/I/INVALID.jpg"})]:[];
+  return variantNode({"data-asin":asin, "data-dp-url":detail, "data-defaultasin":defaultAsin}, visibleText, {
+    "[data-asin], [data-dp-url], a[href]":childLinks.map(href=>variantNode({href})),
+    ".swatch-title-text, .twisterTextDiv .a-truncate-full, .a-button-text .a-truncate-full":[...(label?[variantNode({},label)]:[]), ...(otherLabel?[variantNode({},otherLabel)]:[])],
+    "img[alt]":imgs,
+    ".a-price:not(.a-text-price) .a-offscreen":prices.map(text=>variantNode({},text))
+  });
+}
+function variantPage(rows, extraAxis=false) {
+  const group=variantNode({id:"variation_color_name"},"",{"li":rows});
+  const groups=[group];
+  if(extraAxis)groups.push(variantNode({id:"variation_size_name"},"",{"li":[]}));
+  return {
+    title:"Synthetic product",
+    querySelector: selector=>selector==="#productTitle"?variantNode({},"Synthetic product"):
+      selector==="#corePrice_feature_div .a-price .a-offscreen"?variantNode({},"$99.99"):
+      selector==='#twister, [id^="variation_"]'?group:null,
+    querySelectorAll: selector=>selector==='[id^="variation_"]'?groups:[]
+  };
+}
+test("single-dimension source option evidence retains each child, row price and associated image, never the parent price or id",()=>{
+  const product=core.parseProduct(variantPage([
+    option({asin:"B0EXAMPLE1",label:"1PC",prices:["$11.99"],img:"https://m.media-amazon.com/images/I/PhotoOne._AC_SL300_.jpg"}),
+    option({detail:"/dp/B0EXAMPLE2",label:"2PCS",prices:["$20.99"]}),
+    option({asin:"B0EXAMPLE3",detail:"/dp/B0EXAMPLE3",label:"3PCS",prices:["$29.99","$29.99"]}),
+    option({asin:"B0EXAMPLE4",label:"4PCS"}),
+    option({defaultAsin:"B0PARENT01",label:"5PCS",prices:["$88.00"]})
+  ]),"https://www.amazon.com/dp/B0PARENT01");
+  assert.equal(product.collection_status,"partial");
+  assert.ok(product.missing_fields.includes("variants_not_exhaustive"));
+  assert.equal(product.price,"99.99");
+  assert.deepEqual(product.variants,[
+    {attributes:{Color:"1PC"},source_child_id:"B0EXAMPLE1",source_child_id_provenance:"amazon_option_asin",price:"11.99",currency:"USD",image_urls:["https://m.media-amazon.com/images/I/PhotoOne._AC_SL300_.jpg"]},
+    {attributes:{Color:"2PCS"},source_child_id:"B0EXAMPLE2",source_child_id_provenance:"amazon_option_url",price:"20.99",currency:"USD"},
+    {attributes:{Color:"3PCS"},source_child_id:"B0EXAMPLE3",source_child_id_provenance:"amazon_option_asin",price:"29.99",currency:"USD"},
+    {attributes:{Color:"4PCS"},source_child_id:"B0EXAMPLE4",source_child_id_provenance:"amazon_option_asin"}
+  ]);
+  assert.ok(!JSON.stringify(product.variants).includes("B0PARENT01"));
+});
+test("ambiguous identifiers, labels and multiaxis choices never synthesize variants; missing and range prices stay unknown",()=>{
+  const rows=[
+    option({asin:"B0EXAMPLE1",label:"One",prices:["$10.00"]}),
+    option({asin:"B0EXAMPLE1",label:"Two",prices:["$20.00"]}),
+    option({asin:"B0EXAMPLE2",label:"Three",childLinks:["/dp/B0EXAMPLE3"]}),
+    option({asin:"B0EXAMPLE3",label:"Four"}),
+    option({asin:"B0EXAMPLE4",label:"Five",otherLabel:"Conflicting"}),
+    option({asin:"B0EXAMPLE5",label:"Six",prices:["$9.50 - $15.00"]}),
+    option({asin:"B0EXAMPLE6",label:"Seven",prices:["$10.00","$12.00"]}),
+    option({asin:"B0EXAMPLE7",label:"Eight"}),
+    option({detail:"https://evil.invalid/dp/B0EXAMPLE8",label:"Nine"}),
+    option({asin:"B0EXAMPLE9",label:"Eight"}),
+    option({asin:"B0EXAMPL10",label:"Ten",prices:["$9.50"],visibleText:"$9.50 – $15.00"}),
+    option({asin:"B0EXAMPL11",label:"Eleven",prices:["$9.50"],visibleText:"$9.50–15.00"}),
+    option({asin:"B0EXAMPL12",label:"Twelve",prices:["$9.50"],visibleText:"As low as $9.50"}),
+  ];
+  const parsed=core.parseProduct(variantPage(rows),"https://www.amazon.com/dp/B0PARENT01");
+  assert.deepEqual(parsed.variants,[
+    {attributes:{Color:"Six"},source_child_id:"B0EXAMPLE5",source_child_id_provenance:"amazon_option_asin"},
+    {attributes:{Color:"Seven"},source_child_id:"B0EXAMPLE6",source_child_id_provenance:"amazon_option_asin"},
+    {attributes:{Color:"Ten"},source_child_id:"B0EXAMPL10",source_child_id_provenance:"amazon_option_asin"},
+    {attributes:{Color:"Eleven"},source_child_id:"B0EXAMPL11",source_child_id_provenance:"amazon_option_asin"},
+    {attributes:{Color:"Twelve"},source_child_id:"B0EXAMPL12",source_child_id_provenance:"amazon_option_asin"}
+  ]);
+  const multi=core.parseProduct(variantPage(rows,true),"https://www.amazon.com/dp/B0PARENT01");
+  assert.equal(multi.variants,undefined);
+  assert.ok(multi.missing_fields.includes("variants_not_exhaustive"));
+  assert.equal(multi.collection_status,"partial");
+});
