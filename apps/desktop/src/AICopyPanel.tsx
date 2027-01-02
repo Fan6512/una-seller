@@ -14,11 +14,12 @@ type Props = {
   saved?: Partial<ListingFields>;
   disabled: boolean;
   englishOnly?: boolean;
+  translateShortcut?: string;
   onAdopt: (field: CopyField, language: TitleLanguage, text: string, sourceDigest?: string) => void;
   onAdoptPoints: (points: string[]) => void;
 };
 
-export default function AICopyPanel({ product, value, saved, disabled, englishOnly = false, onAdopt, onAdoptPoints }: Props) {
+export default function AICopyPanel({ product, value, saved, disabled, englishOnly = false, translateShortcut, onAdopt, onAdoptPoints }: Props) {
   const scope = JSON.stringify([product.source_product_id, product.own_product_id, product.expected_revision]);
   const [titleCandidate, setTitleCandidate] = useState<{ scope: string; value: LocalizedTitles } | null>(null);
   const [englishCandidate, setEnglishCandidate] = useState<{ scope: string; value: AICopyResults["english"] } | null>(null);
@@ -165,14 +166,16 @@ export default function AICopyPanel({ product, value, saved, disabled, englishOn
     </div>;
   };
 
+  const translateButton=<button type="button" disabled={disabled || generating || !savedEnglish.trim() || englishDirty}
+    data-product-shortcut={translateShortcut?"translate":undefined} aria-keyshortcuts={translateShortcut}
+    onClick={()=>void generate("translate")}>{regional?"重新翻译详情至 MX/BR":"翻译详情至 MX/BR"}</button>;
   return <fieldset className="listing-editor-panel">
     <legend>AI 文案候选</legend>
     <div className="localized-title-actions">
       <div className="localized-title-actions">
         <button type="button" disabled={disabled || generating} onClick={() => void generate("titles")}>AI 优化标题</button>
         <button type="button" disabled={disabled || generating} onClick={() => void generate("english")}>AI 生成英文详情</button>
-        {!englishOnly && <button type="button" disabled={disabled || generating || !savedEnglish.trim() || englishDirty}
-          onClick={() => void generate("translate")}>{regional ? "重新翻译详情至 MX/BR" : "翻译详情至 MX/BR"}</button>}
+        {!englishOnly&&(translateShortcut?<span className="product-shortcut-action">{translateButton}<kbd aria-hidden="true">{translateShortcut}</kbd></span>:translateButton)}
         {generating && <button type="button" onClick={cancel}>取消生成</button>}
       </div>
     </div>

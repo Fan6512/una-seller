@@ -218,6 +218,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			const red, blue = "11111111111111111111111111111111", "22222222222222222222222222222222"
 			quantity, net := 2, "25.125"
 			f := collections.ListingFields{
+				BulletPoints: []string{"AI_REFERENCE_ONLY_SENTINEL"},
 				Titles:       collections.LocalizedTitles{English: "Cotton shirt", Portuguese: "Camisa de algodão"},
 				Descriptions: &collections.LocalizedDescriptions{English: "Cotton.", Portuguese: "De algodão."},
 				CategoryID:   category, SellerSKU: "RED", AvailableQuantity: &quantity, TargetNetProceedsUSD: &net,
@@ -644,7 +645,7 @@ VALUES ($1::uuid,$2,'test','originals/'||$1::uuid::text||'/'||$2,100,'image/png'
 							}
 						}
 					}
-					if strings.Contains(string(body), "ignore-me") || strings.Contains(string(body), "root-only") || strings.Contains(string(body), "99.99") || strings.Contains(string(body), "辅助说明") || strings.Contains(string(body), "中文备注") ||
+					if strings.Contains(string(body), "AI_REFERENCE_ONLY_SENTINEL") || strings.Contains(string(body), "bullet_points") || strings.Contains(string(body), "ignore-me") || strings.Contains(string(body), "root-only") || strings.Contains(string(body), "99.99") || strings.Contains(string(body), "辅助说明") || strings.Contains(string(body), "中文备注") ||
 						!strings.Contains(string(body), `"global_net_proceeds":25.125`) || !strings.Contains(string(body), `"name":"10 mL"`) ||
 						!strings.Contains(string(body), `"listing_type_id":"gold_pro"`) || !strings.Contains(string(body), `"id":"photo-red"`) ||
 						(strings.Contains(string(body), `Camisa de algodão"`) != (scenario.mode == publication.Localized)) {

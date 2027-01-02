@@ -19,7 +19,7 @@ import { editCopyImages, importCollectedImages } from "./ownProducts";
 import {imageReasonLabel, type CopyImageEdit, type CopyImageState } from "./copyImageModel";
 import type { CopyTaskStore } from "./copyTaskStore";
 import ListingFieldsEditor from "./ListingFieldsEditor";
-import { initialListingFields,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
+import { initialListingFields,isPlainListingText,listingTextCount,validateDraftListingFields,type ListingFields } from "./listingFields";
 import { formatMoney } from "./collections";
 import { publicationBatchReceipt, validPublicationBatchReceipt, type PublicationBatchReceipt, queuePublication, setProductArchive, getOwnProduct, getOwnProductPage, updateOwnProduct, OWN_PRODUCT_PAGE_SIZE, ProductRequestError, type OwnProduct, type OwnProductSummary } from "./ownProducts";
 import { storePublicationRules,type PublicationRules,confirmPublication, getPublicationTargets, uploadPublicationPictures, type PictureTarget, publicationRejectionReason, type ProductPublicationTarget, type ProductPublicationRecord } from "./ownProducts";
@@ -31,6 +31,7 @@ import { useWorkbenchSplit, WorkbenchSplitter, WorkbenchViewControls } from "./w
 import { workbenchGridTemplateColumns } from "./workbenchSplitLayout";
 import { effectiveWorkbenchView } from "./workbenchPresentation";
 import { WorkbenchSaveBar, handleWorkbenchSaveKey } from "./WorkbenchSaveBar";
+import { handleProductShortcut, readProductShortcuts } from "./productEditorShortcuts";
 import type { WorkbenchLeaveRequest, WorkbenchSaveRegistration, WorkbenchSaveAction } from "./workbenchGuard";
 
 type Editor = Pick<OwnProduct, "title" | "description" | "notes"> & { listing_fields: ListingFields };
@@ -45,6 +46,8 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
 }) {
   const ask = useConfirmation();
   const [query,setQuery]=useState("");
+  const shortcutOwner=useContext(PublicationOwner);
+  const productShortcuts=useMemo(()=>readProductShortcuts(shortcutOwner),[shortcutOwner]);
   const [queryDraft,setQueryDraft]=useState("");
   const [composing,setComposing]=useState(false);
   const [datePreset,setDatePreset]=useState<OwnProductDatePreset>("all");
@@ -359,14 +362,16 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
         :detailLoading?<div className="loading-state">正在加载详情…</div>
         :!product?<div className="empty-state">选择商品查看与编辑</div>
         :product.archived?<div className="empty-state"><h2>此商品已移入回收站</h2><p>{product.title} · 产品编号 {product.product_number}</p><button disabled={!mayMove} onClick={()=>void moveProducts([product],false)}>恢复原商品</button></div>
-        :<div className="product-detail own-product-editor">
+        :<div className="product-detail own-product-editor"
+          onKeyDown={event=>handleProductShortcut(event,productShortcuts,Boolean(editorLocked)||authLifetime().aborted)}>
           <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿 {product.product_number&&" · "+product.product_number}</span>
             {product.product_number&&<button type="button" disabled={lifecycleLocked} onClick={()=>{if(!listAction())return;void (navigator.clipboard?.writeText(product.product_number!)??Promise.reject()).then(()=>setArchiveMessage("已复制产品编号"),()=>setArchiveMessage("请手动复制产品编号："+product.product_number));}}>复制编号</button>}
             {!recovery&&product.product_number&&<button type="button" disabled={!mayMove} onClick={()=>void moveProducts([product],true)}>移入回收站</button>}
             <button className="refresh-button" type="button" disabled={lifecycleLocked} onClick={refresh}>重新加载</button></div>
           <div className="own-product-preview">
             {product.main_asset_id?<AssetPicture key={product.main_asset_id} slot={{state:"ready",asset_id:product.main_asset_id}} label={fields.title} size={600}/>:product.managed_copy_images?<span>暂无图片</span>:<ProductImage src={fields.listing_fields.images?.[0]?.url} alt={fields.title} eager retryable onRetry={refresh} placeholder={<span>暂无图片</span>} />}
-            <div><strong>{product.source_title}</strong><small><SourceProductLink url={product.source_url} label={siteName(product.source_platform, product.source_site)}/></small>
+            <div>{!product.source_product_id&&product.collected_source_materials?.provenance!=="promotion_snapshot"&&<strong>{product.source_title}</strong>}<small><SourceProductLink url={product.source_url} label={siteName(product.source_platform, product.source_site)}/></small>
+              {(product.source_product_id||product.collected_source_materials?.provenance==="promotion_snapshot")&&product.category&&<small>采集来源类目：{product.category}（非目标刊登类目）</small>}
               <small>来源参考价：{formatMoney(product.published_listing_source?.source_price??product.price,product.published_listing_source?.source_currency??product.currency)}</small>
               {product.published_listing_source&&<details><summary>已刊登来源与待完善资料</summary>
                 <small>刊登 {product.published_listing_source.listing_id} · {product.published_listing_source.site_id} · {product.published_listing_source.logistic_type}</small>
@@ -392,13 +397,20 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
               </details>}</div>
           </div>
           <div className="working-draft" inert={lifecycleLocked} onKeyDown={event=>handleWorkbenchSaveKey(event,()=>void save(),!dirty||!valid||editorLocked)}>
-            {product.source_product_id&&!product.managed_copy_images&&!product.archived&&<div className="listing-fields-note">
+            {product.collected_source_materials?.provenance==="promotion_snapshot" &&
+              ((product.collected_source_materials.description &&
+                (listingTextCount(product.collected_source_materials.description)>20000||!isPlainListingText(product.collected_source_materials.description))&&
+                !Object.values(product.listing_fields.descriptions??{}).some(text=>text.trim())) ||
+              ((product.collected_source_materials.bullet_points.length>20||
+                product.collected_source_materials.bullet_points.some(point=>listingTextCount(point)>500||!isPlainListingText(point)))&&
+                !product.listing_fields.bullet_points?.length))&&<p className="listing-fields-note" role="status">部分来源文案超出编辑规范，原文已保留，未自动填入。请通过来源链接核对后整理。</p>}
+            <ListingFieldsEditor key={product.id} store={store} disabled={editorLocked}
+              aiProduct={aiProduct} aiSaved={product.listing_fields} productBox productShortcuts={productShortcuts}
+              imageSetup={product.source_product_id&&!product.managed_copy_images&&!product.archived&&<div className="listing-fields-note">
               <button type="button" disabled={dirty||editorLocked} onClick={()=>void importImages(false)}>导入采集原图</button>
               <button type="button" disabled={dirty||editorLocked} onClick={()=>void importImages(true)}>手动建立图片墙</button>
               <span role="status">{imageBusy?"正在建立图片墙…":dirty?"请先保存商品资料":"图片链接不可用时，可手动上传原图。"}</span>
             </div>}
-            <ListingFieldsEditor key={product.id} store={store} disabled={editorLocked}
-              aiProduct={aiProduct} aiSaved={product.listing_fields}
               renderManagedImages={product.managed_copy_images?active=><CopyImageWall key={product.id} product={product} active={active}
                 disabled={dirty||editorLocked} busy={imageBusy} onEdit={changeImages}/>:undefined}/>
             {legacyDescriptionOversize&&<details className="listing-fields-note">
@@ -414,7 +426,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
             {status&&<p role="status" className="workspace-feedback">{status}</p>}
             {unknown&&<p role="alert">保存结果未知，请使用“重新加载”核实，勿重复提交。</p>}
             <WorkbenchSaveBar status={unknown?"保存状态待核实":dirty?"有未保存修改":"已保存"}
-              label="保存产品" saving={saving} disabled={!dirty||!valid||editorLocked} onSave={()=>void save()}/>
+              label="保存产品" shortcut={productShortcuts.save} saving={saving} disabled={!dirty||!valid||editorLocked} onSave={()=>void save()}/>
           </div>
           {recovery?<div className="detail-toolbar">
             <span>产品库版本 {product.revision} · 保存修改不会自动更新已成功站点</span>

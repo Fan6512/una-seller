@@ -13,6 +13,13 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+// CollectedSourceMaterials is read-only source evidence, never a listing draft.
+type CollectedSourceMaterials struct {
+	Description  *string  `json:"description"`
+	BulletPoints []string `json:"bullet_points"`
+	Provenance   string   `json:"provenance"`
+}
+
 type OwnProduct struct {
 	ProductNumber   string        `json:"product_number"`
 	Archived        bool          `json:"archived"`
@@ -36,9 +43,10 @@ type OwnProduct struct {
 	CreatedAt       time.Time     `json:"created_at"`
 	UpdatedAt       time.Time     `json:"updated_at"`
 
-	MainAssetID            *string                 `json:"main_asset_id"`
-	ManagedCopyImages      bool                    `json:"managed_copy_images"`
-	PublishedListingSource *PublishedListingSource `json:"published_listing_source,omitempty"`
+	MainAssetID              *string                   `json:"main_asset_id"`
+	ManagedCopyImages        bool                      `json:"managed_copy_images"`
+	PublishedListingSource   *PublishedListingSource   `json:"published_listing_source,omitempty"`
+	CollectedSourceMaterials *CollectedSourceMaterials `json:"collected_source_materials,omitempty"`
 }
 
 type OwnProductSummary struct {
@@ -97,7 +105,7 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 		return OwnProduct{}, ErrNotFound
 	}
 	var p OwnProduct
-	var bullets, images, variants, listingJSON, publishedSource []byte
+	var bullets, images, variants, listingJSON, publishedSource, collectedSource []byte
 	var sourceStoreName string
 	err := s.DB.QueryRow(ctx, `SELECT id::text,product_number::text,archived_at IS NOT NULL,source_product_id::text,source_platform,source_site,source_url,source_title,
     title,description,notes,price::text,currency,category,bullet_points,images,variants,revision,created_at,updated_at,listing_fields,
@@ -105,11 +113,15 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
     COALESCE((SELECT COALESCE(NULLIF(BTRIM(c.display_name),''),NULLIF(BTRIM(c.nickname),''),'')
         FROM app.meli_store_connections c WHERE c.owner_user_id=$2::uuid AND c.unbound_at IS NULL
         AND c.id::text=own_products.published_listing_source->>'store_id'
-        AND c.seller_id=own_products.published_listing_source->>'merchant_id'),'')
+        AND c.seller_id=own_products.published_listing_source->>'merchant_id'),''),
+    CASE WHEN collected_source_materials IS NOT NULL THEN collected_source_materials || '{"provenance":"promotion_snapshot"}'::jsonb
+      ELSE (SELECT jsonb_build_object('description',sp.description,'bullet_points',sp.bullet_points,'provenance','current_source')
+        FROM app.source_products sp WHERE sp.id=own_products.source_product_id AND sp.owner_user_id=own_products.owner_user_id)
+    END
     FROM app.own_products WHERE id=$1::uuid AND owner_user_id=$2::uuid`, id, owner).
 		Scan(&p.ID, &p.ProductNumber, &p.Archived, &p.SourceProductID, &p.SourcePlatform, &p.SourceSite, &p.SourceURL, &p.SourceTitle,
 			&p.Title, &p.Description, &p.Notes, &p.Price, &p.Currency, &p.Category, &bullets, &images, &variants,
-			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &p.MainAssetID, &publishedSource, &sourceStoreName)
+			&p.Revision, &p.CreatedAt, &p.UpdatedAt, &listingJSON, &p.ManagedCopyImages, &p.MainAssetID, &publishedSource, &sourceStoreName, &collectedSource)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return OwnProduct{}, ErrNotFound
 	}
@@ -127,6 +139,11 @@ func (s *Store) GetOwnProduct(ctx context.Context, owner, id string) (OwnProduct
 	}
 	if err = json.Unmarshal(listingJSON, &p.ListingFields); err != nil {
 		return OwnProduct{}, err
+	}
+	if len(collectedSource) > 0 {
+		if err = json.Unmarshal(collectedSource, &p.CollectedSourceMaterials); err != nil {
+			return OwnProduct{}, err
+		}
 	}
 	if len(publishedSource) > 0 {
 		if err = json.Unmarshal(publishedSource, &p.PublishedListingSource); err != nil {
@@ -353,6 +370,9 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if err = json.Unmarshal(listingPayload, &pricingFields); err != nil {
 		return OwnProduct{}, false, err
 	}
+	if err = seedCollectedListingCopy(&pricingFields, listingPayload, platform, site, title, description, bullets, revision, draftTitle, draftDescription); err != nil {
+		return OwnProduct{}, false, err
+	}
 	pricingFields, err = priceListingWithSettings(ctx, tx, owner, pricingFields, pricingFields, false)
 	if err != nil {
 		return OwnProduct{}, false, err
@@ -361,7 +381,7 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if err != nil {
 		return OwnProduct{}, false, err
 	}
-	sourceTitle := title
+	sourceTitle, sourceDescription := title, description
 	if revision > 0 {
 		title = draftTitle
 		description = &draftDescription
@@ -375,7 +395,9 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 			title = pref
 		}
 	}
-	if description == nil {
+	// A direct promotion must not fail just because the raw description exceeds
+	// the legacy editable column. The independent source snapshot keeps it intact.
+	if description == nil || (revision == 0 && utf8.RuneCountInString(*description) > 20000) {
 		empty := ""
 		description = &empty
 	}
@@ -403,10 +425,11 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	var productID string
 	err = tx.QueryRow(ctx, `INSERT INTO app.own_products
     (owner_user_id,source_product_id,source_platform,source_site,source_url,source_title,
-     title,description,notes,price,currency,category,bullet_points,images,variants,listing_fields)
-    VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb)
+     title,description,notes,price,currency,category,bullet_points,images,variants,listing_fields,collected_source_materials)
+    VALUES($1::uuid,$2::uuid,$3,$4,$5,$6,$7,$8,$9,$10::numeric,$11,$12,$13::jsonb,$14::jsonb,$15::jsonb,$16::jsonb,
+      jsonb_build_object('description',$17::text,'bullet_points',$13::jsonb))
     RETURNING id::text`, owner, sourceID, platform, site, url, sourceTitle, title, *description, draftNotes,
-		price, currency, category, string(bullets), string(images), string(variants), string(listingPayload)).Scan(&productID)
+		price, currency, category, string(bullets), string(images), string(variants), string(listingPayload), sourceDescription).Scan(&productID)
 	if err != nil {
 		return OwnProduct{}, false, err
 	}

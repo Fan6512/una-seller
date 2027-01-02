@@ -719,3 +719,10 @@
   gap:4px 12px; align-items:start; padding:8px 0; border:0; border-top:1px solid var(--ui-outline); border-radius:0;
 }
 .group-candidate .product-group-field { flex:1 1 340px; margin:0; min-width:0; overflow-wrap:anywhere; }
+
+.product-shortcut-action { display:inline-flex; align-items:center; gap:6px; }
+.product-shortcut-action kbd,.listing-editor-tabs [data-shortcut-hint]::after {
+  font:inherit; font-size:12px; color:var(--ui-muted); border:1px solid var(--ui-outline);
+  border-radius:4px; padding:1px 4px; white-space:nowrap;
+}
+.listing-editor-tabs [data-shortcut-hint]::after { content:attr(data-shortcut-hint); margin-inline-start:6px; }

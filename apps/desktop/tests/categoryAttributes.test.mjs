@@ -33,6 +33,9 @@ import BackgroundTaskIsland from "/src/BackgroundTaskIsland.tsx";
 import { initialListingFields, validateListingFields } from "/src/listingFields.ts";
 import { setSiteTitleMode } from "/src/titleModePreference.ts";
 import OwnProductsPage from "/src/OwnProductsPage.tsx";
+import ProductShortcutSettings from "/src/ProductShortcutSettings.tsx";
+import { readProductShortcuts } from "/src/productEditorShortcuts.ts";
+import { PublicationOwner } from "/src/publicationReceipts.ts";
 import { getAssetSignedRead, getAssetThumbnail, localThumbnailUsage } from "/src/ownProducts.ts";
 import SourceProductLink, { SourceProductHeading } from "/src/SourceProductMaterials.tsx";
 import ListingGalleryWall from "/src/ListingGalleryWall.tsx";
@@ -1094,7 +1097,7 @@ try {
     source_url:"https://example.com/p",source_title:"Original",title:"Fixture Product",description:"historical source text",
     notes:"",price:"12",currency:"USD",main_image_url:null,created_at:"2026-12-07T01:00:00Z",
     updated_at:"2026-12-07T01:00:00Z",category:null,bullet_points:[],images:[],variants:[],revision:7,
-    listing_fields:initialListingFields({titles:{en:"Fixture Product",es:"",pt:""},category_id:"CBT1",
+    listing_fields:initialListingFields({titles:{en:"Fixture Product",es:"",pt:""},descriptions:{en:"Saved English fixture",es:"",pt:""},category_id:"CBT1",
       model:"Legacy Model",weight_g:"200",length_cm:"20",width_cm:"15",height_cm:"20"})};
   const priorFetch=window.fetch;
   window.fetch=(path,options)=>{
@@ -1119,6 +1122,7 @@ try {
   assert(document.querySelector(".workspace").dataset.workbenchView==="list"&&document.querySelector('[aria-label="工作台视图"] input[value="editor"]').disabled,"empty product selection exposed editor-only view");
   await click(".product-card-tile button","Fixture Product");
   await loaded("small","已保存基础型号（只读参考）：Legacy Model");
+  assert(!document.querySelector(".collected-source-materials"),"non-collected product confused its editable description with source material");
   const grid=document.querySelector(".workspace[data-workbench-view]");
   const pane=grid.querySelector(".detail-pane"),list=grid.querySelector(".list-pane");
   const chooseView=view=>flushSync(()=>document.querySelector('[aria-label="工作台视图"] input[value="'+view+'"]').click());
@@ -1153,15 +1157,30 @@ try {
     const area = field.getBoundingClientRect();
     assert(action.bottom <= area.top || action.top >= area.bottom, "copy button covers textarea");
   }
-  const jumps = pane.querySelectorAll(".listing-jumps button");
-  assert(jumps.length === 5, "missing product editor shortcuts");
-  for (const index of [1,2,3,4,0]) {
-    jumps[index].click();
-    const target = document.activeElement;
-    assert(target.matches("fieldset") && target.getBoundingClientRect().top >=
-      pane.querySelector(".listing-editor-navigation").getBoundingClientRect().bottom - 1,
-      "jump target hidden by field navigation");
-  }
+  const waitFor=async(predicate,label)=>{
+    for(let i=0;i<120;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,12));}
+    throw Error("Product editor fixture timeout: "+label);
+  };
+  assert(!pane.querySelector(".listing-jumps"),"product editor retained redundant shortcuts");
+  const productKey=(key,target=title,extra={})=>{
+    const e=new KeyboardEvent("keydown",{key,bubbles:true,cancelable:true,...extra});
+    flushSync(()=>target.dispatchEvent(e));
+    flushSync(()=>target.dispatchEvent(new KeyboardEvent("keyup",{key,bubbles:true})));
+    return e;
+  };
+  const editorTab=action=>pane.querySelector('[data-product-shortcut="'+action+'"]');
+  assert(editorTab("basic").getAttribute("aria-keyshortcuts")==="F1"&&editorTab("images").getAttribute("aria-keyshortcuts")==="F2"&&editorTab("variants").getAttribute("aria-keyshortcuts")==="F3","main tab shortcut labels stale");
+  assert(productKey("F2").defaultPrevented&&editorTab("images").getAttribute("aria-selected")==="true"&&document.activeElement===editorTab("images"),"F2 did not open/focus images");
+  assert(productKey("F3",document.activeElement).defaultPrevented&&editorTab("variants").getAttribute("aria-selected")==="true"&&document.activeElement===editorTab("variants"),"F3 did not open/focus variants");
+  assert(productKey("F1",document.activeElement).defaultPrevented&&editorTab("basic").getAttribute("aria-selected")==="true"&&document.activeElement===editorTab("basic"),"F1 did not reopen/focus basic");
+  title.focus();
+  assert(!productKey("Tab").defaultPrevented&&!productKey("Tab",title,{shiftKey:true}).defaultPrevented,"native focus traversal intercepted");
+  const aiBeforeHidden=aiRequest;
+  assert(productKey("F6").defaultPrevented&&aiRequest===aiBeforeHidden,"hidden translation invoked or browser default escaped");
+  assert(!productKey("F4").defaultPrevented&&!productKey("F5",title,{ctrlKey:true}).defaultPrevented,"unassigned/modifier shortcuts intercepted");
+  const externalInput=document.createElement("input");document.body.append(externalInput);
+  assert(!productKey("F5",externalInput).defaultPrevented&&writes===0,"shortcut escaped active product detail");
+  externalInput.remove();
   const saveBar=pane.querySelector(".workbench-save-bar");
   assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
   title.focus();
@@ -1170,15 +1189,28 @@ try {
   const nested=document.createElement("div");nested.setAttribute("role","dialog");
   const nestedInput=document.createElement("input");nested.append(nestedInput);title.parentElement.append(nested);
   const modalKey=new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true});
-  flushSync(()=>nestedInput.dispatchEvent(modalKey));nested.remove();
+  flushSync(()=>nestedInput.dispatchEvent(modalKey));
+  assert(productKey("F5",nestedInput).defaultPrevented&&writes===0,"nested product modal allowed browser refresh or save");
+  nested.remove();
   assert(modalKey.defaultPrevented&&writes===0,"nested dialog shortcut invoked browser save or draft save");
-  flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  assert(productKey("F5",title,{isComposing:true}).defaultPrevented&&writes===0,"IME F5 dispatched or refreshed");
+  input(title,"X".repeat(501));
+  assert(saveBar.querySelector("button").disabled&&productKey("F5").defaultPrevented&&writes===0,"invalid dirty draft allowed F5 refresh or save");
+  input(title,"Edited fixture product");
+  assert(productKey("F5",title,{repeat:true}).defaultPrevented&&writes===0,"eligible repeat dispatched or refreshed");
+  assert(saveBar.querySelector("kbd").textContent==="F5"&&productKey("F5").defaultPrevented,"F5 hint or save action missing");
   await loaded(".workspace-feedback","已保存到产品箱");
   assert(writes===1&&savedBody.expected_revision===7&&savedBody.title==="Edited fixture product"&&
     savedBody.description==="historical source text"&&savedBody.listing_fields.model==="Legacy Model"&&publishCalls===0,
     "shortcut did not preserve CAS, historical fields or save-only semantics");
   flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,repeat:true})));
-  assert(writes===1,"repeat shortcut submitted twice");
+  assert(writes===1&&productKey("F5",title,{repeat:true}).defaultPrevented&&productKey("F5").defaultPrevented,"disabled/repeat shortcut submitted or allowed browser refresh");
+  const note=Array.from(pane.querySelectorAll(".working-draft label")).find(label=>label.textContent.startsWith("内部整理备注")).querySelector("textarea");
+  input(note,"Existing Ctrl-save fixture");
+  flushSync(()=>note.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
+  await waitFor(()=>writes===2&&savedBody.expected_revision===8,"existing Ctrl save");
+  await loaded(".workspace-feedback","已保存到产品箱");
+  assert(publishCalls===0,"keyboard save published a product");
   assert(localStorage.getItem("una-seller:workbench-split:products:view")==="editor","view mode not persisted");
   flushSync(()=>root.render(null));
   flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:feedback},
@@ -1191,6 +1223,25 @@ try {
   await loaded(".workbench-save-bar","保存产品");
   assert(restoredGrid.dataset.workbenchView==="editor"&&getComputedStyle(restoredGrid.querySelector(".list-pane")).display==="none",
     "selection failed to restore editor preference");
+
+  // F6 uses the real translation button and the saved revision, not unsaved text.
+  flushSync(()=>setSiteTitleMode("localized"));
+  const translationButton=()=>document.querySelector('[data-product-shortcut="translate"]');
+  await waitFor(()=>translationButton()&&!translationButton().disabled,"localized translate shortcut");
+  assert(translationButton().getAttribute("aria-keyshortcuts")==="F6"&&translationButton().parentElement.querySelector("kbd").textContent==="F6","translation hint missing");
+  const translatedDescription=()=>document.querySelector(".working-draft textarea[placeholder='填写纯文本商品描述']");
+  input(translatedDescription(),"Unsaved English fixture");
+  aiRequest=null; aiMode="success";
+  assert(translationButton().disabled&&productKey("F6",translatedDescription()).defaultPrevented&&!aiRequest,"F6 ignored save-first");
+  input(translatedDescription(),"Saved English fixture");
+  await waitFor(()=>!translationButton().disabled,"saved English restored");
+  const translationKey=new KeyboardEvent("keydown",{key:"F6",bubbles:true,cancelable:true});
+  flushSync(()=>translatedDescription().dispatchEvent(translationKey));
+  assert(translationKey.defaultPrevented,"enabled F6 not consumed");
+  await waitFor(()=>aiRequest?.operation==="translate","mock F6 translation");
+  assert(aiRequest.own_product_id==="own-fixture"&&aiRequest.expected_revision===record.revision,"F6 escaped saved revision scope");
+  await waitFor(()=>translationButton()&&!translationButton().disabled,"translation mock completed");
+  flushSync(()=>setSiteTitleMode("platform_auto"));
 
   // A copy result can be outside the first page. It must open by identity,
   // and the one-shot location must not hijack subsequent filters or sorting.
@@ -1314,10 +1365,6 @@ try {
   assert(!document.querySelector('[aria-label="变体 1 图片选择"]'),"managed SKU opened legacy URL picker");
   const retryButton=()=>[...document.querySelectorAll("button")].find(n=>n.textContent==="重试此图");
   await loaded("button","重试此图");
-  const waitFor=async(predicate,label)=>{
-    for(let i=0;i<120;i++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,12));}
-    throw Error("Managed image fixture timeout: "+label);
-  };
   await waitFor(()=>retryButton()&&!retryButton().disabled,"initial actionable retry");
   await click("button","准备刊登");
   await waitFor(()=>document.body.textContent.includes("目标店铺图片审批"),"missing managed publication guidance");
@@ -1424,7 +1471,9 @@ try {
   const collectedCalls=[];
   let collected={...record,id:collectedId,title:"Collected image fixture",source_product_id:"source-collected",
     managed_copy_images:false,main_asset_id:null,revision:21,
-    listing_fields:{...managedRecord.listing_fields,titles:{en:"Collected image fixture",es:"",pt:""},
+    source_title:"Original captured title",category:"Travel Accessories",
+    collected_source_materials:{provenance:"promotion_snapshot",description:"Raw captured description",bullet_points:["Raw point one","Raw point two","Raw point three","Raw point four","Raw point five"]},
+    listing_fields:{...managedRecord.listing_fields,titles:{en:"Collected image fixture",es:"",pt:""},descriptions:{en:"Prepared description",es:"",pt:""},bullet_points:["Prepared point"],
       images:[{url:"https://asset-preview.invalid/main.png",type:"main"}],
       variants:[{...managedRecord.listing_fields.variants[0],image_urls:["https://asset-preview.invalid/secondary.png"]}]}};
   const importedWall={revision:22,slots:[ready(0,assetA),{...ready(0,assetB),variant_key:"sku-fixture"}],
@@ -1459,6 +1508,18 @@ try {
     await click('[role="tab"]',"图片管理");
   };
   await openCollected();
+  await click('[role="tab"]',"基础与类目属性");
+  assert(!document.querySelector(".collected-source-materials"),"redundant read-only panel returned");
+  const collectedDraft=()=>document.querySelector(".working-draft .listing-active-title textarea");
+  assert(collectedDraft().value==="Collected image fixture","saved editable title overwritten");
+  const savedPoints=document.querySelector(".working-draft textarea[placeholder='产品特点、适用场景等，仅录入真实信息']");
+  assert(savedPoints.value==="Prepared point"&&savedPoints.closest("fieldset").textContent.includes("仅 AI 参考")&&
+    !savedPoints.closest("fieldset").closest(".listing-language-tabs"),"saved points did not remain separate AI reference");
+  assert(document.querySelector(".own-product-preview").textContent.includes("采集来源类目：Travel Accessories")&&
+    !document.querySelector(".own-product-preview").textContent.includes(collected.source_title),"source metadata or duplicate title wrong");
+  assert(!Array.from(document.querySelectorAll(".working-draft button")).some(button=>button.textContent==="导入采集原图"&&button.getClientRects().length),"image import visible in basic tab");
+  await click('[role="tab"]',"图片管理");
+  assert(collectedCalls.join()==="detail-21"&&!dirtyState,"source display changed or refetched the draft");
   await click(".working-draft button","导入采集原图");
   await loaded("dialog[open] .una-dialog-description","原采集图片保留");
   await click(".una-confirm-actions button","取消");
@@ -1482,10 +1543,31 @@ try {
   importedWall.publication_blocked=null;
   await openCollected();
   await waitFor(()=>Array.from(document.querySelectorAll('.working-draft [role="status"]')).some(el=>el.textContent==="本地资料已就绪 · 请按目标店铺和站点核对图片刊登资格"),"unknown target status lost the eligibility hint");
+  collected={...collected,collected_source_materials:{provenance:"current_source",description:"Current source only",bullet_points:[]}};
+  await openCollected();
+  await click('[role="tab"]',"基础与类目属性");
+  assert(!document.querySelector(".collected-source-materials")&&collectedDraft().value==="Collected image fixture"&&
+    document.querySelector(".working-draft textarea[placeholder='填写纯文本商品描述']").value==="Prepared description","historical source overwrote prepared copy");
   window.answerConfirmation=previousDecision;
   window.IntersectionObserver=originalObserver;
   Object.defineProperty(HTMLImageElement.prototype,"src",srcDescriptor);
   window.fetch=beforeManagedFetch;
+
+  const shortcutAccount="fixture-shortcuts-owner";
+  flushSync(()=>root.render(React.createElement(ProductShortcutSettings,{owner:shortcutAccount})));
+  const shortcutSetting=label=>Array.from(document.querySelectorAll('[aria-label="产品箱快捷键"] label')).find(node=>node.textContent.startsWith(label)).querySelector("select");
+  input(shortcutSetting("保存产品"),"F1");
+  assert(document.querySelector('[aria-label="产品箱快捷键"] [role=alert]')&&Array.from(document.querySelectorAll("button")).find(button=>button.textContent==="保存快捷键").disabled,"duplicate binding accepted");
+  input(shortcutSetting("保存产品"),"F7");input(shortcutSetting("翻译详情"),"F8");
+  await click("button","保存快捷键");
+  assert(readProductShortcuts(shortcutAccount).save==="F7"&&readProductShortcuts(shortcutAccount).translate==="F8"&&readProductShortcuts("another-shortcut-owner").save==="F5","shortcut persistence crossed account");
+  flushSync(()=>root.render(null));
+  flushSync(()=>root.render(React.createElement(PublicationOwner.Provider,{value:shortcutAccount},
+    React.createElement(OperationFeedbackContext.Provider,{value:feedback},React.createElement(OwnProductsPage,{onDirtyChange,onRegisterSave,onRequestLeave})))));
+  await click(".product-card-tile button","Edited fixture product");
+  await waitFor(()=>document.querySelector('[data-product-shortcut="save"]')?.getAttribute("aria-keyshortcuts")==="F7","custom save hint in detail");
+  assert(document.querySelector(".workbench-save-bar kbd").textContent==="F7","configured save key not reflected");
+  flushSync(()=>root.render(null));
 
   const showSource=(url,converted=false)=>flushSync(()=>root.render(React.createElement("div",null,
     React.createElement(SourceProductHeading,{title:"Original title",converted}),

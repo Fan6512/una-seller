@@ -21,6 +21,11 @@ export type OwnProductSummary = {
   updated_at: string;
   created_at: string;
 };
+export type CollectedSourceMaterials = {
+  description: string | null;
+  bullet_points: string[];
+  provenance: "promotion_snapshot" | "current_source";
+};
 export type OwnProduct = OwnProductSummary & {
   source_url: string;
   source_title: string;
@@ -33,6 +38,7 @@ export type OwnProduct = OwnProductSummary & {
   listing_fields: Partial<ListingFields>;
   revision: number;
   managed_copy_images?: boolean;
+  collected_source_materials?: CollectedSourceMaterials;
   published_listing_source?: {
     store_id:string; store_name?:string; site_id:string; logistic_type:string; merchant_id:string; seller_id:string; listing_id:string;
     source_description?:string; source_category?:string; source_price?:string; source_currency?:string; source_stock?:number;

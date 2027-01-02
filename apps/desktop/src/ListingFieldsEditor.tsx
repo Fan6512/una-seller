@@ -3,6 +3,7 @@ import { Button } from "./ui";
 import Icon from "./Icon";
 import CategoryAttributesForm, { choicesFor, enumOnly, requiredAttribute, unitsFor, variantRuleEditable } from "./CategoryAttributesForm";
 import AICopyPanel from "./AICopyPanel";
+import type { ProductShortcuts } from "./productEditorShortcuts";
 import type { CategoryAttributeValue, ListingFields, ListingVariant } from "./listingFields";
 import type { ProductDraftStore, SkuUid } from "./productDraftStore";
 import { pricingReason, detectTitleLanguage, listingTextCount, localizedTitleLimit, preferredTitle } from "./listingFields";
@@ -152,8 +153,8 @@ const MemoVariantMainFields=memo(function MemoVariantMainFields({store,uid,index
     </div>
   </div>;
 });
-type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>;renderManagedImages?:(active:boolean)=>ReactNode};
-function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManagedImages}:Props) {
+type Props={store:ProductDraftStore;disabled?:boolean;aiProduct?:AICopyProduct;aiSaved?:Partial<ListingFields>;productBox?:boolean;productShortcuts?:ProductShortcuts;imageSetup?:ReactNode;renderManagedImages?:(active:boolean)=>ReactNode};
+function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,productBox=false,productShortcuts,imageSetup,renderManagedImages}:Props) {
   const ask = useConfirmation(store);
   const managedImages=Boolean(renderManagedImages);
   const feedback=useOperationFeedback();
@@ -696,13 +697,16 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     <div className="listing-editor-navigation">
     <div className="listing-editor-tabs" role="tablist" aria-label="商品编辑分区">
       <button type="button" role="tab" aria-selected={activeTab === "basic"} aria-controls="listing-basic-panel"
-        onClick={() => setActiveTab("basic")}>基础与类目属性</button>
+        data-product-shortcut={productShortcuts?"basic":undefined} data-shortcut-hint={productShortcuts?.basic}
+        aria-keyshortcuts={productShortcuts?.basic} onClick={() => setActiveTab("basic")}>基础与类目属性</button>
       <button type="button" role="tab" aria-selected={activeTab === "images"} aria-controls="listing-images-panel"
-        onClick={() => setActiveTab("images")}>图片管理</button>
+        data-product-shortcut={productShortcuts?"images":undefined} data-shortcut-hint={productShortcuts?.images}
+        aria-keyshortcuts={productShortcuts?.images} onClick={() => setActiveTab("images")}>图片管理</button>
       <button type="button" role="tab" aria-selected={activeTab === "variants"} aria-controls="listing-variants-panel"
-        onClick={() => setActiveTab("variants")}>SKU 变体</button>
+        data-product-shortcut={productShortcuts?"variants":undefined} data-shortcut-hint={productShortcuts?.variants}
+        aria-keyshortcuts={productShortcuts?.variants} onClick={() => setActiveTab("variants")}>SKU 变体</button>
     </div>
-    {activeTab === "basic" && <nav aria-label="定位商品字段" className="listing-jumps">
+    {!productBox&&activeTab === "basic" && <nav aria-label="定位商品字段" className="listing-jumps">
       {([["文案", titleSection], ["类目", categorySection], ["定价", pricingSection],
         ["包装", packageSection], ["卖点", pointsSection]] as const).map(([label, section]) =>
         <Button key={label} variant="ghost" size="compact" onClick={event => {
@@ -740,7 +744,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </fieldset>}
     {copyMessage&&<p className="listing-fields-note" role="status">{copyMessage}</p>}
     {!chosenTitle&&<p className="listing-validation">至少需要一个语言标题，才能保存。</p>}
-    {aiProduct&&<AICopyPanel product={aiProduct} value={value} saved={aiSaved} disabled={disabled} englishOnly={platformAuto} onAdoptPoints={async points=>{
+    {aiProduct&&<AICopyPanel product={aiProduct} value={value} saved={aiSaved} disabled={disabled} englishOnly={platformAuto} translateShortcut={productShortcuts?.translate} onAdoptPoints={async points=>{
       if(value.bullet_points.some(text=>text.trim()) &&
         JSON.stringify(value.bullet_points)!==JSON.stringify(points) &&
         !await ask("采纳 AI 卖点会替换当前全部商品卖点，是否继续？", "替换卖点"))return;
@@ -866,6 +870,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     </fieldset>
     <fieldset ref={pointsSection} tabIndex={-1} className="listing-editor-panel">
       <legend>商品卖点</legend>
+      {productBox&&<small className="listing-fields-note">仅 AI 参考，不随商品刊登上传。</small>}
       <label className="listing-field">每行一条
         <textarea rows={4} disabled={disabled} value={(value.bullet_points??[]).join("\n")}
           onChange={e=>set("bullet_points",e.target.value.split("\n"))}
@@ -876,6 +881,7 @@ function ListingFieldsEditor({store,disabled=false,aiProduct,aiSaved,renderManag
     <div id="listing-images-panel" className="listing-editor-tab-panel" role="tabpanel" hidden={activeTab !== "images"}>
     <fieldset className="listing-editor-panel">
       <legend>图片管理</legend>
+      {activeTab==="images"&&imageSetup}
       {activeTab==="images"&&!renderManagedImages&&<LocalBackgroundEditor/>}
       {renderManagedImages?renderManagedImages(activeTab==="images"):
         <ListingGalleryWall images={images} onChange={next=>set("images",next)} disabled={disabled}
