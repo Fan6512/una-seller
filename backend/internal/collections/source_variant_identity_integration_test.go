@@ -70,6 +70,42 @@ func TestSourceVariantIdentityPG17(t *testing.T) {
 	if _, err = store.GetOwnProduct(ctx, other, own.ID); !errors.Is(err, collections.ErrNotFound) {
 		t.Fatal("approved snapshot leaked")
 	}
+	legacyBase := `{"source_platform":"amazon","source_site":"US","source_url":"https://www.amazon.com/dp/B111119870","title":"Legacy fixture","collection_status":"partial","variants":`
+	saveLegacy := func(variants string) (collections.Product, error) {
+		p, _, e := store.Save(ctx, owner, inputJSON(t, legacyBase+variants+`}`))
+		return p, e
+	}
+	legacy, e := saveLegacy(`[{"attributes":{"Size":"Large"},"price":"8.00","currency":"USD","image_urls":["https://example.com/old.png"]}]`)
+	if e != nil {
+		t.Fatal(e)
+	}
+	legacyOwn, _, e := store.Promote(ctx, owner, legacy.ID, 0)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, pending := range []string{
+		`[{"attributes":{"Size":"Large"},"source_child_id":"B111119871","source_child_id_provenance":"amazon_option_asin"}]`,
+		`[{"attributes":{"Size":"Large"},"source_child_id":"B111119871","source_child_id_provenance":"amazon_option_asin","price":"9.00","currency":"USD"}]`,
+		`[{"attributes":{"Size":"Large"},"source_child_id":"B111119871","source_child_id_provenance":"amazon_option_asin","image_urls":["https://example.com/new.png"]}]`,
+	} {
+		if _, e = saveLegacy(pending); e == nil {
+			t.Fatal("adoption discarded old evidence")
+		}
+		retained, e := store.Get(ctx, owner, legacy.ID)
+		if e != nil || !reflect.DeepEqual(retained.Variants, legacy.Variants) {
+			t.Fatal("failed adoption changed source")
+		}
+	}
+	adopted, e := saveLegacy(`[{"attributes":{"Size":"Large"},"source_child_id":"B111119871","source_child_id_provenance":"amazon_option_asin","price":"9.00","currency":"USD","image_urls":["https://example.com/new.png"]}]`)
+	if e != nil || len(adopted.Variants) != 1 || adopted.Variants[0].SourceChildID == nil || *adopted.Variants[0].SourceChildID != "B111119871" ||
+		adopted.Variants[0].Price == nil || *adopted.Variants[0].Price != "9.0000" || !reflect.DeepEqual(adopted.Variants[0].ImageURLs, []string{"https://example.com/new.png"}) {
+		t.Fatal("full explicit adoption failed", e)
+	}
+	legacySnapshot, e := store.GetOwnProduct(ctx, owner, legacyOwn.ID)
+	if e != nil || !reflect.DeepEqual(legacySnapshot.Variants, legacy.Variants) {
+		t.Fatal("adoption changed approved snapshot")
+	}
+
 	if err = migrations.Apply(ctx, store.DB); err != nil {
 		t.Fatal(err)
 	}

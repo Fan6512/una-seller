@@ -304,13 +304,24 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 				continue
 			}
 			if oldChild == nil && v.SourceChildID != nil {
-				// New evidence cannot certify previously stored unverified values.
-				oldVPrice, oldVCurrency = nil, nil
+				// Identity adoption must not discard or certify previous unverified
+				// observations. Require explicit replacement for each observed field.
+				if (oldVPrice != nil || oldVCurrency != nil) && (!v.Price.Present || v.Price.Null || !v.Currency.Present || v.Currency.Null || v.Currency.Value != "USD") {
+					return Product{}, false, errors.New("source child adoption requires explicit replacement price and currency")
+				}
 				if variantID != "" {
+					var haveImages bool
+					if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.source_product_images WHERE source_product_id=$1 AND variant_id=$2)`, id, variantID).Scan(&haveImages); err != nil {
+						return Product{}, false, err
+					}
+					if haveImages && (!v.ImageURLs.Present || v.ImageURLs.Null || len(v.ImageURLs.Value) == 0) {
+						return Product{}, false, errors.New("source child adoption requires explicit replacement images")
+					}
 					if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_images WHERE source_product_id=$1 AND variant_id=$2`, id, variantID); err != nil {
 						return Product{}, false, err
 					}
 				}
+				oldVPrice, oldVCurrency = nil, nil
 			}
 			vPrice := nullable(v.Price, oldVPrice)
 			vCurrency := nullable(v.Currency, oldVCurrency)
