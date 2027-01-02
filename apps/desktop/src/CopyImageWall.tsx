@@ -84,6 +84,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   const [loading,setLoading]=useState(false);
   const [uploading,setUploading]=useState(false);
   const [uploadStatus,setUploadStatus]=useState("");
+  const [editorOpen,setEditorOpen]=useState(false);
   const uploadRequest=useRef<AbortController|null>(null);
   const groups=product.listing_fields.variants??[];
   const groupKey=groups.some(v=>v.variant_id===group)?group:"";
@@ -131,11 +132,14 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   };
   const reviewItems=Array.isArray(current?.source_review)?current.source_review:[];
   const blocked=disabled||busy||loading||uploading||!current;
-  const latest=useRef({active,disabled,busy,product,groupKey,current,onEdit});
-  latest.current={active,disabled,busy,product,groupKey,current,onEdit};
+  const latest=useRef({active,disabled,busy,loading,product,groupKey,current,onEdit});
+  latest.current={active,disabled,busy,loading,product,groupKey,current,onEdit};
   useEffect(()=>{if(!active)setUploadStatus("");return()=>{uploadRequest.current?.abort();};},[product.id,active]);
-  async function addLocalFile(file:File){
-    if(blocked||!current||uploadRequest.current)return;
+  async function addLocalFile(file:File):Promise<boolean>{
+    const start=latest.current;
+    if(!alive.current||!start.active||start.disabled||start.busy||start.loading||!current||!start.current||
+      start.product.id!==product.id||start.current.revision!==current.revision||start.groupKey!==groupKey||
+      imageGroup(start.current,groupKey).length>=(groupKey?30:60)||uploadRequest.current)return false;
     const revision=current.revision,targetGroup=groupKey,id=product.id;
     const controller=new AbortController(),lifetime=authLifetime();
     const signal=AbortSignal.any([controller.signal,lifetime,AbortSignal.timeout(90_000)]);
@@ -144,19 +148,22 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
       const confirmed=await uploadCopyImage(id,file,signal);
       signal.throwIfAborted();
       const now=latest.current;
-      if(!now.active||now.disabled||now.busy||now.product.id!==id||now.product.revision!==revision||
+      if(!now.active||now.disabled||now.busy||now.loading||now.product.id!==id||now.product.revision!==revision||
         now.groupKey!==targetGroup||now.current?.revision!==revision)
         throw new Error("原图已确认，但商品或图片组已变化；请重新选择同一文件后保存");
       const edit=appendConfirmedImage(now.current,targetGroup,confirmed);
-      if(!edit){setUploadStatus("该图片已在当前图片组中");return;}
+      if(!edit){setUploadStatus("该图片已在当前图片组中");return true;}
       setUploadStatus(confirmed.reused?"已复用原图，正在保存图片引用…":"原图已确认，正在保存图片引用…");
       const next=await now.onEdit(edit);
-      if(alive.current&&!signal.aborted){setState(next);setUploadStatus("图片已保存到商品，重新打开后可读取");}
+      if(!alive.current||signal.aborted)return false;
+      setState(next);setUploadStatus("图片已保存到商品，重新打开后可读取");
+      return true;
     }catch(e){
       if(alive.current&&!controller.signal.aborted&&!lifetime.aborted){
         setUploadStatus("");
         setActionError(e instanceof Error?e.message:"图片未确认保存，请重新读取商品。");
       }
+      return false;
     }finally{
       if(uploadRequest.current===controller){uploadRequest.current=null;if(alive.current)setUploading(false);}
     }
@@ -177,6 +184,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
   function setGroupPositions(positions:number[]){
     saveGroup(positions.map(position=>({position})));
   }
+  useEffect(()=>{if(!active)setEditorOpen(false);},[active]);
   if(!active)return null;
   return <>
     <div className="listing-gallery-toolbar">
@@ -195,8 +203,12 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
     {error&&<p role="alert">{error}</p>}
     {actionError&&<p role="alert">{actionError}</p>}
     {loading&&!current&&<p role="status">读取图片槽位…</p>}
-    {current&&<>
-      <ListingGalleryWall key={groupKey} images={placeholders} onChange={()=>{}} active={active} disabled={blocked}
+    {(current||editorOpen)&&<ListingGalleryWall scope={JSON.stringify([groupKey,product.revision])} onEditorOpenChange={setEditorOpen} images={placeholders}
+        onApply={blocked||slots.length>=(groupKey?30:60)?undefined:async file=>{
+          const target=groupKey?(groups.find(v=>v.variant_id===groupKey)?.seller_sku||"所选 SKU"):"商品图片";
+          if(!await ask("上传 PNG 副本并追加到「"+target+"」？原图会保留。","添加到商品"))return false;
+          return addLocalFile(file);
+        }} onChange={()=>{}} active={active} disabled={blocked}
         managed={{
           keys:slots.map(s=>String(s.position)),
           renderPicture:(index,label,size)=>slots[index]?<AssetPicture key={epoch+":"+(slots[index].asset_id??slots[index].position)} slot={slots[index]} label={label} size={size}/>:null,
@@ -204,7 +216,7 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
           onRemove:index=>setGroupPositions(slots.filter((_,i)=>i!==index).map(s=>s.position)),
           renderActions:index=><>
             {slots[index]?.can_retry&&<button type="button" disabled={blocked}
-              onClick={()=>void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position})}>重试此图</button>}
+              onClick={()=>{if(current)void edit({expected_revision:current.revision,action:"retry",variant_key:groupKey,position:slots[index].position});}}>重试此图</button>}
             {chosenAsset&&slots[index]?.asset_id!==asset&&<button type="button" disabled={blocked}
               aria-label={"替换第 "+(index+1)+" 张图片"} onClick={async ()=>{
                 if(!await ask("确认使用所选资产替换此图？原资产不会删除。", "替换图片"))return;
@@ -221,7 +233,8 @@ export default function CopyImageWall({product,active,disabled,busy,onEdit}:{
         extraPanel={chosenAsset&&<div className="listing-gallery-toolbar"><div className="listing-gallery-thumb" style={{width:64}}>
           <AssetPicture key={epoch+":"+asset} slot={chosenAsset} label="所选图片资产" size={200}/>
         </div><span>{assetLabel(chosenAsset)}</span></div>}
-      />
+      />}
+      {current&&<>
       {dirtyHint(disabled,busy)}
       {pending&&<p role="status">图片正在后台处理</p>}
       <p role="status">{current.local_ready?"本地资料已就绪":"本地资料待补全"}{current.local_ready&&current.publication_blocked?" · 请按目标店铺和站点核对图片刊登资格":""}</p>

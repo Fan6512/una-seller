@@ -1,3 +1,4 @@
+import LocalBackgroundEditor from "./LocalBackgroundEditor";
 import LocalImageEditor from "./LocalImageEditor";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -43,9 +44,9 @@ function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:
     <span className="image-fallback">{failed?"图片加载失败":"待填图片"}</span>;
 }
 
-export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed}:{
+export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed,onApply,scope,onEditorOpenChange}:{
   images:CollectionImage[];onChange:(next:CollectionImage[])=>void;disabled:boolean;active:boolean;
-  extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
+  onApply?:(file:File)=>boolean|Promise<boolean>;scope?:string;onEditorOpenChange?:(open:boolean)=>void;extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
 }) {
   const wall=useRef<HTMLDivElement>(null);
   const gesture=useRef<Gesture|null>(null);
@@ -61,6 +62,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   const inputRef=useRef<HTMLInputElement>(null);
   const positionRef=useRef<HTMLSelectElement>(null);
   const [announcement,setAnnouncement]=useState("");
+  const previousScope=useRef(scope);
   const keys=managed?.keys??galleryTileKeys(images);
   const duplicates=managed?0:images.length-removeDuplicateGalleryLinks(images).length;
 
@@ -120,6 +122,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     clearGesture();stopHover();
     if(!active)setOpen(false);
   },[images,disabled,active]);
+  // Reset gallery preview/reorder state on target changes without destroying an open local editor.
+  useLayoutEffect(()=>{if(previousScope.current===scope)return;previousScope.current=scope;clearGesture();stopHover();setOpen(false);setMessage("");setAnnouncement("");},[scope]);
   useEffect(()=>()=>{disposeGesture();
     if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);},[]);
   useLayoutEffect(()=>{
@@ -253,7 +257,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     <div className="listing-gallery-toolbar">
       <strong>{images.length} 张图片</strong>
       {extraAction}
-      {active&&<LocalImageEditor/>}
+      {active&&<LocalImageEditor onApply={onApply} onOpenChange={onEditorOpenChange}/>}
+      {active&&managed&&<LocalBackgroundEditor onApply={onApply} onOpenChange={onEditorOpenChange}/>}
       {duplicates>0&&<Button variant="secondary" size="compact" disabled={disabled} onClick={()=>onChange(removeDuplicateGalleryLinks(images))}>清理重复链接（{duplicates}）</Button>}
       {!managed&&<Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>}
     </div>
