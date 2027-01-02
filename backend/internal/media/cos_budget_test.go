@@ -129,13 +129,39 @@ func TestCOSDailyBudgetPG17(t *testing.T) {
 	}
 	// A successful write path includes version/ACL, PUT, denied probe and signed GET.
 	writeBytes := int64(len(data)) + 3*cosControlBytes
+	for _, cap := range [][2]int64{{3, writeBytes + readBytes}, {4, writeBytes + readBytes}, {5, writeBytes + readBytes - 1}} {
+		if _, err := pool.Exec(ctx, `UPDATE app.media_cos_daily_usage SET request_limit=$2,byte_limit=$3 WHERE owner_user_id=$1`, owner2, cap[0], cap[1]); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := b.UploadOriginal(ctx, owner2, "", bytes.NewReader(data)); err == nil || wire.calls.Load() != 3 {
+			t.Fatal("incomplete write budget created an orphan", cap, wire.calls.Load())
+		}
+		checkUsage(owner2, 0, 0)
+	}
 	if _, err := pool.Exec(ctx, `UPDATE app.media_cos_daily_usage SET request_limit=5,byte_limit=$2 WHERE owner_user_id=$1`, owner2, writeBytes+readBytes); err != nil {
 		t.Fatal(err)
 	}
 	f := newCOSFixture(t)
 	wire.send = f.RoundTrip
-	if _, err := StoreVerifiedOriginal(ctx, b.objects, owner2, bytes.NewReader(data)); err != nil {
-		t.Fatal(err)
+	if err := b.objects.Create(ctx, key2, "image/png", data); err == nil || wire.calls.Load() != 3 {
+		t.Fatal("naked PUT escaped verified-write reservation")
+	}
+	// Two instances competing for exactly one verified write. One wins all
+	// five requests; the second cannot use up the winner's readback capacity.
+	for _, service := range []*AssetService{a, b} {
+		go func(service *AssetService) {
+			_, err := StoreVerifiedOriginal(ctx, service.objects, owner2, bytes.NewReader(data))
+			complete <- err
+		}(service)
+	}
+	passed := 0
+	for range 2 {
+		if <-complete == nil {
+			passed++
+		}
+	}
+	if passed != 1 {
+		t.Fatal("verified write outcome", passed)
 	}
 	checkUsage(owner2, 5, writeBytes+readBytes)
 	if wire.calls.Load() != 8 || f.puts != 1 {

@@ -40,20 +40,26 @@ func (o *budgetedCOS) reserve(ctx context.Context, key string, requests, size in
 	return ctx.Err()
 }
 
-func (o *budgetedCOS) Create(ctx context.Context, key, mime string, body []byte) error {
-	if len(body) == 0 || len(body) > MaxOriginalBytes || (mime != "image/png" && mime != "image/jpeg") {
+const cosReadBytes = cosControlBytes + MaxOriginalBytes + 1
+
+func (o *budgetedCOS) reserveVerifiedWrite(ctx context.Context, key string, n int) error {
+	if n <= 0 || n > MaxOriginalBytes {
 		return ErrInvalidOriginal
 	}
-	// GET versioning + GET ACL + create-only PUT (bounded control/error bodies).
-	if err := o.reserve(ctx, key, 3, int64(len(body))+3*cosControlBytes); err != nil {
-		return err
-	}
-	return o.raw.Create(ctx, key, mime, body)
+	// Versioning + ACL + PUT + anonymous privacy probe + independent GET.
+	// Dedup and failure still consume this whole reservation; no refunds.
+	return o.reserve(ctx, key, 5, int64(n)+3*cosControlBytes+cosReadBytes)
+}
+
+func (*budgetedCOS) Create(context.Context, string, string, []byte) error {
+	// The only production COS writer is the complete verified write above.
+	// Never allow a direct, unverified PUT even if its account has capacity.
+	return ErrOriginalStorage
 }
 
 func (o *budgetedCOS) Get(ctx context.Context, key string) (io.ReadCloser, error) {
 	// The private-access probe and authenticated original are distinct GETs.
-	if err := o.reserve(ctx, key, 2, cosControlBytes+MaxOriginalBytes+1); err != nil {
+	if err := o.reserve(ctx, key, 2, cosReadBytes); err != nil {
 		return nil, err
 	}
 	return o.raw.Get(ctx, key)

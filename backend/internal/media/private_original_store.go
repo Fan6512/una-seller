@@ -65,6 +65,21 @@ func storeInspectedOriginal(ctx context.Context, objects PrivateOriginalObjects,
 	if err != nil {
 		return VerifiedOriginal{}, err
 	}
+	// A COS write is not complete without its verification GET. Reserve both
+	// together before the first request; a raw write cannot consume future
+	// readback capacity. Other stores retain their original behavior.
+	if o, ok := objects.(*budgetedCOS); ok {
+		if err := o.reserveVerifiedWrite(ctx, key, len(data)); err != nil {
+			return VerifiedOriginal{}, err
+		}
+		// The raw adapter is private to this exact stack frame, owner key and
+		// configured profile; it is not a reusable grant or caller context.
+		return createAndVerifyOriginal(ctx, o.raw, key, original, data)
+	}
+	return createAndVerifyOriginal(ctx, objects, key, original, data)
+}
+
+func createAndVerifyOriginal(ctx context.Context, objects PrivateOriginalObjects, key string, original Original, data []byte) (VerifiedOriginal, error) {
 	if err := ctx.Err(); err != nil {
 		return VerifiedOriginal{}, err
 	}
