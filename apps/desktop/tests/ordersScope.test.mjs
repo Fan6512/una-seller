@@ -828,7 +828,11 @@ try {
   pendingWrite.resolve(Response.json({order_id:"102",purchase:null,sourcing:{...pendingBody.sourcing,updated_at:purchase.updated_at}}));
   await waitFor(() => !pendingModal.open, "pending purchase save failed");
 
-  (await openPurchase()).resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
+  const reopened = await openPurchase(), reopenedModal = document.querySelector("dialog.orders-purchase-modal");
+  // A native close event from the saved dialog can be delivered after the same element reopens.
+  flushSync(() => reopenedModal.dispatchEvent(new Event("close")));
+  assert(reopenedModal.open && !reopened.signal.aborted, "stale close cancelled the newly opened purchase");
+  reopened.resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
   await waitFor(() => document.querySelector(".orders-purchase-modal").textContent.includes("厂家已发货（人工确认）"), "dispatched sourcing did not reload");
 
   // A verified expired-token store must still be able to start one explicit
@@ -875,6 +879,10 @@ try {
   assert(sheet?.open, "purchase dialog closed unexpectedly");
   flushSync(() => document.querySelector('button[aria-label="关闭采购关联"]').click());
   await waitFor(() => !sheet.open, "purchase dialog did not close");
+  const closingRead = await openPurchase();
+  sheet.close();
+  await waitFor(() => !sheet.open && closingRead.signal.aborted, "current native close did not clear the purchase selection");
+  closingRead.resolve(Response.json({ purchase: null }));
 
   // Presentation must not collapse exceptions into neutral cancellation.
   for (const [record, expectedClass, expectedLabel] of [

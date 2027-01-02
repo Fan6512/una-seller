@@ -28,7 +28,9 @@ Next: vendor-neutral private object-storage adapters via maintained SDKs, with g
 
 The common Go boundary `PrivateOriginalObjects` / `StoreVerifiedOriginal` now owns validated immutable bytes, owner-scoped content keys, atomic create-if-absent semantics, and a separate bounded GET with exact byte size and SHA-256 verification even on an existing-object response. Only a successful result can be considered for metadata insertion. Unknown provider errors, failed GET, mismatched bytes and interrupted operations fail closed; conditional conflicts require a bounded retry by the future worker. The initial boundary did not include a database writer or signed-read endpoint; the server configuration slice below adds both.
 
-## Provider-neutral selection (owner decision, 2026-12-07)
+## Provider-neutral selection (historical decision, 2026-12-07)
+
+The paragraph below records the original adapter design, not the current vendor decision. The owner subsequently selected Tencent COS for image management; its native adapter and activation gates are documented in [IMG-01B-COS](IMG-01B-COS.md). Production storage remains on hold.
 
 Production storage provider is UNDECIDED. S3 is a protocol family, not a commitment to Amazon or Cloudflare. Implement one generic configurable S3-compatible adapter first; AWS S3, R2, COS, OSS, self-hosted and other providers are candidates, not certified targets. Add native provider adapters only when a selected provider cannot satisfy the common contract through the generic adapter. Do not require a COS or R2 account, credentials, or live bucket to develop or merge the generic adapter. No vendor priority, default cloud endpoint, multi-cloud mirroring, automatic failover, or provider-specific fields in product/SKU records.
 
