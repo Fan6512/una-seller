@@ -834,8 +834,6 @@ try {
   assert(reopenedModal.open && !reopened.signal.aborted, "stale close cancelled the newly opened purchase");
   reopened.resolve(Response.json({purchase:{...purchase,purchase_tracking_number:"SF123"},sourcing:{...sourcing,dispatched:true}}));
   await waitFor(() => document.querySelector(".orders-purchase-modal").textContent.includes("厂家已发货（人工确认）"), "dispatched sourcing did not reload");
-  reopenedModal.close();
-  await waitFor(() => !reopenedModal.open && !reopenedModal.textContent.includes("美客多订单：102"), "current close did not clear the purchase selection");
 
   // A verified expired-token store must still be able to start one explicit
   // sync. Show the upstream failure code without leaking any request token.
@@ -881,6 +879,10 @@ try {
   assert(sheet?.open, "purchase dialog closed unexpectedly");
   flushSync(() => document.querySelector('button[aria-label="关闭采购关联"]').click());
   await waitFor(() => !sheet.open, "purchase dialog did not close");
+  const closingRead = await openPurchase();
+  sheet.close();
+  await waitFor(() => !sheet.open && closingRead.signal.aborted, "current native close did not clear the purchase selection");
+  closingRead.resolve(Response.json({ purchase: null }));
 
   // Presentation must not collapse exceptions into neutral cancellation.
   for (const [record, expectedClass, expectedLabel] of [
