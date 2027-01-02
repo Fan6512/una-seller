@@ -11,7 +11,7 @@
 | 项目 | 当前已核实事实 |
 |---|---|
 | 仓库 | [Fan6512/una-seller](https://github.com/Fan6512/una-seller)，Public 仓库、Proprietary Software 专有许可；公开仓库不代表开源 |
-| 本次核对基线 | main `90f55332210ba042a0afe58006c2a1a87fff3d48`，[#387](https://github.com/Fan6512/una-seller/pull/387) 已合并，[主线 CI 52719370671](https://github.com/Fan6512/una-seller/actions/runs/52719370671) SUCCESS。生产和实机沿用已有回执，未重新核验 |
+| 上轮全量盘点基线 | main `90f55332210ba042a0afe58006c2a1a87fff3d48`，[#387](https://github.com/Fan6512/una-seller/pull/387) 已合并，[主线 CI 52719370671](https://github.com/Fan6512/una-seller/actions/runs/52719370671) SUCCESS。生产和实机沿用已有回执，未重新核验 |
 | 证据口径 | 本轮核对 GitHub 合并结果、开放 PR HEAD 和本次 main CI，并沿用负责人已给出的脱敏升级/启用回执；未重新连接生产。CI、代码合并、部署、启用、真实业务验收、签名、发布/OTA 各自判定 |
 | 生产后端 / Schema | 12-22 Beta.3 升级回执：revision `95890693b84520e9c47e3a5249a6c1d51fed3a48`（含 [#179](https://github.com/Fan6512/una-seller/pull/179)），0038–0049 applied（5.73s、15 新表、数据保留）；12-23 Beta.4 受控升级回执：revision `4cf8ab035f37bbd9a5211890304b8a1eb18baa1b`（[#307](https://github.com/Fan6512/una-seller/pull/307)），新增 0050 applied、服务健康正常。[Beta.3 同源演练](https://github.com/Fan6512/una-seller/actions/runs/51014304167)、[Beta.4 0050 隔离演练](https://github.com/Fan6512/una-seller/actions/runs/51104608131) 是隔离证据，不替代生产回执。最新 [#308](https://github.com/Fan6512/una-seller/pull/308) 的 0051 和 [#302](https://github.com/Fan6512/una-seller/pull/302) 的 0052 随 Beta.5（负责人受控部署回执 revision `0eee6ab6717074d015e83b65c729490cc39e59c0`）applied；0053–0072 已入 main、尚无生产迁移回执；旧 Beta.6 冻结候选 `aa8cb4afe95fdae8c496114d87de62e3899dd2e7` 未发布，不是最新主线或当前发布承诺 |
 | 桌面客户端 | Beta.3 [正式签名构建](https://github.com/Fan6512/una-seller/actions/runs/51026362718) 与 Beta.4 [正式签名构建](https://github.com/Fan6512/una-seller/actions/runs/51116923079) SUCCESS，Beta.4 固定版本 tag `desktop-test-v1.0.0-beta.4`，候选 `c05dc7391` 与发布合并树一致；Release draft / pre-release，未正式发布或 OTA。负责人本轮取消旧客户端兼容与发布前 Windows 原生同源业务验收，改本人升级后实际使用；未执行项 NOT RUN，不能将已签名包当作安装或真实业务 PASS；Beta.5 正式签名客户端 Draft，Beta.6 冻结候选尚未发布 |
@@ -20,8 +20,8 @@
 | 售后 | [#306](https://github.com/Fan6512/una-seller/pull/306) 已部署显式打开订单会话与未读提示方案，后台只读未读索引、用户确认点开才读取。本地服务开关与 `marketplace_messages` 本地接收主题已按回执配置，官方订阅是否启用、自然事件与真实会话 NOT RUN；不宣称全量正文自动同步或读取不改平台已读 |
 | AI / 采购 / Webhook | [#179](https://github.com/Fan6512/una-seller/pull/179) 同款组 AI 已合并且后端进入 Beta.3/4，真实付费 Provider 未验；[#295](https://github.com/Fan6512/una-seller/pull/295) 仅隔离 PG17 采购持久化合并，未接生产；[#289](https://github.com/Fan6512/una-seller/pull/289)、[#301](https://github.com/Fan6512/una-seller/pull/301)、[#303](https://github.com/Fan6512/una-seller/pull/303) 为隔离研发阶段交付，生产新调度未切换；[#304](https://github.com/Fan6512/una-seller/pull/304) 专项失败，冻结 HOLD。证据见 §3 与相关 ID |
 | CI 工程 | [#293](https://github.com/Fan6512/una-seller/pull/293) Shadow 与 [#296](https://github.com/Fan6512/una-seller/pull/296) 并行切换已合并（`5f863530`，[主线 CI 50434059507](https://github.com/Fan6512/una-seller/actions/runs/50434059507) 15/15、8m38s；#289 同步首轮 7m59s、#295 7m32s，最新两业务候选均绿，#296 不再重复实验）；各次耗时仅相应范围证据，不承诺所有 CI <10 分钟。独立可信门禁与分支保护治理另行批准，不降低验证覆盖。 |
-| 开放 PR（12-31，新增台账 PR 前） | 共 20 个，19 Draft。#370–386 已整合，另有采购、Webhook、依赖更新各一项。详见下方 |
-| 对象存储 | 通用 S3 适配器与隔离 MinIO 证据已具备；正式厂商/区域选择、生产接入仍暂缓 |
+| 开放 PR（12-31，创建 #389 前的历史快照） | 共 20 个，19 Draft。#370–386 已整合，另有采购、Webhook、依赖更新各一项。详见下方 |
+| 对象存储 | 图片管理已选腾讯云 COS；现有 S3 适配器已通过 MinIO 隔离验证。COS #404 北京桶单图实测通过，生产接入暂缓 |
 
 ### 1.1 主线交付与开放 PR 核对
 
@@ -33,7 +33,7 @@
 | [#369](https://github.com/Fan6512/una-seller/pull/369) `d0923a807` | 复制 Worker 会话退出后的受控恢复与原策略校验，未确认线上切换 |
 | [#387](https://github.com/Fan6512/una-seller/pull/387) `90f553322` | 运营、订单、已刊登与记录界面及刊登 V2 已整合。含队列、防重、回读、修改、归档和迁移恢复保护。真实写入与上线未核验 |
 
-**开放 PR 的处理决定**
+**#389 盘点时开放 PR 的处理决定**
 
 - #370–386 共 17 个 Draft，逐个比对 HEAD 与[整合复审矩阵](../architecture/PUBLICATION-STACK-370-386-REVIEW.md)一致。#371 采用文档差异，#382 与 #383 分叉择取，其余按实现链整合。不要逐条重合或重新立项。出现新提交只复核相对 #387 的净增量。
 - [#388](https://github.com/Fan6512/una-seller/pull/388) `7121a6dacb` Draft，1688 买单离线证据、货小易只读审批。继续在此核对归属、授权变更与人工记录保护。生产 HOLD。
@@ -65,14 +65,46 @@
 
 先完成已有能力的真实业务闭环，后端功能与客户端验收按依赖协调。以下为当前执行顺序，不替代 [DELIVERY.md](../architecture/DELIVERY.md) 的长期目标或 [ACCEPTANCE.md](ACCEPTANCE.md) 的验收动作。
 
-**下一阶段建议顺序（待负责人定范围，未启动开发）**
+**12-31 负责人已选范围与联合验收**
+
+[#389](https://github.com/Fan6512/una-seller/pull/389) 已合并。更新基线 main `ab3d3d136be2575edd98b6a6a540c561cb93ed04`，[CI 52927229552](https://github.com/Fan6512/una-seller/actions/runs/52927229552) SUCCESS。当前只推进桌面浅色的采集商品刊登、复制商品刊登和采购。移动端、深色模式、Excel 草稿回写暂停，AI 与图片独立扩展后置。第 4 节主状态仍按已合并或已有部署证据，以下 Draft 不算交付。
+
+- **采集及复制后刊登**。[#395](https://github.com/Fan6512/una-seller/pull/395) `3108122ed` 已修复刷新目标遮盖原批次核实错误的问题，桌面构建与定向浏览器复测 5/5 通过。后端与 `d76020f57` 相同，在临时 PG17 通过 4 项定向测试，其中刊登含 38 个子场景。采集保存、工作稿、转库和受管复制任务入队、独立入库、保存、复核分别进入同一刊登队列，租约恢复后各只模拟创建一次。已刊登商品导入修改后重新取目标审批，原刊登未改。图片资产和目标上传回执为合成数据。0074 仅隔离迁移，包内审批交接尚无真实上传调用方，无法直接用于正式刊登。
+- **手工采购**。[#394](https://github.com/Fan6512/una-seller/pull/394) `38b36a4b4` 从唯一匹配的订单商品详情复制采购资料或进入整单关联。桌面构建与订单范围回归 2/2 通过。保留人工填写、只读保护与冲突重读，不自动下单。
+- **复制、刊登、失败恢复与归档同步**。main `549c83872` 与上述主线 backend 无差异。独立 PG17、合成账号与模拟平台，meli 定向测试分三批 30 + 3 + 6 条顶层通过。覆盖跨站复制、并发防重、提交回执丢失、刊登部分失败与确认未创建、绑定归档、增量刷新。另跑独立实例重启，停机前复制及列表租约 2 条，停机中复制 1 条，重启后 2 条通过。首次数据库名缺少 _test 后缀被测试保护拒绝，重建隔离库复跑。各用例独立，未验证同一真实商品从复制到官方刊登再归档。
+- **采购与物流**。[#388](https://github.com/Fan6512/una-seller/pull/388) `7121a6dac` 独立 PG17 采购包 30、授权代际 2、迁移重放 1 条通过。其上叠加 [#392](https://github.com/Fan6512/una-seller/pull/392) `9a972e557` 后采购包 31 条通过（含原 30）。仅比对已授权的离线买单、人工关联和货小易六页签证据。单包裹运单一致、未报采购号时只确认运单，禁止推断签收、转运或官方发货。未接真实 API、后台派发或回写。
+- **AI 与图片**。在上述主线上本地合测 [#390](https://github.com/Fan6512/una-seller/pull/390) `c3ec57500` 与 [#391](https://github.com/Fan6512/una-seller/pull/391) `4c9bcbc93`。TS/Vite 构建通过，Node 与 Chrome 定向测试 90/90，含模拟授权、部分失败后回读、PNG 回调、订单切换与刊登记录重载。#390 早期 CI 的 Chrome 启动失败保留在[原始记录](https://github.com/Fan6512/una-seller/actions/runs/52927320240)。Tone 文件检查 MUST=0，构建产物视觉检查只到登录页，浅色桌面通过，深色背景和移动端输入字号未通过。
+- **未验收**。Windows WebView2、macOS、真实账号、付费模型、真实资产上传后重开、生产迁移、发布及 OTA 均 NOT_RUN。下一步先在隔离环境补同一商品端到端回执、真实客户端交互及失败后重开，仍需分别批准外部操作。
+
+**七包联合验证（2027-01-01，均为 Draft）**
+
+- WP1 #400 `eed3e6341` 增加 0078 私有授权，续审仅限同范围同资产，成功回执复用，未知占位过期后仍显示并禁止重发，同组重复图在发送前拦截。WP2 #401 `2c477da8a` 验证转入混合结果，来源不匹配保留勾选，正确副本可打开并查看 SKU 库存缺项。WP3 #402 `06f95007e` 版本变化或未核实的行不参与批量提交，已验证四件中只提交三件。WP4 #397 `744316b3b` 覆盖同商品多规格、部分失败、未知核实及归档同步。
+- WP5 #399 `380340e36` 整单实付含国内运费，不重复计入。采购号或运单变化清除发货勾选。WP6 #396 `1ed23caf0` 只读比对采购号、退款、多包裹和成本。WP7 #398 `a6c027e44` 核对 MLB remote 货小易六页收据、仓库事件与平台运单，增加两侧核对前的人工关联版本校验，失败清除旧证据。#396 单独不含后者，须与 #398 联审。等待授权接口资料，保持人工核对。
+- [联合验证 #403](https://github.com/Fan6512/una-seller/pull/403) `092271502` 仅供验收，禁止合并。保留本地采购整合 `3f03faaed` 和七包整合 `6ee3af999` 的订单页、测试与 0073、0074、0075、0078 注册冲突处理。修复后空库 PG17.6 环境 Go 顶层 25 项、桌面 TS/Vite、Chrome 交互与启动诊断 8/8 通过。独立审查及交叉复核为技术建议，未取得 GitHub 合并批准。#399 早期 Tone 全局未通过，联合浅色桌面历史检查仍有 transition-all 警告。
+- [七个固定提交的独立验证](https://github.com/Fan6512/una-seller/actions/runs/53092844364) 7/7 通过（按包定向 Go 与桌面构建，#400 另跑历史隔离，#401 另跑转入交互）。由 QA 分支单独运行，原堆叠 PR 不触发完整 CI。[首次](https://github.com/Fan6512/una-seller/actions/runs/53091052216)和[第二次](https://github.com/Fan6512/una-seller/actions/runs/53091432564)联合 CI 的订单测试均在 Chrome 启动期缺调试端口，后续推送取消旧运行。已保留总时限、记录启动耗时并调整端口等待。
+- [第三次 CI](https://github.com/Fan6512/una-seller/actions/runs/53091914812) 订单测试通过，刊登历史测试按旧返回字段截取源码失败，修复定位并保留历史回读不解锁未知请求的断言。最后一次增量仅涉及测试和 QA 工作流，重跑该单测与两项浏览器回归 3/3 通过。[联合 CI](https://github.com/Fan6512/una-seller/actions/runs/53092850612) 15/15、[隔离 PG17 升级、重放及恢复演练](https://github.com/Fan6512/una-seller/actions/runs/53092850663) 通过。#403 汇总 25 成功、6 跳过。
+- Windows 工作流跳过原生构建，WebView2、macOS、真实平台、正式对象存储和物流、付费服务、生产操作均未验。
+
+**IMG-01B · 腾讯云 COS（2027-01-02）**
+
+- [图片用量与客户端 Draft #405](https://github.com/Fan6512/una-seller/pull/405) `d78bc36ef` 依赖 #404。产品箱支持确认转存采集原图、手动建墙，复制商品复用受管图片墙。200/600 像素缩略图在服务端生成，客户端仅缓存到本次登录结束。存量按用户与存储配置统计，缩略图字节和命中次数仅代表本机，不推算账单。保留原图，无 CDN、付费图片处理或真实云调用。
+- [联合验收 Draft #406](https://github.com/Fan6512/una-seller/pull/406) `b3addb2e7` 仅供验证，禁止整支合并。正式集成须带入 `ae8d8fde8` 的审核修复，按受管资产核对已转存采集商品，拒绝原始 URL。独立复审后已处理删除 SKU 残留配图阻塞、刊登历史回退旧图问题。PG17.6 本地联合定向通过 26 项顶层测试（含刊登 39 个子场景），4 项专用 CI 用例本地未通过环境门禁或跳过，在 [功能 CI](https://github.com/Fan6512/una-seller/actions/runs/53189244225) 和 [联合 CI](https://github.com/Fan6512/una-seller/actions/runs/53189249740) 日志中均确认编辑提交、幂等迁移、并发领取与重启三阶段通过。两分支各通过 Chrome 6 项，含主图、SKU、大图与重开。浏览器使用模拟接口，另以数据库读回验证持久化。原生 WebView 与真实业务未验。
+
+
+- [独立 Draft #404](https://github.com/Fan6512/una-seller/pull/404) `cefc57fa6` 基于 main `ab3d3d136`，复用原图资产服务。独立复审已补匿名访问检查和存储驱动误配拦截。本地 PG17.6 定向 8 项通过，[远端 CI](https://github.com/Fan6512/una-seller/actions/runs/53176683497) 10 项成功、5 项跳过。
+- 本地联合提交 `2f30830b1` 在 #403 `092271502` 上叠加 COS 适配，5 项顶层测试通过，含刊登 38 个子场景。采集原图与受管复制商品验证签名读回、审批、模拟平台上传、未知不重发与续审复用。匿名可读、原图损坏和来源不符会阻断。联合测试依赖未合并的刊登分支，未计入 #404 远端结果。
+- #404 最新提交 `9e6ed6d5f` 已支持自定义 HTTPS 源站的 60 秒签名预览。先核验所属桶的域名绑定及两端匿名拒读，原图上传和刊登取图仍用官方端点。需补桶级只读权限 `cos:GetBucketDomain`。独立复审通过，PG17.6 定向 9 项通过，本地联合提交 `1f1cca13c` 6 项通过（含 38 个刊登子场景）。[最新远端 CI](https://github.com/Fan6512/una-seller/actions/runs/53182675957) 10 项成功、5 项跳过。未使用真实密钥或云端图片。
+- 以上隔离阶段未调用真实 COS。后续经单独授权，2027-01-02 03:14（北京时间）在 #404 `9e6ed6d5f` 使用临时测试入口验证北京真实桶。仅一张 90 字节合成 PNG，15 次请求。检查域名、版本和桶 ACL 通过，条件写入 200，同键再次条件写入 409，两次签名回读均与原图一致。官方端点和自定义域名匿名 GET 均为 403，自定义域名 60 秒签名 GET 为 200，原字节一致，无强制附件响应。保留测试对象，费用未核算。
+- 仅证明单图存储与读取路径。未验证有效权限全集、策略防变更、过期后拒读、旧资产可读性、原生桌面渲染或真实平台刊登。未做生产配置、部署或迁移。
 
 | 顺序 | 复用入口与本轮增量 | 验收和停止条件 |
 |---|---|---|
-| P0 先验收 | #368 / #369 / #387 同源客户端和后端，先做复制入库、单店单站、失败恢复和归档回读。并行复核 #388，不另建采购分支 | 隔离验证重复确认、未知不重发、跨店隔离和重启续跑。真实商品、权限与写入批准齐备后另验 CBT-02，核对官方 ID 和站点结果，再扩大站点 |
-| P1 第一批 | WB-02/03 从现有 Excel 差异预览增加勾选确认和原草稿回写，先限已有商品及 SKU | 空白不覆盖，版本冲突停止该商品，跨账号拒绝，逐项回执，重开值一致。只写草稿 |
-| P1 第二批 | AI-03 复用已有候选采纳，补选定商品批量生成。IMG-005/02 从本地副本接入现有图库版本管理，两项独立评审 | AI 验证费用确认、取消与部分失败。图片验证原图不变、版本冲突、撤销及重开。付费调用与正式存储另批 |
-| P1 条件满足后 | ORD-05/06 先收口 #388 再评估只读联调。OPS-04 先证实 caller/client 与订阅权限。PUB-03 先盘点现有队列对 429/500 的处理，只补缺失的安全重试 | 各自独立放行。采购不覆盖人工记录，竞争数据保持只读，刊登仅对确定未发送或未创建且仍获授权的目标有限退避，未知转核实 |
+| P0 采集商品刊登 | #395 → #400 → #401，转入逐件核实，进入产品箱保存并核对 SKU 缺项 | 上传默认关闭，受信审批后明确确认，未知结果不重发。转入跳转已隔离验证，真实原图到平台回执仍待验 |
+| P0 复制后刊登 | #401 → #402，副本图片和跨店目标逐件核对。#397 从 #395 分支验证失败恢复与归档 | 新版本重新审批，原商品不改。待验批量上传交互、客户端重开和真实平台状态 |
+| P0 采购 | ORD-02 #394 → #399 整单手工采购。ORD-05/06 #388 → #392 → #396 → #398 隔离核对 | 保留人工核对，等待获授权的 1688 历史买单、退款、物流和货小易入库、转运接口文档。无自动下单、自动关联或货代推送 |
+| 暂停 | WB-02/03 从现有 Excel 差异预览增加勾选确认和原草稿回写，先限已有商品及 SKU | 空白不覆盖，版本冲突停止该商品，跨账号拒绝，逐项回执，重开值一致。只写草稿 |
+| 后置 | AI-03 仅同款组有效成员缺失的三语标题，依次确认回执。IMG-005/02 仅受管复制商品或 SKU 追加编辑或纯色去背景的 PNG，保留原图。普通链接草稿和复杂背景分割未覆盖 | AI 验证费用确认、取消与部分失败。图片验证原图不变、版本冲突、撤销及重开。付费调用与正式存储另批 |
+| P1 条件满足后 | OPS-04 先证实 caller/client 与订阅权限。PUB-03 先盘点现有队列对 429/500 的处理，只补缺失的安全重试 | 各自独立放行。采购不覆盖人工记录，竞争数据保持只读，刊登仅对确定未发送或未创建且仍获授权的目标有限退避，未知转核实 |
 | P2 后置 | 主图辅助预测、拆包、资产清理、macOS 分别等待有效图 ID、物流与财务归属、引用保护和设备条件 | 保留人工选择、数量与费用守恒、清理只预览、原生平台独立验收。第三方物流和 Webhook 冻结项不自动恢复 |
 
 每批开工前重查 main、开放 PR 和同 ID 实现，记录缺口与验收样本。已有实现优先补验收，缺口消失即取消对应开发。
@@ -117,7 +149,7 @@
 | P0 · CAT-01 / CBT-02 / PUB-03 | 已合并待验收：禁刊类目检查（#316） | `GET /categories/prohibited?category_id=CBT...`；按真实店铺业务模型、物流、目标站点和卖家例外解释结果，不把全局类目状态套用到所有站点。实际点击刊登时拦截确认为禁刊的目标站点并给出原因，不把缺证据/查询失败当允许；未知仍待核实。草稿可一直保存，不因禁刊检查拦截草稿。验收禁刊/允许/例外/未知及多站点独立判定，不真实创建商品 | [Prohibited categories](https://global-selling.mercadolibre.com/devsite/en_us/metadata/prohibited-categories) |
 | P0 · AUTH-02 / OPS-04 / CBT-03 | 已合并待验收：店铺绩效、刊登额度信息（#317） | `GET /global/users/seller_reputation`，只读展示店铺级别/信誉、交易、投诉、迟发、取消及核算口径；无值显示未知，按实际店铺归属隔离。`GET /marketplace/users/cap` 已在 `publicationCapacity` 用于刊登前服务端校验：要求唯一的已授权站点/物流/子卖家匹配、非负 `total_items`、`quota=0` 表示无限额、有限额度按 `quota-total_items` 校验数量，**不重复建预检**。只补店铺/站点/物流额度只读展示、quota 为 0 显示不限额、已使用 `total_items` 与剩余额度区别、异常/未知不伪造、更新时点及实际样本核对；实际刊登仍重新校验。暂停或撤权遵守现有门禁 | [Seller reputation](https://global-selling.mercadolibre.com/devsite/seller-reputation-global-selling) · [Global listing](https://global-selling.mercadolibre.com/devsite/global-listing) |
 | P0 · ORD-01 / PUB-06A / PUB-01 | 已合并待验收：订单发现缺失已刊登商品后定向补齐（#318） | Webhook/订单先持久保存，不依赖商品补齐结果；后台按 owner/store/site/seller/真实 listing ID 识别本地缺失，复用 PUB-06A 单商品补齐链（若现有入口缺口仅补必要部分），`GET /marketplace/items/{item_id}`，需要时补 CBT/UP 关联。多单同商品去重、有界续跑，不阻塞订单或 Webhook、不全店重扫、不自动导入产品库或刊登。尊重整店停用、只读与授权变化；验收真实身份、任务去重、缺失及失败不影响订单读取、补后关联正确 | [Orders](https://global-selling.mercadolibre.com/devsite/manage-orders-cbt) · [Items and searches](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/items-and-searches-global-selling) |
-| P1 · WB-02 / WB-03 / AI-03 | 已合并预览和候选采纳，待补回写与生成：产品库 Excel / AI 批量编辑 | 商品公共资料与 SKU 不拆分成两套商品导入：按原产品草稿导出 Excel、修改标题/详情/规格/重量后导回原草稿；仅 SKU 支持单独导入/导出更新。稳定且可隐藏的商品 ID、SKU ID 与版本用于归属及 CAS；预览差异，显式确认，空白不覆盖，版本冲突拒绝，保留其他字段及原图，低频内部字段只在高级资料。后续 AI 复用同一草稿批量更新入口而非另建写入链；不直接刊登、不改来源。验收跨 owner、未知/重复 ID、错版及空白反例和单独 SKU 回读 | 本地编辑需求（非平台 Excel API）；[Items and searches](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/items-and-searches-global-selling) 仅供商品字段/身份参照，AI 真实付费调用另批 |
+| P1 · WB-02 / WB-03 / AI-03 | 已合并预览和候选采纳，Excel 回写暂停，AI 标题生成见 #391：产品库 Excel / AI 批量编辑 | 商品公共资料与 SKU 不拆分成两套商品导入：按原产品草稿导出 Excel、修改标题/详情/规格/重量后导回原草稿；仅 SKU 支持单独导入/导出更新。稳定且可隐藏的商品 ID、SKU ID 与版本用于归属及 CAS；预览差异，显式确认，空白不覆盖，版本冲突拒绝，保留其他字段及原图，低频内部字段只在高级资料。后续 AI 复用同一草稿批量更新入口而非另建写入链；不直接刊登、不改来源。验收跨 owner、未知/重复 ID、错版及空白反例和单独 SKU 回读 | 本地编辑需求（非平台 Excel API）；[Items and searches](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/items-and-searches-global-selling) 仅供商品字段/身份参照，AI 真实付费调用另批 |
 | P1 · PUB-03 / PUB-08 / PUB-06 | 已有队列与受控恢复，待核差：429/500 闲时有限后台重试 | 复用现有失败记录及冷却、`Retry-After`，有限次数/退避/任务恢复；只自动重试已确认未发送或未创建的目标。结果未知先回读、进入独立恢复/人工核对，不能因 429/500 或超时就视为未提交；成功目标不重刊。闲时不代表无限额；遵守店铺四开关、授权、限流预算。验收明确未发重试、冷却、取消、未知零重复、既成功绝不二次创建 | [Sync and modify listings](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/sync-and-modify-listings-gs) · [Global listing](https://global-selling.mercadolibre.com/devsite/global-listing) |
 | P1 · OPS-04 / PUB-04 / PUB-06B | 本地身份已合并，在线待接：Catalog 跟卖竞争监控 | 第一阶段只读获取竞争通知、`GET /marketplace/items/{item_id}/price_to_win`、竞争状态与建议；先核实真实 Catalog 身份、notifier 权限和实体归属，非 Catalog 或不可比较保持未知。不自动改价，后续人工确认改价独立授权；UP 净回款与买家价分开，不用建议买家价替代目标净回款。遵守 #270 即时价格自动化状态验证，关注官方公告 12-24 起已启用价格自动化商品 API 调价限制并在真实接入前核时点/适用范围；验收事件和只读价格、未知显示、禁自动 PUT | [Catalog competition](https://global-selling.mercadolibre.com/devsite/en_us/price-per-variation-cbt/catalog-competition-gs) · [Sync and modify listings](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/sync-and-modify-listings-gs) |
 | P2 · ORD-03 / ORD-04 / ORD-06 / FIN-02A / FIN-02B | 待开发：订单拆分 | `POST /marketplace/shipments/{shipment_id}/split`，仅官方支持 ME2 drop_off/cross_docking 且未发货的范围；不泛化到其他物流模型。拆为两包、仅一次，货品/数量严格守恒，禁止重复拆分或结果未知重发；原订单取消不误判退款，新订单由官方异步通知跟踪并按 `family_pack_id` 关联，采购、货代、利润及退款归属防重。保留历史和待核结果；真实平台写入先单独审批，隔离验收数量、一次性、状态/异步回读、费用归属 | [Manage shipments](https://global-selling.mercadolibre.com/devsite/manage-questions-answers-global-selling/manage-shipments) · [Orders](https://global-selling.mercadolibre.com/devsite/manage-orders-cbt) |
@@ -215,7 +247,7 @@
 | WB-06 | 跨 seller_id 一次性复制到独立账号级 OwnProduct | 已部署待业务验收 | #358 原回执核实与 #369 会话退出恢复仅合并待验，生产 Worker 不变。#265（e1d192e2）D3.5A–F/D3.6–8 隔离验收与独立复审通过；QA-only WebView2 T0–T10 PASS（非默认沙箱正式原生），107/107 PG17、0 SKIP，100 行 81.74s/Family 75.58s ≤90s，单件等待 P95 增量 200.864ms ≤210ms（非端到端）。#274 中文错误指引与未知读回、重授权新批次已合并。#283 E1 控制/撤权/安全续接已合并，专项 50737934451 PASS；原生端到端仍 NOT RUN（负责人调整本次发布门禁，改实际使用验收），签名 smoke 不替代业务验收。#305 首次契约及同 digest/白名单检查已合并，随 Beta.4 部署且限 ZYC 受控试点；0043/0048/0049 applied。不得扩大白名单、开启其他 Worker、触发真实刊登。真实复制/图片与批量业务验收 NOT RUN，按现役允许范围先单件入库，独立核对入库来源与人工内容。见[WB-06E 门禁](../architecture/WB-06E-PRODUCTION-RELEASE-PLAN.md) | [#265](https://github.com/Fan6512/una-seller/pull/265) · [#265 main CI](https://github.com/Fan6512/una-seller/actions/runs/49465337427) · [#274](https://github.com/Fan6512/una-seller/pull/274) · [#283](https://github.com/Fan6512/una-seller/pull/283) · [E1 专项](https://github.com/Fan6512/una-seller/actions/runs/50737934451) · [#283 main CI](https://github.com/Fan6512/una-seller/actions/runs/50745519185) · [#305](https://github.com/Fan6512/una-seller/pull/305) · [精确 CI](https://github.com/Fan6512/una-seller/actions/runs/51099175392) · [#305 main CI](https://github.com/Fan6512/una-seller/actions/runs/51101402576) · [#369](https://github.com/Fan6512/una-seller/pull/369) |
 | IMG-01 | Mercado Libre 官方图片上传与 Picture ID 管理 | 暂缓 / 依赖阻塞 | 等 CBT-02 可销售商品、合法素材、正式存储决策及单独官方写入授权 | — |
 | IMG-01A | 图片资产模型、不可变版本、用户隔离与引用管理 | 已合并待验收 | #197 最小模型与隔离 PG17 验收通过；0038–0041 随 Beta.3 迁移 applied。生产正式 S3 接入及图片业务仍待独立验收，不因 Schema applied 推断已启用 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
-| IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 适配器/MinIO 隔离验证通过；正式厂商/区域选择和生产接入按负责人决定暂缓 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
+| IMG-01B | 通用 S3 私有存储适配器与短期签名读取 | 已合并待验收 | 已选[腾讯云 COS](../architecture/IMG-01AB-INDEPENDENT-ORIGINALS.md)。通用适配器已通过 MinIO 隔离验证，[#404](https://github.com/Fan6512/una-seller/pull/404) 已完成隔离回归及真实桶单图防覆盖、私有访问和签名读取验证，原生预览待验。图片墙与用量优化见 [#405](https://github.com/Fan6512/una-seller/pull/405)，尚未合并 | [#197](https://github.com/Fan6512/una-seller/pull/197) |
 | IMG-01C | 用户内 SHA-256 秒传、上传确认与缩略图 | 已合并待验收 | 依赖 A/B；先实现实际字节校验、并发防重和未确认对象隔离；#320 e53760f5 已合并：owner/hash 验证已提交原图引用，实际字节校验、孤儿/跨 owner 拒绝、并发有界；本地 PNG 缩略图函数 max edge 240、保留原图，非持久派生/客户端缓存。PG17/MinIO 与 Media Race 隔离 CI PASS；#323 复制商品图库接线见 IMG-01D。真实存储、原生和部署 NOT RUN | [#320](https://github.com/Fan6512/una-seller/pull/320) · [CI 51345387377](https://github.com/Fan6512/una-seller/actions/runs/51345387377) · [CI 51349286205](https://github.com/Fan6512/una-seller/actions/runs/51349286205) |
 | IMG-01D | 采集箱/产品箱异步图片持久化 | 已合并待验收 | 依赖 A/B/C；WB-06 必要原图任务不等于完整采集箱上传体系；#323 8e828654 已合并，仅复制商品图库本地显式上传：digest 命中不发送字节，未命中确认后 CAS 附着，未知不重发、重复组 no-op；Chromium 场景通过。通用采集/产品箱异步持久队列、关闭重启前未附着文件恢复、真实存储/原生及上线仍 NOT RUN | [#323](https://github.com/Fan6512/una-seller/pull/323) · [CI 51371686731](https://github.com/Fan6512/una-seller/actions/runs/51371686731) · [CI 51374789128](https://github.com/Fan6512/una-seller/actions/runs/51374789128) |
 | IMG-01E | 无引用资产与异常上传清理 | 待开发 | 依赖 A–D；按真实引用关系、保留期和并发保护设计，生产清理另行批准 | — |
@@ -330,7 +362,7 @@
 | Schema / 四开关 | 0038–0049 Beta.3 applied，0050 Beta.4 applied，0051 #308 与 0052 #302 Beta.5 applied；0053 #318、0054 #319、0055/0056 #327、0057 #331 及 0058–0072 见 §1.1；不将迁移等同功能启用 | 先核对 0053–0072 实际差异，获批后仅迁移缺项 并升级后端/客户端，实际核对四开关、owner 隔离、未派发与 UNKNOWN、在途/历史保留及独立导入草稿去重 |
 | 商品复制 | #265/#283/#305 代码与契约已纳入 Beta.4，ZYC 白名单试点受控开放，不扩范围；真实业务 NOT RUN | 先验真实单件复制到产品库，不自动刊登；实际批量、图片、正式扩面各自批准；不放宽 100 行/Family ≤90s、单件等待增量 ≤210ms 隔离硬门槛 |
 | 图片 Worker | `UNA_SELLER_COPY_IMAGE_WORKER_ENABLED` 默认关闭，正式图片 Worker 及真实图片任务未验 | 必要图片 ready 闭环、存储 profile 一致性、限流/容量保护和单独授权 |
-| 对象存储 | 通用 S3 适配器及 MinIO 隔离验证已完成；正式厂商/区域与生产接入暂缓 | 恢复时重新核对成本、网络、性能、数据位置、私有桶和回滚；不默认选 COS/R2/七牛 |
+| 对象存储 | 图片管理已选腾讯云 COS 北京桶，单图实测通过 | 追加云端验收、历史图片迁移和生产启用分别授权。保留旧资产读取、桶策略与真实客户端验收门槛 |
 | Webhook / 售后 | orders/shipments/claims 原有自然链路保留；Beta.4 本地 `marketplace_messages` 接收主题与显式打开方案按回执配置，官方订阅未核实、未读提示/真实会话 NOT RUN；其他新主题及阶段4调度未授权启用。历史读取改变未读事故保留 | 新主题分别确认官方订阅、处理器、权限、幂等和回滚；后台仅索引提示，用户明确确认才读正文；回复、索赔、资金动作与真实写入另批 |
 | 官方写入 | 图片上传、商品创建/更新、客服回复、纠纷动作、订阅修改和付费 Provider 调用均未获本文件授权 | 每项操作独立批准，完成读回/防重/未知结果处理，不借 CI 或部署绕过 |
 | 桌面发布 | Beta.3/4/5 正式签名构建 PASS，固定 tag / 制品保持不变；Beta.4 签名 [run](https://github.com/Fan6512/una-seller/actions/runs/51116923079) SUCCESS，Release draft，未正式发布、未 OTA。#223 旧包实机确认不替代新版本；新版本原生安装/使用 NOT RUN，负责人将发布前同源 Windows GUI 与旧客户端兼容改为自行升级后业务验收 | 前后端版本与 hash 对齐，按实际使用记录缺口、独立验证财务/资产与敏感动作，正式发布和 OTA 单独批准；macOS 另验 |
