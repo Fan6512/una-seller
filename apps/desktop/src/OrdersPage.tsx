@@ -12,14 +12,15 @@ import {
   shouldApplyOrderRefresh, shouldStopLogisticsBatch, displayOrderStatus, orderBusinessStatus, orderStatusLabel, orderVariationText, shipmentStatusLabel,
   type OrderPage, type OrderProgress, type OrderRecord, type OrderReview, type OrderScope, type OrderSyncState,
 } from "./orders";
-import { loadPurchase, savePurchase, type OrderPurchase } from "./orderPurchases";
+import { emptySourcing, loadPurchase, savePurchase, type OrderPurchase, type ManualSourcing } from "./orderPurchases";
 import OrderProfitCard from "./OrderProfitCard";
 import TranslatedOrderTitle, { useOrderTitleTranslations } from "./TranslatedOrderTitle";
 import { useOperationFeedback } from "./operationFeedbackContext";
 import { DesktopToolbarScope, toolbarStoreLabel } from "./DesktopToolbar";
-import { Button, Select } from "./ui";
+import { Button, Checkbox, Input, Select } from "./ui";
 import { storeDisplayName } from "./storeDisplayName";
 import { SITE_NAMES, logisticLabel, marketplaceScopeLabel } from "./marketplaceLabels";
+import OrderEvidence from "./OrderEvidence";
 import OrderPurchaseProductDialog,{type OrderProductSelection} from "./OrderPurchaseProductDialog";
 import {copyVerifiedOrderImage,copyOrderText,trustedOrderImage,verifiedOriginalDimensions} from "./orderImageClipboard";
 import "./orders.css";
@@ -355,6 +356,14 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const [warehouseOptions, setWarehouseOptions] = useState<string[]>([]);
   const [purchaseTracking, setPurchaseTracking] = useState("");
   const [purchaseBusy, setPurchaseBusy] = useState(false);
+  const [purchaseLines, setPurchaseLines] = useState<OrderRecord["order_items"]>([]);
+  const [savedSourcing, setSavedSourcing] = useState<ManualSourcing>();
+  const [sourcing, setSourcing] = useState(emptySourcing);
+  const pendingSource = !purchase && !purchaseNumber.trim() && !purchaseTracking.trim() && !purchaseCost.trim() &&
+    !warehouseAddress.trim() && !sourcing.freight_cny.trim() && !!(sourcing.supplier.trim() || sourcing.offer_url.trim());
+  const [purchaseReady, setPurchaseReady] = useState(false);
+  const sourcingDisabled = !purchaseReady || purchaseBusy || manualProtected(purchaseRowScope ?? scope) ||
+    (!!purchase && !purchase.purchase_order_id && !trackingEnabled);
   const [refreshingOrder, setRefreshingOrder] = useState(false);
   const [purchaseError, setPurchaseError] = useState("");
   const [purchaseMessage, setPurchaseMessage] = useState("");
@@ -372,7 +381,8 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
 
   const reviewAbort = useRef<AbortController | null>(null);
   const purchaseRequest = useRef<AbortController | null>(null);
-  const [purchaseReady, setPurchaseReady] = useState(false);
+  const [hxyEnabled, setHxyEnabled] = useState(false);
+  const [buyerEnabled, setBuyerEnabled] = useState(false);
   const [purchaseReload, setPurchaseReload] = useState(0);
   const [clockNow, setClockNow] = useState(() => Date.now());
 
@@ -415,7 +425,7 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     if (purchaseReady && (purchaseNumber !== (purchase?.purchase_order_id ?? "") ||
         purchaseCost !== (purchase?.cost_cny ?? "") ||
         warehouseAddress !== (purchase?.warehouse_address ?? "") ||
-        purchaseTracking !== (purchase?.purchase_tracking_number ?? "")) &&
+        purchaseTracking !== (purchase?.purchase_tracking_number ?? "") || (savedSourcing && sourcing !== savedSourcing)) &&
         !await ask("采购信息尚未保存，确定关闭采购窗口吗？", "放弃采购修改", true)) return;
     setPurchaseSelectedId("");
     setPurchaseRowScope(null);
@@ -574,14 +584,24 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
     setPurchaseCost("");
     setWarehouseAddress("");
     setPurchaseTracking("");
+    setPurchaseLines([]);
+    setSourcing(emptySourcing);
+    setSavedSourcing(undefined);
     setWarehouseOptions([]);
     setPurchaseError("");
     setPurchaseMessage("");
     const target = purchaseRowScope ?? scope;
     if (!target || !purchaseSelectedId) return () => controller.abort();
-    void loadPurchase(target, purchaseSelectedId, controller.signal).then((value) => {
+    void Promise.all([loadPurchase(target, purchaseSelectedId, controller.signal),
+      getOrder(target, purchaseSelectedId, controller.signal)]).then(([value, order]) => {
       if (controller.signal.aborted) return;
+      if (order.order_id !== purchaseSelectedId) throw new Error("采购订单身份不一致，请重新读取");
+      setPurchaseLines(order.order_items);
+      setSavedSourcing(value.sourcing);
+      setSourcing(value.sourcing ?? emptySourcing);
       setTrackingEnabled(value.tracking_purchase_enabled===true && !value.purchase?.purchase_order_id);
+      setHxyEnabled(value.hxy_enabled === true);
+      setBuyerEnabled(value.buyer_read_enabled === true);
       setPurchase(value.purchase);
       setPurchaseNumber(value.purchase?.purchase_order_id ?? "");
       setPurchaseCost(value.purchase?.cost_cny ?? "");
@@ -647,20 +667,17 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
   const savePurchaseInfo = async () => {
     const signal = purchaseRequest.current?.signal;
     const target = purchaseRowScope ?? scope;
-    if (!target || manualProtected(target) || !purchaseSelectedId || !purchaseReady || purchaseBusy || (!purchaseNumber && !trackingEnabled) || !signal) return;
+    if (!target || manualProtected(target) || !purchaseSelectedId || !purchaseReady || purchaseBusy || (!pendingSource && !purchaseNumber && !trackingEnabled) || !signal) return;
     setPurchaseBusy(true);
     setPurchaseError("");
     setPurchaseMessage("");
     try {
       const result = await savePurchase(target, purchaseSelectedId, purchaseNumber.trim(), purchaseCost.trim(),
-        purchase?.updated_at ?? null, signal, warehouseAddress.trim(), purchaseTracking.trim());
+        purchase?.updated_at ?? null, signal, warehouseAddress.trim(), purchaseTracking.trim(),
+        savedSourcing && { ...sourcing, supplier: sourcing.supplier.trim(), offer_url: sourcing.offer_url.trim(),
+          freight_cny: sourcing.freight_cny.trim() });
       if (signal.aborted) return;
-      setPurchase(result);
-      setPurchaseNumber(result.purchase_order_id);
-      setPurchaseCost(result.cost_cny ?? "");
-      setWarehouseAddress(result.warehouse_address ?? "");
-      setPurchaseTracking(result.purchase_tracking_number ?? "");
-      setNotice("采购关联已保存，金额为人工录入；未自动推送至货代仓。");
+      setNotice(result ? "采购关联已保存，金额为人工录入；未自动推送至货代仓。" : "采购来源已保存，订单仍待采购。");
       setPurchaseSelectedId("");
       loadRows();
     } catch (error) {
@@ -1445,8 +1462,35 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
             {purchase && <p className="orders-muted">{!purchase.purchase_order_id && !trackingEnabled
               ? "当前订单不再符合单行运单录入条件，原采购信息只读，请核对订单明细。"
               : "已保存的采购方式不能切换，避免重复计算成本。"}</p>}
+            {!purchaseReady && !purchaseError && <p role="status">正在读取整单采购资料…</p>}
+            {purchaseReady && <p className="orders-muted">整单采购 · {purchase ? savedSourcing?.dispatched ? "厂家已发货（人工确认）" : "已采购" : "待采购"}</p>}
+            {purchaseLines.map((line, index) => <div className="orders-line-item" key={index}>
+              <ProductThumbnail src={line.purchase_product?.pictures?.find(trustedOrderImage) ?? line.image_url}
+                title={line.title} onNotice={setNotice} />
+              <div className="orders-line-content">
+                <strong>{line.title || line.item_id}</strong>
+                <small>SKU {line.purchase_product?.sku || "未核实"} · {orderVariationText(line) || "规格未提供"}</small>
+              </div>
+              <span>采购 {line.quantity} 件</span>
+            </div>)}
             <div className="orders-purchase-form">
-              <label>货代仓收货地址
+              {savedSourcing && <>
+                <label>1688 商品链接（仅保存商品地址）
+                  <Input aria-label="1688 商品链接" type="url" maxLength={2048} disabled={sourcingDisabled}
+                    placeholder="https://detail.1688.com/offer/…" value={sourcing.offer_url}
+                    onChange={event => setSourcing({ ...sourcing, offer_url: event.target.value })} />
+                </label>
+                <label>供应商
+                  <Input aria-label="供应商" maxLength={120} disabled={sourcingDisabled} value={sourcing.supplier}
+                    onChange={event => setSourcing({ ...sourcing, supplier: event.target.value })} />
+                </label>
+                <label>其中，国内运费 CNY
+                  <Input aria-label="国内运费" maxLength={15} inputMode="decimal" disabled={sourcingDisabled}
+                    placeholder="未知留空" value={sourcing.freight_cny}
+                    onChange={event => setSourcing({ ...sourcing, freight_cny: event.target.value })} />
+                </label>
+              </>}
+              <label className="orders-warehouse">货代仓收货地址
                 <select aria-label="货代仓地址选择" disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   value={warehouseOptions.includes(warehouseAddress) ? warehouseAddress : warehouseAddress ? "custom" : ""}
                   onChange={(event) => setWarehouseAddress(event.target.value === "custom" ? "" : event.target.value)}>
@@ -1463,28 +1507,39 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
                 <input type="text" inputMode="numeric" maxLength={40}
                   placeholder="填写实际采购单号" aria-label="1688 采购订单号"
                   value={purchaseNumber} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id)}
-                  onChange={(event) => setPurchaseNumber(event.target.value)} />
+                  onChange={(event) => {
+                    setPurchaseNumber(event.target.value);
+                    if (sourcing.dispatched) setSourcing({ ...sourcing, dispatched: false });
+                  }} />
               </label>
-              <label>采购总价 CNY{trackingEnabled && !purchaseNumber ? "（必填）" : "（可选）"}
+              <label>实际采购总价 CNY（含国内运费）{trackingEnabled && !purchaseNumber && !pendingSource ? "（必填）" : "（可选）"}
                 <input type="text" inputMode="decimal" maxLength={20}
                   placeholder="例如 16.50" aria-label="人民币采购总金额"
                   value={purchaseCost} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
                   onChange={(event) => setPurchaseCost(event.target.value)} />
               </label>
-              <label>国内采购快递单号{trackingEnabled && !purchaseNumber ? "（必填）" : "（可选）"}
+              <label>国内采购快递单号{trackingEnabled && !purchaseNumber && !pendingSource ? "（必填）" : "（可选）"}
                 <input type="text" maxLength={80} aria-label="国内采购运单号"
                   placeholder="厂家发货后填写实际快递单号"
                   value={purchaseTracking} disabled={!purchaseReady || purchaseBusy || (!!purchase && !purchase.purchase_order_id && !trackingEnabled)}
-                  onChange={(event) => setPurchaseTracking(event.target.value)} />
+                  onChange={(event) => {
+                    setPurchaseTracking(event.target.value);
+                    if (sourcing.dispatched) setSourcing({ ...sourcing, dispatched: false });
+                  }} />
               </label>
+              {savedSourcing && <div><Checkbox label="已核实厂家发货（仅国内物流）"
+                checked={sourcing.dispatched} disabled={sourcingDisabled || !purchaseTracking.trim()}
+                onChange={event => setSourcing({ ...sourcing, dispatched: event.target.checked })} /></div>}
               {purchaseError && <p className="orders-alert" role="alert">{purchaseError}</p>}
               {purchaseMessage && <p className="orders-purchase-success" role="status">{purchaseMessage}</p>}
               {purchase && <p className="orders-purchase-state">已关联：{purchase.purchase_order_id || purchase.purchase_tracking_number}
                 {purchase.cost_cny !== null ? " · ¥" + purchase.cost_cny : " · 金额待补"}</p>}
+              {purchaseReady && purchase && (purchaseRowScope ?? scope) && !purchaseBusy &&
+                <OrderEvidence key={purchase.updated_at} scope={(purchaseRowScope ?? scope)!} saved={purchase} enabled={buyerEnabled} hxy={hxyEnabled} />}
               <div className="orders-purchase-actions">
                 <button type="button" className="orders-main-button"
-                  disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || (trackingEnabled && !purchaseNumber ? !purchaseTracking.trim() || !purchaseCost.trim() : !/^\d{8,40}$/.test(purchaseNumber))}
-                  onClick={() => void savePurchaseInfo()}>{purchaseBusy ? "保存中…" : "保存采购关联"}</button>
+                  disabled={manualProtected(purchaseRowScope ?? scope) || !purchaseReady || purchaseBusy || (!pendingSource && (trackingEnabled && !purchaseNumber ? !purchaseTracking.trim() || !purchaseCost.trim() : !/^\d{8,40}$/.test(purchaseNumber)))}
+                  onClick={() => void savePurchaseInfo()}>{purchaseBusy ? "保存中…" : pendingSource ? "保存采购来源" : "保存采购关联"}</button>
                 {!purchaseReady && purchaseError && <button type="button"
                   onClick={() => setPurchaseReload((n) => n + 1)}>重新读取采购关联</button>}
                 <button type="button" disabled={purchaseBusy} onClick={closePurchase}>取消</button>
@@ -1493,7 +1548,11 @@ function ScopedOrders({ scope, scopeKey, store, stores, storeError, statusFilter
           </div>
         </dialog>
       </>}
-      {productSelection&&visible&&<OrderPurchaseProductDialog selection={productSelection} onClose={()=>setProductSelection(null)} onNotice={setNotice}/>}
+      {productSelection&&visible&&<OrderPurchaseProductDialog selection={productSelection}
+        onPurchase={!stores.some(row=>row.id===productSelection.scope.storeId)||manualProtected(productSelection.scope)?undefined:()=>{
+          setProductSelection(null);
+          openPurchase(productSelection.orderId,productSelection.scope);
+        }} onClose={()=>setProductSelection(null)} onNotice={setNotice}/>}
     </div>
   );
 }

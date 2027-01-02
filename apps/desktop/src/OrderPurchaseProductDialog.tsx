@@ -10,7 +10,8 @@ function sameOrderLine(a:OrderLine,b:OrderLine){
   return a.item_id===b.item_id&&(a.variation_id??"")===(b.variation_id??"")&&
     (!a.element_id||a.element_id===b.element_id);
 }
-export default function OrderPurchaseProductDialog({selection,onClose,onNotice}:{
+export default function OrderPurchaseProductDialog({selection,onClose,onNotice,onPurchase}:{
+  onPurchase?:()=>void;
   selection:OrderProductSelection;onClose:()=>void;onNotice:(text:string)=>void
 }){
   const [line,setLine]=useState<OrderLine|null>(null);
@@ -78,6 +79,10 @@ export default function OrderPurchaseProductDialog({selection,onClose,onNotice}:
       </div>
     </div>}
     {notice&&<p role="status">{notice}</p>}
-    <p className="order-purchase-muted">仅查看资料，不修改平台刊登或订单。</p>
+    {line&&<div className="order-purchase-image-actions">
+      <Button onClick={()=>void copy([product?.title||line.title,line.item_id,product?.sku,orderVariationText(line),line.quantity+" 件"].filter(Boolean).join("\n"))}>复制采购资料</Button>
+      <Button disabled={!onPurchase} onClick={onPurchase}>关联整单采购</Button>
+    </div>}
+    <p className="order-purchase-muted">采购总价按整笔订单记录。打开表单不会下单或推送货代。</p>
   </Dialog></div>;
 }

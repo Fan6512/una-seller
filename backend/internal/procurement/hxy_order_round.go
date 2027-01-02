@@ -8,8 +8,9 @@ import (
 	"time"
 )
 
-// Isolated candidate. No resolver, HTTP transport, credential, route, or publisher
-// is implemented. Only synthetic fixtures call this package-private protocol.
+// Isolated candidate. No production resolver, credential, route, or publisher
+// is implemented. The separate signed transport requires a stored-page permit;
+// only synthetic fixtures call these package-private protocols.
 type hxyCoreStore struct {
 	owner, store, parentSeller, childSeller, site, logistic string
 }
@@ -92,7 +93,8 @@ func newHXYOrderRound(approved hxyOrderEvidence) (*hxyOrderRound, error) {
 type hxyOrderResolve func(context.Context) (hxyOrderEvidence, error)
 
 // One invocation = one response, no redirects or retries. Context covers header,
-// stream read and closure. There is deliberately no URL or HTTP implementation.
+// stream read and closure. The signed reader additionally requires the one-shot
+// stored-page permit; the in-memory round alone cannot dispatch it.
 type hxyOrderReadOne func(context.Context, hxyOrderRequest) (int, io.ReadCloser, error)
 
 var errHXYOrderReadStopped = errors.New("HXY order read stopped without a confirmed result")
