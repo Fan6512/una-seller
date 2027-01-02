@@ -246,7 +246,7 @@ func TestAICopyOwnedProductGenerationAndSaveReadback(t *testing.T) {
 	fields := collections.ListingFields{
 		Titles: collections.LocalizedTitles{English: "Saved glass cup"},
 		Brand:  "Original Brand", Model: "A12", SellerSKU: "CUP-A12", CategoryID: "CBT1",
-		WeightG: "120", LengthCM: "5.5", BulletPoints: []string{"Glass body", "note@example.com"},
+		WeightG: "120", LengthCM: "5.5", BulletPoints: []string{"Unique reference selling point", "Glass body", "note@example.com"},
 		Attributes: []collections.ListingAttribute{{Name: "Material", Value: "glass"}},
 		CategoryAttributes: &[]collections.ListingCategoryAttribute{
 			{CategoryID: "CBT1", ID: "CAPACITY", Value: "250", UnitID: "mL"},
@@ -316,6 +316,9 @@ func TestAICopyOwnedProductGenerationAndSaveReadback(t *testing.T) {
 			if !strings.Contains(facts, required) {
 				t.Errorf("AI omitted saved fact %q", required)
 			}
+		}
+		if strings.Count(facts, "Unique reference selling point") != 1 {
+			t.Error("AI reference selling point must appear exactly once in saved facts")
 		}
 		switch prompt {
 		case aiCopyTitlesPrompt:
@@ -460,6 +463,10 @@ func TestAICopyOwnedProductGenerationAndSaveReadback(t *testing.T) {
 	allowNext()
 	if w := call(ctx, handler, "POST", genPath, ownInput, origin, access); w.Code != 200 {
 		t.Fatalf("own product generation status=%d", w.Code)
+	}
+	allowNext()
+	if w := call(ctx, handler, "POST", genPath, strings.Replace(ownInput, "titles", "english", 1), origin, access); w.Code != 200 {
+		t.Fatalf("own product English generation status=%d", w.Code)
 	}
 	ownPath := "/api/v1/products/" + own.ID
 	if after, err := store.GetOwnProduct(ctx, owner, own.ID); err != nil || after.Revision != own.Revision ||

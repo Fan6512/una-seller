@@ -81,6 +81,34 @@ func TestCollectedSourceMaterialsPG17(t *testing.T) {
 		t.Fatalf("other owner read: %v", err)
 	}
 
+	fresh := save(owner, "B111119855", `,"description":"Captured plain text","bullet_points":["One","Two","Three","Four","Five","Six"]`)
+	longTitle := strings.Repeat("a", 75)
+	if _, err = store.DB.Exec(ctx, "UPDATE app.source_products SET title=$1 WHERE id=$2 AND owner_user_id=$3", longTitle, fresh.ID, owner); err != nil {
+		t.Fatal(err)
+	}
+	freshOwn := promote(fresh, 0)
+	if freshOwn.ListingFields.Titles.English != longTitle || freshOwn.ListingFields.Descriptions == nil ||
+		freshOwn.ListingFields.Descriptions.English != "Captured plain text" || len(freshOwn.ListingFields.BulletPoints) != 6 {
+		t.Fatal("first promotion did not preserve complete eligible draft text")
+	}
+	clearSource := save(owner, "B111119856", `,"description":"Source description","bullet_points":["Point"]`)
+	clearFields := collections.ListingFields{Descriptions: &collections.LocalizedDescriptions{}, BulletPoints: []string{}}
+	clearDraft, err := store.SaveWorkingDraft(ctx, owner, clearSource.ID, collections.WorkingDraftInput{Title: "Source title", Description: "Source description", ListingFields: &clearFields})
+	if err != nil {
+		t.Fatal(err)
+	}
+	clearOwn := promote(clearSource, clearDraft.Revision)
+	if clearOwn.ListingFields.Titles.Preferred() != "" || clearOwn.ListingFields.Descriptions == nil ||
+		clearOwn.ListingFields.Descriptions.English != "" || len(clearOwn.ListingFields.BulletPoints) != 0 {
+		t.Fatal("explicit empty working copy overwritten")
+	}
+	invalid := save(owner, "B111119857", `,"description":"<b>raw markup</b>","bullet_points":["valid point","<b>invalid point</b>"]`)
+	invalidOwn := promote(invalid, 0)
+	if invalidOwn.ListingFields.Descriptions != nil || len(invalidOwn.ListingFields.BulletPoints) != 0 ||
+		invalidOwn.CollectedSourceMaterials == nil || len(invalidOwn.CollectedSourceMaterials.BulletPoints) != 2 {
+		t.Fatal("invalid source was truncated, accepted, or lost")
+	}
+
 	legacySrc := save(owner, "B111119852", `,"description":"Legacy current source","bullet_points":["Current point"]`)
 	legacy := promote(legacySrc, 0)
 	if _, err = store.DB.Exec(ctx, "UPDATE app.own_products SET collected_source_materials=NULL,description='Merchant-edited legacy' WHERE id=$1 AND owner_user_id=$2", legacy.ID, owner); err != nil {

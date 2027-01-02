@@ -370,6 +370,9 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 	if err = json.Unmarshal(listingPayload, &pricingFields); err != nil {
 		return OwnProduct{}, false, err
 	}
+	if err = seedCollectedListingCopy(&pricingFields, listingPayload, platform, site, title, description, bullets, revision, draftTitle, draftDescription); err != nil {
+		return OwnProduct{}, false, err
+	}
 	pricingFields, err = priceListingWithSettings(ctx, tx, owner, pricingFields, pricingFields, false)
 	if err != nil {
 		return OwnProduct{}, false, err
