@@ -1175,7 +1175,12 @@ try {
   assert(productKey("F1",document.activeElement).defaultPrevented&&editorTab("basic").getAttribute("aria-selected")==="true"&&document.activeElement===editorTab("basic"),"F1 did not reopen/focus basic");
   title.focus();
   assert(!productKey("Tab").defaultPrevented&&!productKey("Tab",title,{shiftKey:true}).defaultPrevented,"native focus traversal intercepted");
-  assert(!productKey("F6").defaultPrevented,"hidden platform-auto translation intercepted");
+  const aiBeforeHidden=aiRequest;
+  assert(productKey("F6").defaultPrevented&&aiRequest===aiBeforeHidden,"hidden translation invoked or browser default escaped");
+  assert(!productKey("F4").defaultPrevented&&!productKey("F5",title,{ctrlKey:true}).defaultPrevented,"unassigned/modifier shortcuts intercepted");
+  const externalInput=document.createElement("input");document.body.append(externalInput);
+  assert(!productKey("F5",externalInput).defaultPrevented&&writes===0,"shortcut escaped active product detail");
+  externalInput.remove();
   const saveBar=pane.querySelector(".workbench-save-bar");
   assert(getComputedStyle(saveBar).position==="sticky","save bar not sticky");
   title.focus();
@@ -1185,17 +1190,21 @@ try {
   const nestedInput=document.createElement("input");nested.append(nestedInput);title.parentElement.append(nested);
   const modalKey=new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true});
   flushSync(()=>nestedInput.dispatchEvent(modalKey));
-  assert(!productKey("F5",nestedInput).defaultPrevented&&writes===0,"F5 invaded nested modal");
+  assert(productKey("F5",nestedInput).defaultPrevented&&writes===0,"nested product modal allowed browser refresh or save");
   nested.remove();
   assert(modalKey.defaultPrevented&&writes===0,"nested dialog shortcut invoked browser save or draft save");
-  assert(!productKey("F5",title,{isComposing:true}).defaultPrevented&&writes===0,"IME F5 submitted");
+  assert(productKey("F5",title,{isComposing:true}).defaultPrevented&&writes===0,"IME F5 dispatched or refreshed");
+  input(title,"X".repeat(501));
+  assert(saveBar.querySelector("button").disabled&&productKey("F5").defaultPrevented&&writes===0,"invalid dirty draft allowed F5 refresh or save");
+  input(title,"Edited fixture product");
+  assert(productKey("F5",title,{repeat:true}).defaultPrevented&&writes===0,"eligible repeat dispatched or refreshed");
   assert(saveBar.querySelector("kbd").textContent==="F5"&&productKey("F5").defaultPrevented,"F5 hint or save action missing");
   await loaded(".workspace-feedback","已保存到产品箱");
   assert(writes===1&&savedBody.expected_revision===7&&savedBody.title==="Edited fixture product"&&
     savedBody.description==="historical source text"&&savedBody.listing_fields.model==="Legacy Model"&&publishCalls===0,
     "shortcut did not preserve CAS, historical fields or save-only semantics");
   flushSync(()=>title.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true,repeat:true})));
-  assert(writes===1&&!productKey("F5",title,{repeat:true}).defaultPrevented,"disabled/repeat shortcut submitted or intercepted");
+  assert(writes===1&&productKey("F5",title,{repeat:true}).defaultPrevented&&productKey("F5").defaultPrevented,"disabled/repeat shortcut submitted or allowed browser refresh");
   const note=Array.from(pane.querySelectorAll(".working-draft label")).find(label=>label.textContent.startsWith("内部整理备注")).querySelector("textarea");
   input(note,"Existing Ctrl-save fixture");
   flushSync(()=>note.dispatchEvent(new KeyboardEvent("keydown",{key:"s",ctrlKey:true,bubbles:true,cancelable:true})));
@@ -1223,7 +1232,7 @@ try {
   const translatedDescription=()=>document.querySelector(".working-draft textarea[placeholder='填写纯文本商品描述']");
   input(translatedDescription(),"Unsaved English fixture");
   aiRequest=null; aiMode="success";
-  assert(translationButton().disabled&&!productKey("F6",translatedDescription()).defaultPrevented&&!aiRequest,"F6 ignored save-first");
+  assert(translationButton().disabled&&productKey("F6",translatedDescription()).defaultPrevented&&!aiRequest,"F6 ignored save-first");
   input(translatedDescription(),"Saved English fixture");
   await waitFor(()=>!translationButton().disabled,"saved English restored");
   const translationKey=new KeyboardEvent("keydown",{key:"F6",bubbles:true,cancelable:true});

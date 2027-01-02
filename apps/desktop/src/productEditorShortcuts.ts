@@ -25,22 +25,19 @@ export function saveProductShortcuts(owner:string,shortcuts:ProductShortcuts){
   localStorage.setItem(preferenceKey(owner),JSON.stringify(shortcuts));
 }
 
-// Only the focused OwnProducts detail can invoke a real, visible enabled control.
-// Native Tab, modifier shortcuts, overlays and composition are untouched.
-export function handleProductShortcut(event:KeyboardEvent<HTMLElement>,shortcuts:ProductShortcuts,locked:boolean,held:Set<string>){
-  if(event.defaultPrevented||event.nativeEvent.isComposing||event.keyCode===229||
-    event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
+// Consume assigned bare F-keys inside the focused product detail even if
+// the operation is unavailable, so browser defaults cannot discard a draft.
+// Only eligible real controls can dispatch; native Tab and modifiers are untouched.
+export function handleProductShortcut(event:KeyboardEvent<HTMLElement>,shortcuts:ProductShortcuts,locked:boolean){
+  if(event.defaultPrevented||event.ctrlKey||event.metaKey||event.altKey||event.shiftKey)return;
   const action=shortcutActions.find(action=>shortcuts[action]===event.key);
-  if(!action||!(event.target instanceof Element)||!event.currentTarget.contains(event.target)||
+  if(!action||!(event.target instanceof Element)||!event.currentTarget.contains(event.target))return;
+  event.preventDefault();
+  if(locked||event.repeat||event.nativeEvent.isComposing||event.keyCode===229||
     event.target.closest("dialog,[role=dialog],[hidden],[inert]")||
     Array.from(document.querySelectorAll("dialog[open],[role=dialog][aria-modal=true]")).some(node=>node.getClientRects().length))return;
-  if(event.repeat&&held.has(event.key)){event.preventDefault();return;}
-  if(locked)return;
   const button=event.currentTarget.querySelector<HTMLButtonElement>(`button[data-product-shortcut="${action}"]`);
   if(!button||button.disabled||button.closest("[hidden],[inert]")||!button.getClientRects().length)return;
-  event.preventDefault();
-  if(event.repeat)return;
-  held.add(event.key);
   button.click();
   if(action==="basic"||action==="images"||action==="variants")button.focus({preventScroll:true});
 }

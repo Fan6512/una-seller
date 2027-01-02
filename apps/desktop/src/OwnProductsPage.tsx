@@ -48,7 +48,6 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
   const [query,setQuery]=useState("");
   const shortcutOwner=useContext(PublicationOwner);
   const productShortcuts=useMemo(()=>readProductShortcuts(shortcutOwner),[shortcutOwner]);
-  const heldShortcuts=useRef(new Set<string>());
   const [queryDraft,setQueryDraft]=useState("");
   const [composing,setComposing]=useState(false);
   const [datePreset,setDatePreset]=useState<OwnProductDatePreset>("all");
@@ -364,9 +363,7 @@ export default function OwnProductsPage({ recovery, onViewRecords, onDirtyChange
         :!product?<div className="empty-state">选择商品查看与编辑</div>
         :product.archived?<div className="empty-state"><h2>此商品已移入回收站</h2><p>{product.title} · 产品编号 {product.product_number}</p><button disabled={!mayMove} onClick={()=>void moveProducts([product],false)}>恢复原商品</button></div>
         :<div className="product-detail own-product-editor"
-          onKeyDown={event=>handleProductShortcut(event,productShortcuts,Boolean(editorLocked)||authLifetime().aborted,heldShortcuts.current)}
-          onKeyUp={event=>heldShortcuts.current.delete(event.key)}
-          onBlur={event=>{if(!(event.relatedTarget instanceof Node)||!event.currentTarget.contains(event.relatedTarget))heldShortcuts.current.clear();}}>
+          onKeyDown={event=>handleProductShortcut(event,productShortcuts,Boolean(editorLocked)||authLifetime().aborted)}>
           <div className="detail-toolbar"><span className="detail-eyebrow">产品箱 · 独立商品草稿 {product.product_number&&" · "+product.product_number}</span>
             {product.product_number&&<button type="button" disabled={lifecycleLocked} onClick={()=>{if(!listAction())return;void (navigator.clipboard?.writeText(product.product_number!)??Promise.reject()).then(()=>setArchiveMessage("已复制产品编号"),()=>setArchiveMessage("请手动复制产品编号："+product.product_number));}}>复制编号</button>}
             {!recovery&&product.product_number&&<button type="button" disabled={!mayMove} onClick={()=>void moveProducts([product],true)}>移入回收站</button>}
