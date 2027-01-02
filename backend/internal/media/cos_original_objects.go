@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	cos "github.com/tencentyun/cos-go-sdk-v5"
 )
 
@@ -34,12 +35,30 @@ var emptyCOSVersion = regexp.MustCompile(`^\s*(<Status>\s*</Status>|<Status\s*/>
 var cosPreviewOrigin = regexp.MustCompile(`^https://([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$`)
 var cosBucket = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*-[1-9][0-9]+$`)
 
-func NewCOSAssetService(db AssetDB, c COSConfig) (*AssetService, error) {
-	return newCOSAssetService(db, c, http.DefaultTransport)
+func NewCOSAssetService(db *pgxpool.Pool, c COSConfig) (*AssetService, error) {
+	if db == nil {
+		return nil, ErrInvalidStorageConfig
+	}
+	// Do not implicitly replay idempotent reads on a reused connection.
+	transport := &http.Transport{Proxy: http.ProxyFromEnvironment, DisableCompression: true}
+	transport.DisableKeepAlives = true
+	transport.ForceAttemptHTTP2 = false
+	transport.Protocols = new(http.Protocols)
+	transport.Protocols.SetHTTP1(true)
+	objects, err := newCOSObjects(c, transport)
+	if err != nil {
+		return nil, err
+	}
+	return newAssetService(db, cosStorageProfile(c), &budgetedCOS{raw: objects, db: db}), nil
 }
 
-func newCOSAssetService(db AssetDB, c COSConfig, transport http.RoundTripper) (*AssetService, error) {
-	if db == nil || transport == nil || !cosBucket.MatchString(c.Bucket) || len(c.Bucket) > 63 || !s3RegionPattern.MatchString(c.Region) ||
+func cosStorageProfile(c COSConfig) string {
+	profile := sha256.Sum256([]byte("cos-v1\x00" + c.Endpoint))
+	return hex.EncodeToString(profile[:])
+}
+
+func newCOSObjects(c COSConfig, transport http.RoundTripper) (*cosObjects, error) {
+	if transport == nil || !cosBucket.MatchString(c.Bucket) || len(c.Bucket) > 63 || !s3RegionPattern.MatchString(c.Region) ||
 		c.Endpoint != "https://"+c.Bucket+".cos."+c.Region+".myqcloud.com" || c.AcceptedBucket != c.Endpoint ||
 		c.SecretID == "" || c.SecretKey == "" || strings.ContainsAny(c.SecretID+c.SecretKey+c.Token, " \t\r\n") {
 		return nil, ErrInvalidStorageConfig
@@ -57,8 +76,7 @@ func newCOSAssetService(db AssetDB, c COSConfig, transport http.RoundTripper) (*
 	}
 	client := &http.Client{Transport: transport, Timeout: s3RequestTimeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	objects := &cosObjects{cfg: c, client: client, signer: cos.NewClient(&cos.BaseURL{BucketURL: endpoint}, client)}
-	profile := sha256.Sum256([]byte("cos-v1\x00" + c.Endpoint))
-	return newAssetService(db, hex.EncodeToString(profile[:]), objects), nil
+	return objects, nil
 }
 
 func (o *cosObjects) request(ctx context.Context, method, path, mime string, data []byte) (*http.Response, error) {

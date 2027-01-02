@@ -20,6 +20,16 @@ const previewRule = "<DomainRule><Status>ENABLED</Status><Name>img.example.test<
 const cosOwner = "2a9c0000-0000-4000-8000-000000000091"
 const privateACL = "<AccessControlPolicy><Owner><ID>owner</ID></Owner><AccessControlList><Grant><Grantee><ID>owner</ID></Grantee><Permission>FULL_CONTROL</Permission></Grant></AccessControlList></AccessControlPolicy>"
 
+// Tests for the low-level COS wire contract do not model production quotas.
+// The production constructor always wraps these primitives in budgetedCOS.
+func newCOSAssetService(db AssetDB, c COSConfig, transport http.RoundTripper) (*AssetService, error) {
+	o, err := newCOSObjects(c, transport)
+	if err != nil {
+		return nil, err
+	}
+	return newAssetService(db, cosStorageProfile(c), o), nil
+}
+
 func testCOSConfig() COSConfig {
 	const endpoint = "https://fixture-1234567890.cos.ap-test.myqcloud.com"
 	return COSConfig{Bucket: "fixture-1234567890", Region: "ap-test", Endpoint: endpoint, AcceptedBucket: endpoint, SecretID: "fixture", SecretKey: "test-secret", Token: "test/token+mock="}
