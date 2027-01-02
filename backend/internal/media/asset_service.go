@@ -8,7 +8,7 @@ import (
 	"errors"
 	"io"
 	"strings"
-	"sync/atomic"
+	"sync"
 	"time"
 
 	"github.com/Fan6512/una-seller/backend/internal/publication"
@@ -35,12 +35,14 @@ func S3StorageProfile(cfg S3OriginalConfig) string {
 }
 
 type AssetService struct {
-	db              AssetDB
-	profile         string
-	objects         privateAssetObjects
-	intake          chan struct{}
-	collectedImport atomic.Bool // one multi-image import per process; leave room for interactive intake
-	thumbnails      thumbnailCache
+	db            AssetDB
+	profile       string
+	objects       privateAssetObjects
+	intake        chan struct{}
+	collectMu     sync.Mutex
+	collectOwners map[string]struct{}
+	collectLane   chan struct{} // only one image in flight across imports; interactive intake retains one slot
+	thumbnails    thumbnailCache
 }
 
 func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, error) {
@@ -51,7 +53,7 @@ func NewAssetService(db AssetDB, objects *S3OriginalObjects) (*AssetService, err
 }
 
 func newAssetService(db AssetDB, profile string, objects privateAssetObjects) *AssetService {
-	return &AssetService{db: db, profile: profile, objects: objects, intake: make(chan struct{}, 2)}
+	return &AssetService{db: db, profile: profile, objects: objects, intake: make(chan struct{}, 2), collectOwners: make(map[string]struct{}), collectLane: make(chan struct{}, 1)}
 }
 
 // SaveOriginal is an internal entry point for the future asset worker, not a

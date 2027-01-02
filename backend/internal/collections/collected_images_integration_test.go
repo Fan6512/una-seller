@@ -60,7 +60,7 @@ func TestCollectedImageWallPostgres(t *testing.T) {
 	}
 	groups["#0"] = []string{a}
 	state, err := store.AttachCollectedImages(ctx, owner, p.ID, p.Revision, groups)
-	if err != nil || len(state.Slots) != 2 || state.Revision != p.Revision+1 || state.Slots[1].VariantKey == "" {
+	if err != nil || state.PublicationBlocked != nil || len(state.Slots) != 2 || state.Revision != p.Revision+1 || state.Slots[1].VariantKey == "" {
 		t.Fatalf("attach %+v %v", state, err)
 	}
 	if _, err = store.AttachCollectedImages(ctx, owner, p.ID, p.Revision, nil); !errors.Is(err, collections.ErrDraftConflict) {

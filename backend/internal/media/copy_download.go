@@ -179,6 +179,22 @@ func fetchOriginal(ctx context.Context, client *http.Client, raw string, limit i
 	return body, nil
 }
 
+// Bound the number of live request contexts, not the number of images in
+// another owner's batch. No connection or image bytes are held while queued.
+func (s *AssetService) beginCollected(owner string) (func(), error) {
+	s.collectMu.Lock()
+	defer s.collectMu.Unlock()
+	if _, busy := s.collectOwners[owner]; busy || len(s.collectOwners) >= 2 {
+		return nil, ErrIntakeBusy
+	}
+	s.collectOwners[owner] = struct{}{}
+	return func() {
+		s.collectMu.Lock()
+		delete(s.collectOwners, owner)
+		s.collectMu.Unlock()
+	}, nil
+}
+
 // ImportCollected accepts only server-loaded saved groups. Validate the
 // whole URL set before the first download; never substitute a thumbnail.
 func (s *AssetService) ImportCollected(ctx context.Context, owner string, groups map[string][]string) (map[string][]string, error) {
@@ -202,11 +218,11 @@ func (s *AssetService) importCollected(ctx context.Context, owner string, groups
 			}
 		}
 	}
-	// Multiple batches must not monopolize both interactive intake slots.
-	if !s.collectedImport.CompareAndSwap(false, true) {
-		return nil, ErrIntakeBusy
+	finish, err := s.beginCollected(owner)
+	if err != nil {
+		return nil, err
 	}
-	defer s.collectedImport.Store(false)
+	defer finish()
 	remaining := 128 << 20
 	verified := make(map[[sha256.Size]byte]string)
 	for raw := range unique {
@@ -233,11 +249,23 @@ func (s *AssetService) importCollectedImage(ctx context.Context, owner, raw stri
 	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
-	release, err := s.acquireIntake()
-	if err != nil {
+	// Yield the dedicated batch lane between images. With two admitted owners
+	// the second waits only for an image, not for the whole first batch.
+	select {
+	case s.collectLane <- struct{}{}:
+		defer func() { <-s.collectLane }()
+	case <-ctx.Done():
+		return "", 0, ctx.Err()
+	}
+	select {
+	case s.intake <- struct{}{}:
+		defer func() { <-s.intake }()
+	case <-ctx.Done():
+		return "", 0, ctx.Err()
+	}
+	if err := ctx.Err(); err != nil {
 		return "", 0, err
 	}
-	defer release()
 	data, err := fetchOriginal(ctx, client, raw, limit)
 	if err != nil {
 		return "", 0, err

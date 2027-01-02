@@ -5,7 +5,7 @@ export type CopyImageSlot={
 };
 export type CopyImageState={
   revision:number;slots:CopyImageSlot[];source_review:unknown;
-  review_confirmed:boolean;local_ready:boolean;publication_blocked:boolean;reasons:string[];
+  review_confirmed:boolean;local_ready:boolean;publication_blocked:boolean|null;reasons:string[];
 };
 export type CopyImageSelection={position:number}|{asset_id:string};
 export type CopyImageEdit=
@@ -17,7 +17,7 @@ export function validateCopyImageState(input:unknown):CopyImageState{
   if(!value||!Number.isSafeInteger(value.revision)||value.revision<1||
     !Array.isArray(value.slots)||!Array.isArray(value.reasons)||!value.reasons.every(r=>typeof r==="string")||
     typeof value.review_confirmed!=="boolean"||typeof value.local_ready!=="boolean"||
-    typeof value.publication_blocked!=="boolean")throw new Error("图片槽位响应无法核实");
+    (value.publication_blocked!==null&&typeof value.publication_blocked!=="boolean"))throw new Error("图片槽位响应无法核实");
   const coordinates=new Set<string>();
   for(const slot of value.slots){
     if(!slot||typeof slot.variant_key!=="string"||!Number.isSafeInteger(slot.position)||slot.position<0||

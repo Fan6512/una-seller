@@ -25,6 +25,8 @@ type CopyImageSlot struct {
 	AssetBytes int     `json:"asset_bytes,omitempty"`
 }
 
+// PublicationBlocked is only the copy-task block; null means no such task.
+// Neither false nor null is platform approval.
 // LocalReady is eligibility for the next publication-preparation step,
 // not permission to call the official create API. Target-specific picture
 // mapping, category rules, authorization and capacity remain separate gates.
@@ -34,7 +36,7 @@ type CopyImageState struct {
 	Review             json.RawMessage `json:"source_review"`
 	ReviewConfirmed    bool            `json:"review_confirmed"`
 	LocalReady         bool            `json:"local_ready"`
-	PublicationBlocked bool            `json:"publication_blocked"`
+	PublicationBlocked *bool           `json:"publication_blocked"`
 	Reasons            []string        `json:"reasons"`
 }
 
@@ -84,7 +86,7 @@ func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product s
 	var reviewed int64
 	var archived bool
 	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,
- COALESCE(t.review,'[]'::jsonb),COALESCE(t.copy_reviewed_revision,0),COALESCE(t.publication_blocked,true),
+ COALESCE(t.review,'[]'::jsonb),COALESCE(t.copy_reviewed_revision,0),t.publication_blocked,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('variant_key',r.variant_key,'position',r.position,'state',r.state,
  'asset_id',r.asset_id,'asset_bytes',COALESCE(a.byte_size,0),'error_code',r.copy_error_code,'attempts',r.copy_attempts,
  'can_retry',r.state='failed' AND r.source_url IS NOT NULL) ORDER BY r.variant_key,r.position)

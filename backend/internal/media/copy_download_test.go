@@ -14,6 +14,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -211,10 +212,8 @@ func TestImportCollectedReservesInteractiveCapacity(t *testing.T) {
 		calls++
 		return nil, errCopyImageDownload
 	})}
-	for _, account := range []string{owner, "22222222-2222-2222-2222-222222222222"} {
-		if _, err := service.importCollected(ctx, account, groups, other); !errors.Is(err, ErrIntakeBusy) || calls != 0 {
-			t.Fatalf("second batch reached source or wrong outcome: calls=%d err=%v", calls, err)
-		}
+	if _, err := service.importCollected(ctx, owner, groups, other); !errors.Is(err, ErrIntakeBusy) || calls != 0 {
+		t.Fatalf("duplicate owner reached source or wrong outcome: calls=%d err=%v", calls, err)
 	}
 	slot, err := service.acquireIntake()
 	if err != nil {
@@ -231,6 +230,62 @@ func TestImportCollectedReservesInteractiveCapacity(t *testing.T) {
 	if _, err := service.importCollected(context.Background(), owner, groups, other); !errors.Is(err, errCopyImageDownload) || calls != 1 {
 		t.Fatalf("batch admission not released: calls=%d err=%v", calls, err)
 	}
+}
+
+func TestImportCollectedFairOwnerAdmission(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const a, b, c = "11111111-1111-1111-1111-111111111111", "22222222-2222-2222-2222-222222222222", "33333333-3333-3333-3333-333333333333"
+		service := newAssetService(assetTestDB{}, "profile", nil)
+		groups := map[string][]string{"": {"https://m.media-amazon.com/image.png"}}
+		// Hold A in source I/O. B may wait without holding the interactive lane;
+		// a duplicate B or a third owner cannot allocate a new waiter.
+		ctxA, cancelA := context.WithCancel(t.Context())
+		defer cancelA()
+		ctxB, cancelB := context.WithCancel(t.Context())
+		defer cancelB()
+		source := &http.Client{Transport: copyImageTransportFunc(func(r *http.Request) (*http.Response, error) {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		})}
+		callsB := 0
+		next := &http.Client{Transport: copyImageTransportFunc(func(*http.Request) (*http.Response, error) {
+			callsB++
+			return nil, errCopyImageDownload
+		})}
+		start := func(ctx context.Context, owner string, client *http.Client) <-chan error {
+			done := make(chan error, 1)
+			go func() { _, err := service.importCollected(ctx, owner, groups, client); done <- err }()
+			synctest.Wait()
+			return done
+		}
+		first := start(ctxA, a, source)
+		waiter := start(ctxB, b, next)
+		if callsB != 0 {
+			t.Fatal("waiter used network")
+		}
+		for _, owner := range []string{b, c} {
+			if _, err := service.importCollected(t.Context(), owner, groups, next); !errors.Is(err, ErrIntakeBusy) {
+				t.Fatal("admission exceeded", err)
+			}
+		}
+		slot, err := service.acquireIntake()
+		if err != nil {
+			t.Fatal("interactive intake unavailable", err)
+		}
+		slot()
+		cancelB()
+		if err := <-waiter; !errors.Is(err, context.Canceled) || callsB != 0 {
+			t.Fatal("cancelled waiter leaked", err, callsB)
+		}
+		waiter = start(t.Context(), b, next)
+		cancelA()
+		if err := <-first; !errors.Is(err, errCopyImageDownload) {
+			t.Fatal(err)
+		}
+		if err := <-waiter; !errors.Is(err, errCopyImageDownload) || callsB != 1 {
+			t.Fatal("waiting owner not served", err, callsB)
+		}
+	})
 }
 
 func TestImportCollectedRemainingBodyLimit(t *testing.T) {

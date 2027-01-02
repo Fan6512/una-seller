@@ -37,3 +37,36 @@ The private store retains original bytes. Reuse requires a matching owner, stora
 Usage reports original bytes recorded in this profile, including unattached uploads. References can share one original. Local byte and hit counters cover this login's thumbnails only. They exclude transport overhead, original reads, provider requests and billing.
 
 Publication depends on the separate V2 stack. Its review must select managed references whenever collected_images_managed is true, even without a copy task. Keep publication disabled until the integration change has landed. Never fall back to the source snapshot.
+
+## Collected import capacity and read-only cost review
+
+At most two distinct owners may have an admitted batch per API process, one batch per owner. Those batches share one download/verify slot **per image**, under the existing two-slot intake ceiling. A waiting batch holds neither bytes nor a database connection. Cancellation leaves no worker running or queue to drain. Additional owners or repeat clicks may receive 429; this is not a persistent multi-process fairness or billing quota. Every explicit retry fetches the current source bytes again. An existing same-owner/profile/digest row is reused only after a private length and hash check; it is not PUT again. Distinct bytes, source GETs and private verification GETs can still cost money.
+
+For a failed batch or attachment revision conflict, use the owner's existing media usage view first. Zero slot references **does not mean deletable**: a grant, a still-open editor or an in-flight attachment may retain the asset. For separately authorized investigation, the following PG17 snapshot reports aggregate metadata only. Use psql variables for one owner and one active storage profile. Seven days is an example observation window, **not** a retention policy. It does not enumerate the bucket, reveal URLs, or classify any object as safe to delete.
+
+```sql
+BEGIN TRANSACTION READ ONLY;
+SET LOCAL statement_timeout = '3s';
+WITH grant_assets AS (
+ SELECT entry.value AS asset FROM app.cbt_picture_grants g
+ CROSS JOIN LATERAL jsonb_each_text(g.assets) entry
+ WHERE g.owner_user_id = :'owner'::uuid
+ UNION
+ SELECT pending_asset::text FROM app.cbt_picture_grants
+ WHERE owner_user_id = :'owner'::uuid AND pending_asset IS NOT NULL
+ UNION
+ SELECT entry.key FROM app.cbt_picture_grants g
+ CROSS JOIN LATERAL jsonb_each(g.receipts) entry
+ WHERE g.owner_user_id = :'owner'::uuid
+)
+SELECT count(*) AS unattached_aged_assets,
+       coalesce(sum(a.byte_size), 0) AS unattached_aged_bytes,
+       count(ga.asset) AS held_by_grant_or_receipt
+FROM app.media_assets a LEFT JOIN grant_assets ga ON ga.asset = a.id::text
+WHERE a.owner_user_id = :'owner'::uuid AND a.storage_profile = :'profile'
+ AND a.created_at < current_timestamp - interval '7 days'
+ AND NOT EXISTS (SELECT FROM app.media_refs r WHERE r.owner_user_id = a.owner_user_id AND r.asset_id = a.id);
+ROLLBACK;
+```
+
+The report cannot see object-only writes without a committed metadata row, nor certify a quiescent client or another process. Do not subtract the held count to construct a delete list. Migration 0038 explicitly prohibits deleting immutable originals, and the runtime principal must not gain delete privileges. Real COS activation remains on hold until a durable account-level request/byte budget and a separately reviewed recovery/cleanup policy are approved. Do not disable per-request privacy or integrity checks to meet a budget.
