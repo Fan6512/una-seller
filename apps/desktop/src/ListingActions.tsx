@@ -56,7 +56,7 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
   async function upload(){
     const file=fileInput.current?.files?.[0];
     if(!file||!item||busy)return;
-    if(file.size>5*1024*1024){setErrors(["请选择不超过 5 MB 的图片"]);return;}
+    if(file.size>5*1024*1024){setErrors(["已刊登编辑入口单图上限为 5 MiB，请选择较小的图片"]);return;}
     setBusy(true);
     setErrors([]);
     try {
@@ -144,7 +144,7 @@ export default function ListingActions({store,site,logistic,rows,disabled,refres
           </label>)}
           {kind==="pictures"&&<>
             <p>首张为主图。可填写平台图片 ID 或上传本机图片。上传后点击保存才会修改刊登。</p>
-            <label>JPEG / PNG（≤ 5 MB）<input type="file" ref={fileInput} accept="image/jpeg,image/png"/>
+            <label>JPEG / PNG（此编辑入口 ≤ 5 MiB）<input type="file" ref={fileInput} accept="image/jpeg,image/png"/>
               <button type="button" onClick={()=>void upload()}>上传到美客多</button></label>
             {pictures.map((id,i)=><div className="listing-picture" key={id}>
               {securePictureUrl(item.pictures?.find(p=>p.id===id))&&<img alt="" src={securePictureUrl(item.pictures?.find(p=>p.id===id))}/>}

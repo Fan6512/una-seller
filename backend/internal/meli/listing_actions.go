@@ -439,7 +439,7 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 	const unknownUpload = "该图片上传结果待核实，刊登图集未修改。若已在平台查到图片，请直接添加图片 ID"
 	if a.Kind == "upload" {
 		if len(a.Image) > 5<<20 || a.Confirm != "upload" {
-			return fail("请确认上传不超过 5 MB 的图片")
+			return fail("请确认上传不超过此编辑入口 5 MiB 上限的图片")
 		}
 		meta, data, err := media.InspectOriginal(bytes.NewReader(a.Image))
 		if err != nil {
@@ -653,35 +653,23 @@ func (s *Service) ApplyListingAction(ctx context.Context, owner, store, id strin
 			return unknown
 		}
 		if a.Kind == "upload" {
-			req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.apiURL+"/pictures/items/upload", &file)
-			if err != nil {
+			pictureID, status, err := s.uploadPicture(ctx, token, mime, file)
+			if status != 0 {
+				return reject(fmt.Sprintf("平台拒绝图片（HTTP %d）", status))
+			}
+			if errors.Is(err, ErrPublicationNotReady) {
 				return reject("图片请求无效")
 			}
-			req.Header.Set("Content-Type", mime)
-			req.Header.Set("Authorization", "Bearer "+token)
-			req.GetBody = nil
-			client := *s.client
-			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-			resp, err := client.Do(req)
 			if err != nil {
-				return unknown
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 {
-				return reject(fmt.Sprintf("平台拒绝图片（HTTP %d）", resp.StatusCode))
-			}
-			var pic struct{ ID string }
-			raw, e := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-			if e != nil || (resp.StatusCode != 200 && resp.StatusCode != 201) || json.Unmarshal(raw, &pic) != nil || !actionIdentifier.MatchString(pic.ID) {
 				return unknown
 			}
 			receiptCtx, cancelReceipt := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 			defer cancelReceipt()
-			tag, err := s.db.Exec(receiptCtx, `UPDATE app.meli_listing_actions SET state='verified',message=$2 WHERE request_id=$1 AND state='pending'`, a.Request, pic.ID)
+			tag, err := s.db.Exec(receiptCtx, `UPDATE app.meli_listing_actions SET state='verified',message=$2 WHERE request_id=$1 AND state='pending'`, a.Request, pictureID)
 			if err != nil || tag.RowsAffected() != 1 {
 				return unknown
 			}
-			return ListingActionResult{State: "verified", Message: pic.ID}
+			return ListingActionResult{State: "verified", Message: pictureID}
 		}
 		// Recheck after reserving the variant, in case another update completed
 		// between the initial detail read and this reservation.
@@ -937,4 +925,30 @@ func (s *Service) commitListingAction(ctx context.Context, owner, store string, 
 		return pending
 	}
 	return ListingActionResult{State: "verified", Message: warning}
+}
+
+func (s *Service) uploadPicture(ctx context.Context, token, mime string, file bytes.Buffer) (string, int, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, s.apiURL+"/pictures/items/upload", &file)
+	if err != nil {
+		return "", 0, ErrPublicationNotReady
+	}
+	req.Header.Set("Content-Type", mime)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.GetBody = nil
+	client := *s.client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", 0, ErrPublicationReadback
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.StatusCode != 408 {
+		return "", resp.StatusCode, ErrPublicationNotReady
+	}
+	var pic struct{ ID string }
+	raw, e := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if e != nil || (resp.StatusCode != 200 && resp.StatusCode != 201) || json.Unmarshal(raw, &pic) != nil || !actionIdentifier.MatchString(pic.ID) {
+		return "", 0, ErrPublicationReadback
+	}
+	return pic.ID, 0, nil
 }

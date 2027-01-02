@@ -235,7 +235,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		t.Fatalf("non-image review bypassed: %+v", out.Reasons)
 	}
 	out = edit(collections.CopyImageEdit{ExpectedRevision: out.Revision, Action: "confirm_review"})
-	if !out.LocalReady || !out.PublicationBlocked || !out.ReviewConfirmed {
+	if !out.LocalReady || out.PublicationBlocked == nil || !*out.PublicationBlocked || !out.ReviewConfirmed {
 		t.Fatalf("expected local readiness only: %+v", out)
 	}
 	// A generic editor cannot inject an unsigned URL. Trigger rolls back both
@@ -274,7 +274,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 	}
 	out = edit(group(current.Revision, nextVariant, replace(asset)))
 	out = edit(collections.CopyImageEdit{ExpectedRevision: out.Revision, Action: "confirm_review"})
-	if !out.LocalReady || !out.PublicationBlocked {
+	if !out.LocalReady || out.PublicationBlocked == nil || !*out.PublicationBlocked {
 		t.Fatalf("replacement SKU readiness: %+v", out)
 	}
 	out = edit(group(out.Revision, "", keep(1)))
@@ -282,7 +282,7 @@ func TestCopyImageEditorCommitted(t *testing.T) {
 		t.Fatal("removing optional image invalidated valid gallery")
 	}
 	out = edit(group(out.Revision, ""))
-	if out.LocalReady || !slices.Contains(out.Reasons, "images_not_ready") || !out.PublicationBlocked {
+	if out.LocalReady || !slices.Contains(out.Reasons, "images_not_ready") || out.PublicationBlocked == nil || !*out.PublicationBlocked {
 		t.Fatal("empty gallery considered ready")
 	}
 	var count int

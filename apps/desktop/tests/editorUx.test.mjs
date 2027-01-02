@@ -798,6 +798,8 @@ test("managed copy image edits use current slot coordinates and verified asset i
       {variant_key:"",position:1,state:"failed",asset_id:null,error_code:"source_missing",attempts:0,can_retry:false},
       {variant_key:"sku1",position:0,state:"ready",asset_id:"asset-1",error_code:"",attempts:0,can_retry:false}
     ]});
+  assert.equal(validateCopyImageState({...state,publication_blocked:null}).publication_blocked,null);
+  assert.throws(()=>validateCopyImageState({...state,publication_blocked:undefined}));
   assert.equal(imageGroup(state,"").length,2);
   assert.deepEqual(imageGroupEdit(state,"",[{position:1},{position:0},{asset_id:"asset-1"}]),
     {expected_revision:7,action:"set_group",variant_key:"",slots:[{position:1},{position:0},{asset_id:"asset-1"}]});

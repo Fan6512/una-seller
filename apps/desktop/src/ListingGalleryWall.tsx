@@ -1,3 +1,4 @@
+import LocalBackgroundEditor from "./LocalBackgroundEditor";
 import LocalImageEditor from "./LocalImageEditor";
 import { useEffect, useLayoutEffect, useRef, useState, type PointerEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
@@ -11,7 +12,7 @@ type Gesture={pointer:number;from:number;target:number|null;x:number;y:number;he
   snapshot:CollectionImage[];anchor:HTMLButtonElement;timer:number|null;frame:number|null;lastFrame:number|null;clientX:number;clientY:number;remainder:number;direction:number;stopTracking:(()=>void)|null};
 type Modal={kind:"add"|"preview"|"edit";index:number|null;snapshot:CollectionImage[]};
 type Hover={url:string;index:number;anchor:HTMLButtonElement;x:number;y:number;size:number};
-type ManagedGallery={keys:string[];renderPicture:(index:number,label:string,large:boolean)=>ReactNode;onReorder:(from:number,to:number)=>void;onRemove:(index:number)=>void;renderActions?:(index:number)=>ReactNode};
+type ManagedGallery={keys:string[];renderPicture:(index:number,label:string,size:200|600|"original")=>ReactNode;onReorder:(from:number,to:number)=>void;onRemove:(index:number)=>void;renderActions?:(index:number)=>ReactNode};
 
 // Scroll only the nearest real vertical scrolling ancestor (or document).
 // Intersect its usable client area with clipping ancestors and the viewport.
@@ -43,9 +44,9 @@ function GalleryPicture({url,label,large=false}:{url:string;label:string;large?:
     <span className="image-fallback">{failed?"图片加载失败":"待填图片"}</span>;
 }
 
-export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed}:{
+export default function ListingGalleryWall({images,onChange,disabled,active,extraAction,extraPanel,managed,onApply,scope,onEditorOpenChange}:{
   images:CollectionImage[];onChange:(next:CollectionImage[])=>void;disabled:boolean;active:boolean;
-  extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
+  onApply?:(file:File)=>boolean|Promise<boolean>;scope?:string;onEditorOpenChange?:(open:boolean)=>void;extraAction?:ReactNode;extraPanel?:ReactNode;managed?:ManagedGallery;
 }) {
   const wall=useRef<HTMLDivElement>(null);
   const gesture=useRef<Gesture|null>(null);
@@ -61,6 +62,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
   const inputRef=useRef<HTMLInputElement>(null);
   const positionRef=useRef<HTMLSelectElement>(null);
   const [announcement,setAnnouncement]=useState("");
+  const previousScope=useRef(scope);
   const keys=managed?.keys??galleryTileKeys(images);
   const duplicates=managed?0:images.length-removeDuplicateGalleryLinks(images).length;
 
@@ -120,6 +122,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     clearGesture();stopHover();
     if(!active)setOpen(false);
   },[images,disabled,active]);
+  // Reset gallery preview/reorder state on target changes without destroying an open local editor.
+  useLayoutEffect(()=>{if(previousScope.current===scope)return;previousScope.current=scope;clearGesture();stopHover();setOpen(false);setMessage("");setAnnouncement("");},[scope]);
   useEffect(()=>()=>{disposeGesture();
     if(hoverTimer.current!==null)window.clearTimeout(hoverTimer.current);},[]);
   useLayoutEffect(()=>{
@@ -253,7 +257,8 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     <div className="listing-gallery-toolbar">
       <strong>{images.length} 张图片</strong>
       {extraAction}
-      {active&&<LocalImageEditor/>}
+      {active&&<LocalImageEditor onApply={onApply} onOpenChange={onEditorOpenChange}/>}
+      {active&&managed&&<LocalBackgroundEditor onApply={onApply} onOpenChange={onEditorOpenChange}/>}
       {duplicates>0&&<Button variant="secondary" size="compact" disabled={disabled} onClick={()=>onChange(removeDuplicateGalleryLinks(images))}>清理重复链接（{duplicates}）</Button>}
       {!managed&&<Button size="compact" disabled={disabled||images.length>=60} onClick={()=>show("add",null)}>+ 链接上传</Button>}
     </div>
@@ -266,7 +271,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
           onPointerEnter={e=>scheduleHover(e,im.url,i)} onPointerLeave={stopHover}
           onPointerDown={e=>down(e,i)} onLostPointerCapture={lostPointerCapture}
           onClick={e=>{if(e.detail!==0&&suppressClick.current){suppressClick.current=false;return;}show("preview",i);}}>
-          {managed?managed.renderPicture(i,"商品图片 "+(i+1),false):<GalleryPicture key={im.url} url={im.url} label={"商品图片 "+(i+1)}/>}
+          {managed?managed.renderPicture(i,"商品图片 "+(i+1),200):<GalleryPicture key={im.url} url={im.url} label={"商品图片 "+(i+1)}/>}
         </button>
         <IconButton className="listing-gallery-delete" icon="close" label={"删除第 "+(i+1)+" 张图片"}
           size="compact" disabled={disabled} onClick={()=>{stopHover();if(managed)managed.onRemove(i);else onChange(removeGalleryImage(images,i));}}/>
@@ -278,7 +283,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
     {message&&!open&&<p role="alert" className="listing-fields-note">{message}</p>}
     {hover&&active&&!drag&&!open&&createPortal(<div className="listing-gallery-hover" aria-hidden="true"
       style={{left:hover.x,top:hover.y,width:hover.size,height:hover.size}}>
-      {managed?managed.renderPicture(hover.index,"",true):<GalleryPicture key={hover.url} url={hover.url} label="" large/>}
+      {managed?managed.renderPicture(hover.index,"",600):<GalleryPicture key={hover.url} url={hover.url} label="" large/>}
     </div>,document.body)}
     <Dialog open={open} title={modal?.kind==="add"?"链接上传":modal?.kind==="edit"?"修改图片链接":"图片预览"}
       onRequestClose={()=>setOpen(false)} initialFocusRef={modal?.kind==="add"?inputRef:modal?.kind==="preview"&&!disabled&&validModal?positionRef:undefined}
@@ -286,7 +291,7 @@ export default function ListingGalleryWall({images,onChange,disabled,active,extr
       onCloseFailure={()=>{setOpen(true);setMessage("弹窗未关闭，请重试");}}>
       {message&&open&&<p role="alert" className="listing-fields-note">{message}</p>}
       {modal&&modal.kind==="preview"&&modal.index!==null&&<div className="listing-gallery-dialog">
-        <div className="listing-gallery-dialog-image">{managed?validModal&&managed.renderPicture(modal.index,"商品图片大图",true):<GalleryPicture key={modal.snapshot[modal.index]?.url}
+        <div className="listing-gallery-dialog-image">{managed?validModal&&managed.renderPicture(modal.index,"商品图片大图","original"):<GalleryPicture key={modal.snapshot[modal.index]?.url}
           url={modal.snapshot[modal.index]?.url??""} label="商品图片大图" large/>}</div>
         {!disabled&&validModal&&<div className="listing-gallery-dialog-actions">
           <Field label="展示位置">{binding=><select {...binding} ref={positionRef} value={position} onChange={e=>setPosition(Number(e.target.value))}>

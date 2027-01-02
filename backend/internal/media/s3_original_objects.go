@@ -63,6 +63,11 @@ func newS3OriginalObjects(cfg S3OriginalConfig, credentials aws.CredentialsProvi
 		strings.Contains(cfg.Bucket, "..") || net.ParseIP(cfg.Bucket) != nil || credentials == nil {
 		return nil, ErrInvalidStorageConfig
 	}
+	// COS must use native signed create-only requests and bucket checks.
+	host := strings.TrimRight(strings.ToLower(endpoint.Hostname()), ".")
+	if strings.HasSuffix(host, ".myqcloud.com") || strings.HasSuffix(host, ".tencentcos.cn") {
+		return nil, ErrInvalidStorageConfig
+	}
 	if transport == nil {
 		transport = http.DefaultTransport
 	}

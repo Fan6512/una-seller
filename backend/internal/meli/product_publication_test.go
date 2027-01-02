@@ -178,6 +178,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 		{name: "append_direct", mode: publication.PlatformAuto, family: true},
 		{name: "single_site_failed", mode: publication.PlatformAuto},
 		{name: "single_queue", mode: publication.PlatformAuto},
+		{name: "queue_collected", mode: publication.PlatformAuto},
+		{name: "queue_collected_cos", mode: publication.PlatformAuto},
+		{name: "queue_managed", mode: publication.PlatformAuto},
+		{name: "queue_variant_images", mode: publication.PlatformAuto, family: true},
 		{name: "queue_copy_limit", mode: publication.Localized},
 		{name: "queue_family_limit_auto", mode: publication.PlatformAuto},
 		{name: "queue_family_limit_localized", mode: publication.Localized},
@@ -238,6 +242,20 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				pictures = publicationPictures{red: {"photo-red"}, blue: {"photo-blue"}}
 			}
 			var product string
+			imported := scenario.name == "queue_collected_cos"
+			var secondReceipt reviewedUploads
+			collected, managed := imported || scenario.name == "queue_collected" || scenario.name == "multi_job" || scenario.name == "multi_job_unknown", scenario.name == "queue_managed"
+			const sourceURL = "https://example.com/red.png"
+			const otherURL = "https://example.com/blue.png"
+			variantImages := scenario.name == "queue_variant_images" || collected && scenario.family
+			if variantImages {
+				f.Images = &[]collections.Image{{URL: sourceURL, Type: "main"}}
+				(*f.Variants)[1].ImageURLs = []string{otherURL}
+			}
+			if managed || collected {
+				f.WeightG, f.LengthCM, f.WidthCM, f.HeightCM = "150", "10", "15", "5"
+				f.Pricing = &collections.ProductPricingState{Mode: "manual"}
+			}
 			fields, err := json.Marshal(f)
 			if err != nil {
 				t.Fatal(err)
@@ -279,6 +297,67 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatal(e)
 				}
 
+			} else if collected {
+				box := &collections.Store{DB: db}
+				images := []collections.ImageInput{{URL: sourceURL, Type: "main"}}
+				var variants collections.Field[[]collections.VariantInput]
+				if scenario.family {
+					images = append(images, collections.ImageInput{URL: otherURL, Type: "additional"})
+					variants = collections.Field[[]collections.VariantInput]{Present: true, Value: []collections.VariantInput{{Attributes: map[string]string{"Color": "Red"}}, {Attributes: map[string]string{"Color": "Blue"}}}}
+					for i := range *f.Variants {
+						(*f.Variants)[i].VariantID = ""
+					}
+				}
+				source, _, e := box.Save(ctx, owner, collections.Input{Variants: variants, Platform: "amazon", Site: "US", SourceURL: "https://www.amazon.com/dp/B0G0000001", Status: "complete", Title: collections.Field[string]{Present: true, Value: "Unedited shirt"}, Images: collections.Field[[]collections.ImageInput]{Present: true, Value: images}})
+				if e != nil {
+					t.Fatal(e)
+				}
+				t.Cleanup(func() {
+					if _, e := db.Exec(context.Background(), "DELETE FROM app.source_products WHERE id=$1 AND owner_user_id=$2", source.ID, owner); e != nil {
+						t.Error(e)
+					}
+				})
+				draft, e := box.SaveWorkingDraft(ctx, owner, source.ID, collections.WorkingDraftInput{Title: "Cotton shirt", Notes: "中文备注", ListingFields: &f})
+				if e != nil {
+					t.Fatal(e)
+				}
+				promoted, created, e := box.Promote(ctx, owner, source.ID, draft.Revision)
+				if e != nil || !created {
+					t.Fatal("promote", e)
+				}
+				product = promoted.ID
+				if scenario.family {
+					v := *promoted.ListingFields.Variants
+					pictures = publicationPictures{v[0].VariantID: {"photo-red"}, v[1].VariantID: {"photo-blue"}}
+				}
+			} else if managed {
+				scope := ListingScope{Site: "MLB", Logistic: "remote"}
+				if _, e := db.Exec(ctx, `INSERT INTO app.meli_published_listings(store_id,site_id,logistic_type,listing_id,details)
+ VALUES($1,'MLB','remote','MLB12','{"id":"MLB12","seller_id":987654,"title":"Original","price":9,"thumbnail":"https://http2.mlstatic.com/red.jpg"}')`, store); e != nil {
+					t.Fatal(e)
+				}
+				queued, e := s.enqueueCopyTask(ctx, owner, store, "aa000000-0000-4000-8000-000000000001", scope, "MLB12")
+				if e != nil {
+					t.Fatal(e)
+				}
+				task, e := s.claimCopyTask(ctx)
+				if e != nil || task.ID != queued.ID {
+					t.Fatal("claim", e)
+				}
+				row, _, e := s.listingScope(ctx, owner, store, scope)
+				if e != nil {
+					t.Fatal(e)
+				}
+				candidate := importProductCandidate{
+					Source:  ImportSource{Key: ImportSourceKey{owner, parent, "up", "500"}},
+					Product: collections.OwnProduct{SourcePlatform: "mercadolibre", SourceSite: "MLB", SourceURL: "https://produto.mercadolivre.com.br/MLB12", SourceTitle: "Original", Title: "Original", BulletPoints: []string{}, Variants: []collections.Variant{}, ListingFields: collections.ListingFields{Variants: &[]collections.ListingVariant{}}},
+					Images:  []importImageSlot{{Variant: -1, URL: "https://http2.mlstatic.com/red.jpg"}},
+					Review:  []importConversionIssue{{Code: "source_review", Variant: -1}},
+				}
+				product, e = s.completeCopyTask(ctx, task, row, candidate)
+				if e != nil {
+					t.Fatal("copy", e)
+				}
 			} else if err = db.QueryRow(ctx, `INSERT INTO app.own_products(owner_user_id,source_platform,source_site,source_url,source_title,title,notes,listing_fields)
  VALUES($1::uuid,'amazon','US','https://example.invalid/product','source','saved','中文备注',$2::jsonb) RETURNING id::text`, owner, string(fields)).Scan(&product); err != nil {
 				t.Fatal(err)
@@ -310,7 +389,122 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err = db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs(owner_user_id,own_product_id,store_id,product_revision,site_id,
+			if managed || collected || variantImages {
+				key := sourceURL
+				revision := int64(1)
+				if imported {
+					if err = db.QueryRow(ctx, `INSERT INTO app.media_assets(owner_user_id,sha256,storage_profile,object_key,byte_size,content_type,width,height)
+VALUES ($1::uuid,$2,'test','originals/'||$1::uuid::text||'/'||$2,100,'image/png',10,10) RETURNING id::text`, owner, strings.Repeat("c", 64)).Scan(&key); err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() {
+						if _, e := db.Exec(context.Background(), "DELETE FROM app.media_refs WHERE owner_user_id=$1 AND own_product_id=$2", owner, product); e != nil {
+							t.Error(e)
+						}
+					})
+					state, e := (&collections.Store{DB: db}).AttachCollectedImages(ctx, owner, product, revision, map[string][]string{"": {key}})
+					if e != nil || !state.LocalReady {
+						t.Fatalf("attach: %+v %v", state.Reasons, e)
+					}
+					revision = state.Revision
+				}
+				if managed {
+					t.Cleanup(func() {
+						for _, query := range []string{"DELETE FROM app.media_refs WHERE owner_user_id=$1", "DELETE FROM app.meli_copy_tasks WHERE owner_user_id=$1"} {
+							if _, e := db.Exec(context.Background(), query, owner); e != nil {
+								t.Error(e)
+							}
+						}
+					})
+					box := &collections.Store{DB: db}
+					f.Variants = &[]collections.ListingVariant{}
+					f.VariantIdentityVersion = 1
+					edited, e := box.UpdateOwnProduct(ctx, owner, product, collections.OwnProductEdit{Title: "Cotton shirt", Notes: "中文备注", ListingFields: &f, ExpectedRevision: 1})
+					if e != nil || !edited.ManagedCopyImages {
+						t.Fatal("save copy", e)
+					}
+					revision = edited.Revision
+					if err = db.QueryRow(ctx, `INSERT INTO app.media_assets(owner_user_id,sha256,storage_profile,object_key,byte_size,content_type,width,height)
+ VALUES ($1::uuid,$2,'test','originals/'||$1::uuid::text||'/'||$2,100,'image/png',10,10) RETURNING id::text`, owner, strings.Repeat("b", 64)).Scan(&key); err != nil {
+						t.Fatal(err)
+					}
+					replacement, e := box.EditCopyImages(ctx, owner, product, collections.CopyImageEdit{Action: "set_group", ExpectedRevision: revision, Slots: &[]collections.CopyImageSelection{{AssetID: key}}})
+					if e != nil || len(replacement.Slots) != 1 || replacement.Slots[0].AssetID == nil || *replacement.Slots[0].AssetID != key {
+						t.Fatal("replace copied image", e)
+					}
+					revision = replacement.Revision
+				}
+				receipt := reviewedUploads{owner: owner, product: product, store: store, site: "MLB", parent: parent, child: child, listingType: "gold_pro", revision: revision, until: time.Now().Add(time.Hour), bySource: map[string]string{key: "photo-red"}}
+				if imported {
+					stale := receipt
+					stale.bySource = map[string]string{sourceURL: "photo-red"}
+					if e := s.acceptReviewedUploads(ctx, stale); e == nil {
+						t.Fatal("accepted stale source after import")
+					}
+				}
+				if variantImages {
+					if e := s.acceptReviewedUploads(ctx, receipt); !errors.Is(e, ErrPublicationNotReady) {
+						t.Fatal("incomplete variant accepted", e)
+					}
+					receipt.bySource[otherURL] = "photo-blue"
+				}
+				if managed {
+					if e := s.acceptReviewedUploads(ctx, receipt); !errors.Is(e, ErrPublicationNotReady) {
+						t.Fatal("missing source review", e)
+					}
+					state, e := (&collections.Store{DB: db}).EditCopyImages(ctx, owner, product, collections.CopyImageEdit{Action: "confirm_review", ExpectedRevision: revision})
+					if e != nil || !state.LocalReady {
+						t.Fatal("review", state.Reasons, e)
+					}
+				}
+				for _, change := range []func(*reviewedUploads){
+					func(r *reviewedUploads) { r.child = "123" },
+					func(r *reviewedUploads) { r.revision++ },
+					func(r *reviewedUploads) { r.owner = store },
+					func(r *reviewedUploads) { r.store = owner },
+					func(r *reviewedUploads) { r.product = store },
+					func(r *reviewedUploads) { r.until = time.Now().Add(-time.Hour) },
+					func(r *reviewedUploads) { r.bySource = map[string]string{"wrong": "photo-red"} },
+				} {
+					bad := receipt
+					change(&bad)
+					if e := s.acceptReviewedUploads(ctx, bad); e == nil {
+						t.Fatal("invalid receipt accepted")
+					}
+				}
+				if managed || imported || scenario.name == "queue_variant_images" || scenario.name == "queue_collected" {
+					testPictureGrant(t, s, db, receipt, true)
+					testPictureGrant(t, s, db, receipt, false)
+				} else if e := s.acceptReviewedUploads(ctx, receipt); e != nil {
+					t.Fatal("valid handoff", e)
+				}
+				if e := s.acceptReviewedUploads(ctx, receipt); !errors.Is(e, ErrPublicationConflict) {
+					t.Fatal("overwrite", e)
+				}
+				if collected && scenario.family {
+					secondReceipt = receipt
+					secondReceipt.child = "987655"
+					secondReceipt.site = "MLM"
+				}
+				if managed || imported {
+					for _, change := range []string{"image_review=NULL", `pictures_by_variant='{"single":["manual"]}'`, "approved_until=approved_until+interval '1 hour'"} {
+						tx, e := db.Begin(ctx)
+						if e != nil {
+							t.Fatal(e)
+						}
+						if _, e = tx.Exec(ctx, "UPDATE app.cbt_publication_inputs SET "+change+" WHERE own_product_id=$1", product); e != nil {
+							tx.Rollback(ctx)
+							t.Fatal(e)
+						}
+						var exposed bool
+						e = tx.QueryRow(ctx, "SELECT EXISTS(SELECT FROM app.cbt_reviewed_publication_inputs WHERE own_product_id=$1)", product).Scan(&exposed)
+						tx.Rollback(ctx)
+						if e != nil || exposed {
+							t.Fatal("unreviewed copy offered", change, e)
+						}
+					}
+				}
+			} else if _, err = db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs(owner_user_id,own_product_id,store_id,product_revision,site_id,
  parent_seller_id,site_seller_id,listing_type_id,pictures_by_variant,approved_until)
  VALUES($1::uuid,$2::uuid,$3::uuid,1,'MLB',$4,$5,'gold_pro',$6::jsonb,now()+interval '1 hour')`, owner, product, store, parent, child, string(img)); err != nil {
 				t.Fatal(err)
@@ -424,6 +618,12 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if (prohibited || scenario.name == "batch") && (bytes.Contains(body, []byte("MLM")) || bytes.Contains(body, []byte("MLC")) || bytes.Count(body, []byte(`"site_id":"MLB"`)) != 2) {
 						t.Errorf("skipped site sent: %s", body)
 					}
+					if managed && (!bytes.Contains(body, []byte(`"family_name":"Cotton shirt"`)) || bytes.Contains(body, []byte("Original"))) {
+						t.Errorf("copy did not use edited title: %s", body)
+					}
+					if variantImages && (!bytes.Contains(body, []byte(`"id":"photo-blue"`)) || bytes.Contains(body, []byte("example.com"))) {
+						t.Error("incorrect target picture mapping")
+					}
 					if multi && bytes.Count(body, []byte(`"site_id":"MLM"`)) != 2 {
 						t.Errorf("missing destination %s", body)
 					}
@@ -513,6 +713,28 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						return
 					}
 					fmt.Fprint(w, hint(1, true))
+					return
+				}
+				if r.URL.Query().Get("search_type") == "scan" {
+					seller, site := child, "MLB"
+					if r.URL.Path == "/marketplace/users/987655/items/search" {
+						seller, site = "987655", "MLM"
+					}
+					if r.Method != http.MethodGet || r.URL.Path != "/marketplace/users/"+seller+"/items/search" {
+						t.Error("unexpected scan")
+					}
+					if r.URL.Query().Get("scroll_id") == "next-"+site {
+						fmt.Fprintf(w, `{"seller_id":%s,"results":[],"paging":{"limit":50,"total":%d}}`, seller, len(pictures))
+						return
+					}
+					ids := []string{}
+					if r.URL.Query().Get("scroll_id") != "" {
+						t.Error("unexpected scan cursor")
+					}
+					for i := 1; i <= len(pictures); i++ {
+						ids = append(ids, fmt.Sprintf("%s%d", site, i))
+					}
+					json.NewEncoder(w).Encode(map[string]any{"seller_id": json.Number(seller), "results": ids, "scroll_id": "next-" + site, "paging": map[string]int{"limit": 50, "total": len(pictures)}})
 					return
 				}
 				category := category
@@ -608,6 +830,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
  {"id":"ITEM_CONDITION","value_type":"list","tags":{"required":true},"values":[{"id":"2230284","name":"New"}]},
  {"id":"BRAND","value_type":"string","hierarchy":"PARENT_PK"},
  {"id":"COLOR","value_type":"list","hierarchy":"CHILD_PK","values":[{"id":"1","name":"Red"},{"id":"2","name":"Blue"}]},
+ {"id":"PACKAGE_WEIGHT","value_type":"number_unit","default_unit":"g","allowed_units":[{"id":"g"}]},
+ {"id":"PACKAGE_LENGTH","value_type":"number_unit","default_unit":"cm","allowed_units":[{"id":"cm"}]},
+ {"id":"PACKAGE_HEIGHT","value_type":"number_unit","default_unit":"cm","allowed_units":[{"id":"cm"}]},
+ {"id":"PACKAGE_WIDTH","value_type":"number_unit","default_unit":"cm","allowed_units":[{"id":"cm"}]},
  {"id":"UNIT_VOLUME","value_type":"number_unit","allowed_units":[{"id":"mL"}]}]`)
 				case "/marketplace/users/cap":
 					if direct || multi || prohibited {
@@ -648,7 +874,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					fmt.Fprintf(w, `[{"owner_id":%s,"site_id":"CBT","siteless_user_product_id":"U%s","site_items":[%s{"item_id":"MLB%s","site_id":"MLB","logistic_type":"remote"}]}]`, parent, n, extra, n)
 				case "/marketplace/items/MLM1", "/marketplace/items/MLM2":
 					n := r.URL.Path[len(r.URL.Path)-1:]
-					fmt.Fprintf(w, `{"id":"MLM%s","seller_id":987655,"site_id":"MLM","user_logistic_type":"remote","user_product_id":"MLMU%s","family_id":555}`, n, n)
+					fmt.Fprintf(w, `{"id":"MLM%s","title":"Cotton shirt","status":"active","seller_id":987655,"site_id":"MLM","user_logistic_type":"remote","user_product_id":"MLMU%s","family_id":555}`, n, n)
 				case "/user-products/MLMU1", "/user-products/MLMU2":
 					fmt.Fprintf(w, `{"id":"MLMU%s","user_id":987655,"family_id":555,"family_name":"Automatic translation"}`, r.URL.Path[len(r.URL.Path)-1:])
 				case "/sites/MLM/user-products-families/555":
@@ -659,7 +885,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					if scenario.partial && n == "2" && !resolved.Load() {
 						seller = "8000"
 					}
-					fmt.Fprintf(w, `{"id":"MLB%s","seller_id":%s,"site_id":"MLB","user_logistic_type":"remote","user_product_id":"MLBU%s","family_id":%s}`, n, seller, n, siteFamily)
+					fmt.Fprintf(w, `{"id":"MLB%s","title":"Cotton shirt","status":"active","seller_id":%s,"site_id":"MLB","user_logistic_type":"remote","user_product_id":"MLBU%s","family_id":%s}`, n, seller, n, siteFamily)
 				case "/user-products/MLBU1", "/user-products/MLBU2":
 					n := r.URL.Path[len(r.URL.Path)-1:]
 					title := "Automatic translation"
@@ -688,7 +914,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			if scenario.timedOut {
 				s.client.Timeout = 2 * time.Second
 			}
-			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: 1, TitleMode: scenario.mode}
+			in := PublicationConfirmation{StoreID: store, Site: "MLB", Revision: p.Revision, TitleMode: scenario.mode}
 			if scenario.name == "family_rules" {
 				change := StorePublicationRules{Rules: &PublicationCopyRules{
 					Title:      PublicationAffixes{Prefix: "Summer", PrefixOn: true},
@@ -729,7 +955,8 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 					t.Fatalf("incomplete draft reserved or POSTed %d %d %v", attempts, posts.Load(), err)
 				}
 				// Fill the same draft via the real CAS-protected product edit
-				// path and renew the existing simulated approval to its revision.
+				// path. Require an independent handoff for the newly saved revision.
+				f.Images = &[]collections.Image{{URL: sourceURL, Type: "main"}}
 				variants := []collections.ListingVariant{}
 				f.Variants = &variants
 				f.VariantIdentityVersion = 1
@@ -740,7 +967,10 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err != nil || p.ID != product || p.Revision != 2 || p.PublishedListingSource == nil || p.PublishedListingSource.ListingID != "MLB999" {
 					t.Fatalf("saved same imported draft %+v %v", p, err)
 				}
-				if _, err = db.Exec(ctx, `UPDATE app.cbt_publication_inputs SET product_revision=$2 WHERE own_product_id=$1::uuid AND store_id=$3::uuid AND site_id='MLB'`, product, p.Revision, store); err != nil {
+				if list, e := s.PublicationTargets(ctx, owner, p); e != nil || len(list) != 0 {
+					t.Fatal("revision inherited approval", list, e)
+				}
+				if err = s.acceptReviewedUploads(ctx, reviewedUploads{owner: owner, product: product, store: store, site: "MLB", parent: parent, child: child, listingType: "gold_pro", revision: p.Revision, until: time.Now().Add(time.Hour), bySource: map[string]string{sourceURL: "photo-red"}}); err != nil {
 					t.Fatal(err)
 				}
 				in.Revision = p.Revision
@@ -771,6 +1001,75 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 			}
 			if _, err := s.SubmitPublication(ctx, owner, p, PublicationConfirmation{StoreID: store, Site: "MLM", Revision: p.Revision, TitleMode: scenario.mode}); !errors.Is(err, ErrPublicationNotReady) {
 				t.Fatalf("unapproved site: %v", err)
+			}
+			checkSync := func(sites ...string) {
+				t.Helper()
+				selection := []collections.ProductSelection{{ID: product, Revision: p.Revision}}
+				if e := box.SetProductArchive(ctx, owner, selection, true); e != nil {
+					t.Fatal(e)
+				}
+				find := func(synced bool) {
+					t.Helper()
+					for _, site := range sites {
+						for i := 1; i <= len(pictures); i++ {
+							id := fmt.Sprintf("%s%d", site, i)
+							page, e := s.SearchPublished(ctx, owner, store, ListingScope{Site: site, Logistic: "remote"}, 0, id, true)
+							var item listingDetail
+							if e != nil || len(page.Items) != 1 || json.Unmarshal(page.Items[0], &item) != nil || item.ID != id || item.UserProduct == nil || *item.UserProduct != fmt.Sprintf("%sU%d", site, i) || synced && (page.SyncedAt == nil || item.Title == nil || *item.Title != "Cotton shirt") {
+								t.Fatalf("listing %s after sync=%t: %+v %v", id, synced, item, e)
+							}
+						}
+					}
+				}
+				find(false)
+				s.cfg.ListingTasksEnabled = true
+				s.listingWorkerRequests = newListingWorkerRequestGate(time.Millisecond, 1)
+				run, e := s.StartListingInitialization(ctx, owner, store)
+				if e != nil {
+					t.Fatal(e)
+				}
+				if e = s.runListingTaskStep(ctx); e != nil {
+					t.Fatal(e)
+				}
+				checkpoint, e := s.GetListingInitializationStatus(ctx, owner, store)
+				if e != nil || checkpoint.Discovered != len(pictures) || checkpoint.Processed != 0 {
+					t.Fatalf("first scan checkpoint %+v %v", checkpoint, e)
+				}
+				if resumed, e := s.ResumeListingInitialization(ctx, owner, store); e != nil || resumed != run {
+					t.Fatal("lost scan checkpoint", resumed, e)
+				}
+				for range 11 {
+					if e = s.runListingTaskStep(ctx); e != nil {
+						t.Fatal(e)
+					}
+				}
+				status, e := s.GetListingInitializationStatus(ctx, owner, store)
+				if e != nil || status.ID != run || status.State != "completed" || status.Saved != len(sites)*len(pictures) {
+					t.Fatalf("sync %+v %v", status, e)
+				}
+				selection[0].Revision++
+				if e = box.SetProductArchive(ctx, owner, selection, false); e != nil {
+					t.Fatal(e)
+				}
+				find(true)
+				restored, e := box.GetOwnProduct(ctx, owner, product)
+				if e != nil || restored.Revision != p.Revision+2 {
+					t.Fatal("restore", e)
+				}
+				var again PublicationBatch
+				if e = json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB"],"title_mode":"platform_auto"},"items":[{"product_id":%q,"expected_revision":%d}]}`, owner, store, product, restored.Revision)), &again); e != nil {
+					t.Fatal(e)
+				}
+				again.Settings.Sites = sites
+				if e = s.QueuePublication(ctx, owner, &again); !errors.Is(e, ErrPublicationAlreadyListed) || posts.Load() != 1 {
+					t.Fatal("restored product offered again", e)
+				}
+				if managed {
+					var unchanged bool
+					if e = db.QueryRow(ctx, `SELECT details='{"id":"MLB12","seller_id":987654,"title":"Original","price":9,"thumbnail":"https://http2.mlstatic.com/red.jpg"}'::jsonb FROM app.meli_published_listings WHERE store_id=$1 AND listing_id='MLB12'`, store).Scan(&unchanged); e != nil || !unchanged {
+						t.Fatal("source changed", e)
+					}
+				}
 			}
 			recoverRejected := func(failed PublicationRecord) {
 				if failed.Guidance != "retry_destination_only" || failed.Site != "MLB" {
@@ -821,6 +1120,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err := json.Unmarshal([]byte(fmt.Sprintf(`{"batch_id":%q,"settings":{"store_id":%q,"site_ids":["MLB"],"title_mode":%q,"warranty":{"type":"seller","days":90}},"items":[{"product_id":%q,"expected_revision":1}]}`, product, store, scenario.mode, product)), &b); err != nil {
 					t.Fatal(err)
 				}
+				b.Items[0].Revision = p.Revision
 				if scenario.name == "queue_copy_limit" || strings.HasPrefix(scenario.name, "queue_family_limit_") {
 					prefix := "Summer"
 					if strings.HasPrefix(scenario.name, "queue_family_limit_") {
@@ -839,6 +1139,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if err != nil || posts.Load() != 0 {
 					t.Fatalf("enqueue made a platform call or failed: %v", err)
 				}
+				if e := box.SetProductArchive(ctx, owner, []collections.ProductSelection{{ID: product, Revision: p.Revision}}, true); !errors.Is(e, collections.ErrProductBusy) {
+					t.Fatal("archived queued product", e)
+				}
 				if targets, err := s.PublicationTargets(ctx, owner, p); err != nil || len(targets) != 0 {
 					t.Fatalf("queued target still offered: %+v %v", targets, err)
 				}
@@ -850,7 +1153,7 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET lease=gen_random_uuid(),lease_until=now()-interval '1 minute' WHERE batch_id=$1`, b.ID); err != nil {
 					t.Fatal(err)
 				}
-				for range 2 {
+				for attempt := range 2 {
 					ok, err := s.runPublicationJob(ctx)
 					if err != nil || !ok {
 						t.Fatalf("resume: %v %v", ok, err)
@@ -873,6 +1176,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 						}
 						return
 					}
+					if attempt == 1 {
+						break
+					}
 					if _, err := db.Exec(ctx, `UPDATE app.cbt_publication_jobs SET done=false,lease_until=now()-interval '1 minute' WHERE batch_id=$1`, b.ID); err != nil {
 						t.Fatal(err)
 					}
@@ -880,6 +1186,9 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				jobs, err := s.PublicationJobs(ctx, owner, 0)
 				if err != nil || len(jobs) != 1 || jobs[0].State != "success" || posts.Load() != 1 {
 					t.Fatalf("resumed queue: %+v %v posts=%d", jobs, err, posts.Load())
+				}
+				if collected || managed {
+					checkSync("MLB")
 				}
 				return
 			}
@@ -938,7 +1247,11 @@ func TestProductPublicationPostgresHTTP(t *testing.T) {
 				if _, err = db.Exec(ctx, `UPDATE app.meli_store_connections SET marketplaces=marketplaces||'[{"site_id":"MLM","user_id":987655,"logistic_type":"remote"}]'::jsonb WHERE id=$1`, store); err != nil {
 					t.Fatal(err)
 				}
-				if _, err = db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,listing_type_id,pictures_by_variant,approved_until)
+				if collected {
+					if e := s.acceptReviewedUploads(ctx, secondReceipt); e != nil {
+						t.Fatal("second destination", e)
+					}
+				} else if _, err = db.Exec(ctx, `INSERT INTO app.cbt_publication_inputs(owner_user_id,own_product_id,store_id,product_revision,site_id,parent_seller_id,site_seller_id,listing_type_id,pictures_by_variant,approved_until)
  VALUES($1,$2,$3,1,'MLM',$4,'987655','gold_pro',$5,now()+interval '1 hour')`, owner, product, store, parent, string(img)); err != nil {
 					t.Fatal(err)
 				}
@@ -1226,6 +1539,9 @@ SELECT owner_user_id,own_product_id,store_id,1,'MLM',logistic_type,parent_seller
 					run()
 					if scenario.name == "multi_job_unknown" {
 						check("success", "failed_locked")
+						if e := box.SetProductArchive(ctx, owner, []collections.ProductSelection{{ID: product, Revision: p.Revision}}, true); !errors.Is(e, collections.ErrProductBusy) {
+							t.Fatal("unknown was archived", e)
+						}
 						mixed := b
 						mixed.ID = stale
 						b.ID = stale
@@ -1281,6 +1597,9 @@ SELECT owner_user_id,own_product_id,store_id,1,'MLM',logistic_type,parent_seller
 					}
 					if e := s.QueuePublication(ctx, owner, &retry); !errors.Is(e, ErrPublicationConflict) {
 						t.Fatal("replayed", e)
+					}
+					if collected {
+						checkSync("MLB", "MLM")
 					}
 					return
 				}
@@ -1835,6 +2154,11 @@ func TestPublicationRulesOriginalPreserved(t *testing.T) {
 }
 
 func TestPublicationDraftMissingFields(t *testing.T) {
+	f0 := collections.ListingFields{Variants: &[]collections.ListingVariant{{SellerSKU: "RED"}, {SellerSKU: "BLUE"}}}
+	issues := strings.Join(PublicationDraftIssues(f0), "；")
+	if !strings.Contains(issues, "规格 2：缺少库存") || !strings.Contains(issues, "规格 1：缺少目标净回款") || strings.Contains(issues, "站点标题") {
+		t.Fatal(issues)
+	}
 	f := collections.ListingFields{}
 	in := PublicationConfirmation{Site: "MLB", TitleMode: publication.Localized}
 	var invalid PublicationInputError

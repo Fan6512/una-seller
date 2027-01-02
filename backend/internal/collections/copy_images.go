@@ -22,8 +22,11 @@ type CopyImageSlot struct {
 	ErrorCode  string  `json:"error_code"`
 	Attempts   int     `json:"attempts"`
 	CanRetry   bool    `json:"can_retry"`
+	AssetBytes int     `json:"asset_bytes,omitempty"`
 }
 
+// PublicationBlocked is only the copy-task block; null means no such task.
+// Neither false nor null is platform approval.
 // LocalReady is eligibility for the next publication-preparation step,
 // not permission to call the official create API. Target-specific picture
 // mapping, category rules, authorization and capacity remain separate gates.
@@ -33,7 +36,7 @@ type CopyImageState struct {
 	Review             json.RawMessage `json:"source_review"`
 	ReviewConfirmed    bool            `json:"review_confirmed"`
 	LocalReady         bool            `json:"local_ready"`
-	PublicationBlocked bool            `json:"publication_blocked"`
+	PublicationBlocked *bool           `json:"publication_blocked"`
 	Reasons            []string        `json:"reasons"`
 }
 
@@ -69,6 +72,11 @@ func (s *Store) CheckCopyImageUpload(ctx context.Context, owner, product string)
 	return err
 }
 
+// LockedCopyImageState reads readiness under the publication handoff's product lock.
+func LockedCopyImageState(ctx context.Context, tx pgx.Tx, owner, product string) (CopyImageState, error) {
+	return readCopyImageState(ctx, tx, owner, product, true)
+}
+
 func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product string, activeOnly bool) (CopyImageState, error) {
 	if !ValidUserID(owner) || !ValidUserID(product) {
 		return CopyImageState{}, ErrNotFound
@@ -77,13 +85,15 @@ func readCopyImageState(ctx context.Context, db copyImageQuery, owner, product s
 	var rawFields, rawSlots []byte
 	var reviewed int64
 	var archived bool
-	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,t.review,t.copy_reviewed_revision,t.publication_blocked,
+	err := db.QueryRow(ctx, `SELECT p.archived_at IS NOT NULL,p.revision,p.listing_fields,
+ COALESCE(t.review,'[]'::jsonb),COALESCE(t.copy_reviewed_revision,0),t.publication_blocked,
  COALESCE((SELECT jsonb_agg(jsonb_build_object('variant_key',r.variant_key,'position',r.position,'state',r.state,
- 'asset_id',r.asset_id,'error_code',r.copy_error_code,'attempts',r.copy_attempts,
+ 'asset_id',r.asset_id,'asset_bytes',COALESCE(a.byte_size,0),'error_code',r.copy_error_code,'attempts',r.copy_attempts,
  'can_retry',r.state='failed' AND r.source_url IS NOT NULL) ORDER BY r.variant_key,r.position)
- FROM app.media_refs r WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
- FROM app.own_products p JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed'`, owner, product).
+ FROM app.media_refs r LEFT JOIN app.media_assets a ON a.owner_user_id=r.owner_user_id AND a.id=r.asset_id
+ WHERE r.owner_user_id=p.owner_user_id AND r.own_product_id=p.id),'[]'::jsonb)
+ FROM app.own_products p LEFT JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id AND t.state='completed'
+ WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND (t.product_id IS NOT NULL OR p.collected_images_managed)`, owner, product).
 		Scan(&archived, &out.Revision, &rawFields, &out.Review, &reviewed, &out.PublicationBlocked, &rawSlots)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound
@@ -164,8 +174,12 @@ func copyImageReadiness(f ListingFields, slots []CopyImageSlot, reviewConfirmed 
 		reasons = append(reasons, "sku_price_or_stock_missing")
 	}
 	imagesReady := true
+	oversized := false
 	seenAssets := map[[2]string]bool{}
 	for _, slot := range slots {
+		if slot.AssetBytes > publication.MaxPictureBytes {
+			oversized = true
+		}
 		if slot.AssetID != nil {
 			key := [2]string{slot.VariantKey, strings.ToLower(*slot.AssetID)}
 			if seenAssets[key] {
@@ -185,6 +199,9 @@ func copyImageReadiness(f ListingFields, slots []CopyImageSlot, reviewConfirmed 
 		if count == 0 {
 			imagesReady = false
 		}
+	}
+	if oversized {
+		reasons = append(reasons, "image_too_large")
 	}
 	if !imagesReady {
 		reasons = append(reasons, "images_not_ready")
@@ -222,10 +239,9 @@ func (s *Store) EditCopyImages(ctx context.Context, owner, product string, in Co
 	defer tx.Rollback(ctx)
 	var revision int64
 	var raw []byte
-	err = tx.QueryRow(ctx, `SELECT p.revision,p.listing_fields FROM app.own_products p
- JOIN app.meli_copy_tasks t ON t.owner_user_id=p.owner_user_id AND t.product_id=p.id
- WHERE p.owner_user_id=$1::uuid AND p.id=$2::uuid AND t.state='completed' AND p.archived_at IS NULL
- FOR UPDATE OF p`, owner, product).Scan(&revision, &raw)
+	err = tx.QueryRow(ctx, `SELECT revision,listing_fields FROM app.own_products
+ WHERE owner_user_id=$1::uuid AND id=$2::uuid AND `+managedImagesSQL+` AND archived_at IS NULL
+ FOR UPDATE OF own_products`, owner, product).Scan(&revision, &raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return CopyImageState{}, ErrNotFound
 	}

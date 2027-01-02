@@ -334,12 +334,12 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   assert(writes.join(",")==="archive,archive,restore","cancelled read triggered an unexpected write");
 
 
-  const products=["Alpha","Beta","Gamma"].map((title,i)=>({...row(),id:"item"+i,title,revision:i+1}));
+  const products=["Alpha","Beta","Gamma","Delta"].map((title,i)=>({...row(),id:"item"+i,title,revision:i+1}));
   const sent=[];
-  let releaseFirst;
+  let releaseFirst,picturePosts=0,settlePicture,settleChecks,holdChecks=false;
   window.fetch=async(url,opt={})=>{
     const path=new URL(url,location.href).pathname;
-    if(path==="/api/v1/products")return Response.json({items:products,total:3});
+    if(path==="/api/v1/products")return Response.json({items:products,total:4});
     if(path.endsWith("/publication-rules"))return Response.json(emptyRules);
     if(path.endsWith("/publication-batches")){
       const b=JSON.parse(opt.body);
@@ -348,16 +348,47 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
     }
     const current=products.find(p=>path.includes("/products/"+p.id));
     if(!current)throw Error("unexpected batch request "+path);
-    if(!path.endsWith("/publication"))return Response.json(current);
-    if(opt.method==="GET")return Response.json({targets:(current.id==="item0"?["MLB"]:["MLM","MLB"]).map(site_id=>({site_id,store_id:"fixture",store_name:"Test"}))});
+    const changed=current.id==="item3";
+    const product_revision=changed?current.revision+1:current.revision;
+    if(path.endsWith("/publication/pictures")){
+      const data=JSON.parse(opt.body);
+      assert(current.id==="item0"&&opt.method==="POST"&&data.grant_id==="batch-picture"&&data.expected_revision===current.revision,"wrong batch image scope");
+      picturePosts++;
+      return new Promise(resolve=>{settlePicture=()=>resolve(Response.json({ready:false,more:true}));});
+    }
+    if(!path.endsWith("/publication"))return Response.json({...current,revision:product_revision});
+    if(opt.method==="GET"){
+      const result={product_revision,picture_targets:changed?[{id:"stale",store_id:"fixture",store_name:"Test",site_id:"MLB",pending:false}]:current.id==="item0"?[{id:"batch-picture",store_id:"fixture",store_name:"Test",site_id:"MLM",pending:false,remaining:2-picturePosts}]:[],targets:(current.id==="item0"?["MLB"]:["MLM","MLB"]).map(site_id=>({site_id,store_id:"fixture",store_name:"Test"}))};
+      if(current.id==="item0"&&holdChecks)return new Promise(resolve=>{settleChecks=()=>resolve(Response.json(result));});
+      return Response.json(result);
+    }
     throw Error("client issued a product POST");
   };
   flushSync(()=>root.render(React.createElement(OperationFeedbackContext.Provider,{value:createFeedback(()=>{})},React.createElement(OwnProductsPage,{key:"batch",onRegisterSave:()=>{},onRequestLeave:f=>f()}))));
   const selectProduct=name=>document.querySelector('[aria-label="选择 '+name+'"]');
   await wait(()=>selectProduct("Gamma")&&!selectProduct("Gamma").disabled,"missing batch product list");
   for(const p of products)flushSync(()=>selectProduct(p.title).click());
-  flushSync(()=>button("上传（3）").click());
+  flushSync(()=>button("上传（4）").click());
   await wait(()=>storeSelect()?.options.length===2,"batch destinations missing");
+  const queueRows=document.querySelectorAll(".up-queue nav button");
+  assert(queueRows[3].textContent.includes("版本变化"),"stale batch revision not flagged");
+  flushSync(()=>queueRows[3].click());
+  await wait(()=>document.body.textContent.includes("商品版本已变化"),"stale detail not blocked");
+  assert(!document.body.textContent.includes("上传已审批图片"),"stale snapshot allowed new upload");
+  flushSync(()=>queueRows[0].click());
+  await wait(()=>storeSelect()?.options.length===2,"valid destinations lost after stale detail");
+  const batchPicture=()=>[...document.querySelectorAll(".up-queue button")].find(b=>b.textContent.includes("上传已审批图片"));
+  await wait(()=>batchPicture()&&!batchPicture().disabled,"valid batch picture grant missing");
+  flushSync(()=>batchPicture().click());
+  await wait(()=>settlePicture&&button("停止后续上传"),"batch picture not dispatched");
+  flushSync(()=>button("停止后续上传").click());
+  holdChecks=true;settlePicture();
+  await wait(()=>settleChecks,"batch checks were not refreshed after stopping");
+  assert(picturePosts===1&&(!batchPicture()||batchPicture().disabled),"old batch grant remained writable during readback");
+  assert(!button("确认批量刊登")||button("确认批量刊登").disabled,"old batch targets remained writable during readback");
+  holdChecks=false;settleChecks();
+  await wait(()=>batchPicture()&&!batchPicture().disabled,"new batch checks did not restore eligible picture");
+  assert(picturePosts===1&&sent.length===0,"batch continued without explicit confirmation");
   choose("fixture");
   assert(sites().length===3,"first product hid destination");
   flushSync(()=>sites()[0].click());
@@ -370,7 +401,7 @@ export async function exerciseProductTrash({root,wait,assert,button,flushSync,em
   releaseFirst();
   await wait(()=>document.body.textContent.includes("已提交后台"),"batch not accepted");
   assert(document.body.textContent.includes("已跳过 1 件"),"missing busy product count");
-  assert(sent.length===1&&sent[0].settings.store_id==="fixture"&&sent[0].settings.site_ids.join()==="MLB,MLM"&&sent[0].items.length===3&&products.every((p,i)=>sent[0].items[i].product_id===p.id&&sent[0].items[i].expected_revision===p.revision),"wrong batch "+JSON.stringify(sent));
+  assert(sent.length===1&&sent[0].settings.store_id==="fixture"&&sent[0].settings.site_ids.join()==="MLB,MLM"&&sent[0].items.length===3&&products.slice(0,3).every((p,i)=>sent[0].items[i].product_id===p.id&&sent[0].items[i].expected_revision===p.revision),"wrong batch "+JSON.stringify(sent));
   assert(!button("确认批量刊登")&&!button("返回产品库").disabled,"batch still locked");
   flushSync(()=>sites()[2].click());
   assert(!button("确认批量刊登"),"submitted destination became writable after changing selection");

@@ -18,7 +18,7 @@ func TestRuntimeProxyContract(t *testing.T) {
 		t.Fatal(err)
 	}
 	config := string(raw)
-	if strings.Count(config, "client_max_body_size ") != 2 || !strings.Contains(config, "client_max_body_size 1m;") {
+	if strings.Count(config, "client_max_body_size ") != 3 || !strings.Contains(config, "client_max_body_size 1m;") {
 		t.Fatal("global body limit was changed or another route received an exception")
 	}
 	block := func(start string) string {
@@ -64,6 +64,20 @@ func TestRuntimeProxyContract(t *testing.T) {
 		!strings.Contains(image, fmt.Sprintf("client_max_body_size %dm;", media.MaxOriginalBytes/(1024*1024))) ||
 		!strings.Contains(image, "proxy_read_timeout 90s;") {
 		t.Fatal("image location no longer matches Go upload budget")
+	}
+	stores := block("location ^~ /api/v1/stores {")
+	edit := regexp.MustCompile(`location ~ "([^"]+/picture\$)"\s*\{([^}]+)\}`).FindStringSubmatch(stores)
+	if len(edit) != 3 || !strings.Contains(edit[2], "client_max_body_size 8m;") ||
+		!strings.Contains(edit[2], "proxy_set_header Authorization $http_authorization;") ||
+		!strings.Contains(edit[2], `add_header Cache-Control "no-store" always;`) {
+		t.Fatal("missing scoped store picture transport")
+	}
+	editRoute := regexp.MustCompile(edit[1])
+	storeBase := "/api/v1/stores/11111111-2222-4333-8444-555555555555/published-listings/"
+	if !editRoute.MatchString(storeBase+"MLB123/picture") || editRoute.MatchString(storeBase+"MLB123/action") ||
+		editRoute.MatchString(storeBase+"MLB123/picture/extra") || editRoute.MatchString(storeBase+"INVALID/picture") ||
+		editRoute.MatchString("/api/v1/stores/no-store/published-listings/MLB123/picture") {
+		t.Fatal("store picture body exception must not cover other routes")
 	}
 	// PG readiness is loopback-only; public requests must hit default 404.
 	live := block("location = /healthz")

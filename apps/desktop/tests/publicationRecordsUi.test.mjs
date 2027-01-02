@@ -22,7 +22,9 @@ const button=text=>[...document.querySelectorAll("button")].find(b=>b.textConten
 const records=[{request_id:"older-br",store_id:"one",store_name:"Shop",site_id:"MLB",logistic_type:"remote",state:"confirmed_not_created",scope_current:true,submitted_at:"2026-11-21T00:00:00Z",platform_http_status:400,platform_error_code:"body.required_fields"}];
 let historyCalls=[], failHistory=false;
 let batchRetry,progressReads=0;
-let posts=0,reads=0,pending=false,manualExercise=false;
+let uploads=0,posts=0,reads=0,pending=false,manualExercise=false;
+let pictureTrial=false,pictureRemaining=3,pictureUnknown=false,pictureReads=0,settlePicture,manualApprovals=0;
+
 const off={prefix:"",suffix:"",prefix_on:false,suffix_on:false};
 const emptyRules={revision:0,rules:{title:off,en:off,pt:off,es:off,replace:false,find:"",with:"",title_only:false}};
 window.answerConfirmation=()=>true;
@@ -55,8 +57,25 @@ window.fetch=async(url,opt={})=>{
   return Response.json({records:params.get("q")?[]:records.map(r=>({...r,product_id:"p",product_title:second?"Next":"Sample",product_revision:2,...(second?{platform_http_status:429,state:"pending_verify"}:{})})),more:!second});
  }
  if(String(url).endsWith("/api/v1/products/p"))return Response.json(product);
+ if(String(url).endsWith("/api/v1/products/p/publication/pictures")){
+   const body=JSON.parse(opt.body);
+   assert(opt.method==="POST"&&body.grant_id==="approved"&&body.expected_revision===product.revision&&body.confirm==="upload"&&Object.keys(body).length===3,"unsafe picture upload");
+   uploads++;
+   if(pictureTrial){
+     return new Promise(resolve=>{
+       settlePicture=(known)=>{
+         assert(!opt.signal.aborted,"manual stop aborted the already-dispatched request");
+         if(known){pictureRemaining--;resolve(Response.json({ready:false,more:true}));}
+         else{pictureUnknown=true;resolve(Response.json({error:"picture outcome unknown"},{status:503}));}
+       };
+     });
+   }
+   return Response.json({ready:true});
+ }
  if(!String(url).endsWith("/api/v1/products/p/publication"))throw Error("unexpected request "+url);
  if(opt.method==="POST")throw Error("unexpected direct create");
+ if(pictureTrial){pictureReads++;return Response.json({targets:[],product_revision:1,draft_issues:[],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:pictureUnknown,remaining:pictureRemaining}]});}
+ if(!uploads)return Response.json({targets:[],product_revision:1,draft_issues:["规格 2：缺少库存"],picture_targets:[{store_id:"one",store_name:"Shop",site_id:"MLM",id:"approved",pending:false}]});
  reads++;
  const target={store_id:"one",store_name:"Shop",site_id:"MLM",...(pending?{state:"pending_verify"}:{listing_type_id:"gold_pro"})};
  return Response.json({targets:[target],records:pending?[...records,{request_id:"unknown-mx",store_id:"one",store_name:"Shop",site_id:"MLM",logistic_type:"remote",state:"pending_verify",scope_current:true,submitted_at:"2026-11-22T00:00:00Z"}]:records});
@@ -109,6 +128,47 @@ const root=createRoot(document.querySelector("main")),product={id:"p",revision:1
  manualExercise=true;
  flushSync(()=>root.render(React.createElement(ProductPublication,{key:"manual",product,disabled:false})));
  flushSync(()=>button("准备刊登").click());
+ const pictureButton=()=>[...document.querySelectorAll("button")].find(b=>b.textContent.includes("上传已审批图片"));
+ await wait(()=>pictureButton()&&!pictureButton().disabled,"picture grant missing");
+ assert(document.body.textContent.includes("规格 2：缺少库存"),"preflight omitted per-SKU guidance");
+ window.answerConfirmation=()=>false;
+ flushSync(()=>pictureButton().click());
+ await new Promise(r=>setTimeout(r,40));
+ assert(uploads===0&&posts===0,"cancel uploaded");
+ // Hold the real component's first POST while the user stops; the current
+ // request must finish, the old grant must not be reused before a GET, and
+ // the next image must not dispatch until another human confirmation.
+ pictureTrial=true;
+ // Force a grant read carrying the number of remaining images.
+ flushSync(()=>root.render(React.createElement(ProductPublication,{key:"stop-pictures",product,disabled:false})));
+ flushSync(()=>button("准备刊登").click());
+ await wait(()=>pictureButton()&&!pictureButton().disabled,"multiple image grant missing");
+ window.answerConfirmation=()=>{manualApprovals++;return true;};
+ flushSync(()=>pictureButton().click());
+ await wait(()=>settlePicture&&button("停止后续上传"),"stop action missing");
+ assert(uploads===1&&manualApprovals===1,"first dispatch/approval");
+ flushSync(()=>button("停止后续上传").click());
+ assert(button("停止后续上传").disabled&&document.body.textContent.includes("不会撤销"),"stop semantics not explained");
+ const beforePictureRead=pictureReads;
+ const firstSettle=settlePicture;settlePicture=undefined;
+ firstSettle(true);
+ await wait(()=>pictureReads>beforePictureRead&&pictureButton()&&!pictureButton().disabled&&!button("停止后续上传"),"stop did not refresh the exact grant");
+ assert(uploads===1&&pictureRemaining===2,"stopped sequence sent another image");
+ // A direct failure of the next authorized image must leave remaining
+ // images blocked, with no third POST and no replay on refresh.
+ flushSync(()=>pictureButton().click());
+ await wait(()=>settlePicture&&uploads===2,"explicit resume did not dispatch remaining image");
+ const secondSettle=settlePicture;settlePicture=undefined;secondSettle(false);
+ await wait(()=>[...document.querySelectorAll("button")].some(b=>b.textContent.includes("图片待核实")&&b.disabled)&&!button("停止后续上传"),"unknown second picture unlocked");
+ if(!document.body.textContent.includes("核对编号：")||!document.body.textContent.includes("请勿重传"))throw Error("missing read-only support path");
+ assert(uploads===2&&manualApprovals===2&&posts===0,"unknown result replayed or created a listing");
+ pictureTrial=false;uploads=0;window.answerConfirmation=()=>true;
+ flushSync(()=>root.render(React.createElement(ProductPublication,{key:"manual-new-fixture",product,disabled:false})));
+ flushSync(()=>button("准备刊登").click());
+ await wait(()=>pictureButton()&&!pictureButton().disabled,"fresh fixture grant missing");
+ flushSync(()=>pictureButton().click());
+ await wait(()=>uploads===1&&document.body.textContent.includes("图片已就绪")&&!pictureButton(),"upload not reflected");
+ assert(posts===0,"upload created a listing");
  const strategy=()=>[...document.querySelectorAll("select")].find(x=>[...x.options].some(y=>y.value==="platform_auto"));
  await wait(()=>button("确认刊登")?.disabled&&strategy()?.value==="","initial cloud read guessed title policy");
  assert(posts===0&&document.body.textContent.includes("正在读取云端标题偏好"),"initial loading not explained");

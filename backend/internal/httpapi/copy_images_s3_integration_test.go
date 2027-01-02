@@ -166,7 +166,7 @@ func TestDisposableCopyImageHTTPUpload(t *testing.T) {
 	}
 	if err := json.Unmarshal(request(http.MethodPut, path, "application/json", body, http.StatusOK), &state); err != nil ||
 		len(state.Slots) != 1 || state.Slots[0].State != "ready" || state.Slots[0].AssetID == nil ||
-		*state.Slots[0].AssetID != uploaded.AssetID || !state.PublicationBlocked {
+		*state.Slots[0].AssetID != uploaded.AssetID || state.PublicationBlocked == nil || !*state.PublicationBlocked {
 		t.Fatal("verified asset not attached by explicit CAS")
 	}
 	var signed media.SignedAssetRead

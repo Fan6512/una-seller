@@ -1565,7 +1565,7 @@ test("WB-06D managed image wall uses saved revision, owner-scoped asset reads an
   assert.match(products,/edit\.expected_revision!==product\.revision/);
   assert.match(products,/next\.revision!==result\.revision/);
   assert.match(products,/copyTaskStore\?\.markStale\(entry\.task_id\)/);
-  assert.match(products,/官方刊登暂未开放/);
+  assert.match(products,/完成来源复核/);
   assert.match(editor,/renderManagedImages\?renderManagedImages\(activeTab==="images"\)/);
   assert.match(wall,/action:"retry",variant_key:groupKey,position:slots\[index\]\.position/);
   assert.match(wall,/imageGroupEdit\(current,groupKey/);

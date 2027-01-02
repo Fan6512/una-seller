@@ -5,7 +5,7 @@ export type CopyImageSlot={
 };
 export type CopyImageState={
   revision:number;slots:CopyImageSlot[];source_review:unknown;
-  review_confirmed:boolean;local_ready:boolean;publication_blocked:boolean;reasons:string[];
+  review_confirmed:boolean;local_ready:boolean;publication_blocked:boolean|null;reasons:string[];
 };
 export type CopyImageSelection={position:number}|{asset_id:string};
 export type CopyImageEdit=
@@ -17,7 +17,7 @@ export function validateCopyImageState(input:unknown):CopyImageState{
   if(!value||!Number.isSafeInteger(value.revision)||value.revision<1||
     !Array.isArray(value.slots)||!Array.isArray(value.reasons)||!value.reasons.every(r=>typeof r==="string")||
     typeof value.review_confirmed!=="boolean"||typeof value.local_ready!=="boolean"||
-    typeof value.publication_blocked!=="boolean")throw new Error("图片槽位响应无法核实");
+    (value.publication_blocked!==null&&typeof value.publication_blocked!=="boolean"))throw new Error("图片槽位响应无法核实");
   const coordinates=new Set<string>();
   for(const slot of value.slots){
     if(!slot||typeof slot.variant_key!=="string"||!Number.isSafeInteger(slot.position)||slot.position<0||
@@ -73,6 +73,6 @@ export function uniqueImagePositions(slots:readonly CopyImageSlot[]){
 export function imageReasonLabel(reason:string){
   const labels:Record<string,string>={invalid_fields:"商品字段不符合要求",copy_missing:"缺少有效英文标题或详情",
     category_missing:"缺少类目",package_missing:"缺少包装重量或尺寸",sku_price_or_stock_missing:"SKU、库存或目标净回款待补全",
-    images_not_ready:"图片或主图组尚未就绪",source_review_required:"来源资料需核实"};
+    image_too_large:"单张刊登图片超过 10 MB，请替换原图",images_not_ready:"图片或主图组尚未就绪",source_review_required:"来源资料需核实"};
   return labels[reason]??"存在尚未识别的核实项";
 }
