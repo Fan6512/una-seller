@@ -261,13 +261,28 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 		}
 	}
 	if in.Variants.Present && !in.Variants.Null && len(in.Variants.Value) > 0 {
+		// Check old identities before complete recapture can delete a conflicting row.
+		for _, v := range in.Variants.Value {
+			if v.SourceChildID == nil {
+				continue
+			}
+			key, _ := json.Marshal(v.Attributes)
+			var conflict bool
+			if err = tx.QueryRow(ctx, `SELECT EXISTS(SELECT 1 FROM app.source_product_variants WHERE source_product_id=$1 AND source_child_id IS NOT NULL
+				AND ((variant_key=$2 AND source_child_id<>$3) OR (variant_key<>$2 AND source_child_id=$3)))`, id, string(key), *v.SourceChildID).Scan(&conflict); err != nil {
+				return Product{}, false, err
+			}
+			if conflict {
+				return Product{}, false, errors.New("source child identity conflict; manual review required")
+			}
+		}
 		if !partial {
 			keys := make([]string, 0, len(in.Variants.Value))
 			for _, v := range in.Variants.Value {
 				key, _ := json.Marshal(v.Attributes)
 				keys = append(keys, string(key))
 			}
-			if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_variants WHERE source_product_id=$1 AND NOT (variant_key=ANY($2::text[]))`, id, keys); err != nil {
+			if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_variants WHERE source_product_id=$1 AND source_child_id IS NULL AND NOT (variant_key=ANY($2::text[]))`, id, keys); err != nil {
 				return Product{}, false, err
 			}
 		}
@@ -276,15 +291,35 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 		for i, v := range in.Variants.Value {
 			key, _ := json.Marshal(v.Attributes)
 			var variantID string
-			var oldVPrice, oldVCurrency *string
-			err = tx.QueryRow(ctx, `SELECT id::text,price::text,currency FROM app.source_product_variants WHERE source_product_id=$1 AND variant_key=$2`, id, string(key)).Scan(&variantID, &oldVPrice, &oldVCurrency)
+			var oldVPrice, oldVCurrency, oldChild, oldProvenance *string
+			err = tx.QueryRow(ctx, `SELECT id::text,price::text,currency,source_child_id,source_child_id_provenance FROM app.source_product_variants WHERE source_product_id=$1 AND variant_key=$2`, id, string(key)).Scan(&variantID, &oldVPrice, &oldVCurrency, &oldChild, &oldProvenance)
 			if errors.Is(err, pgx.ErrNoRows) {
 				variantID = ""
 			} else if err != nil {
 				return Product{}, false, err
 			}
+			// Never accept a price or image from a capture lacking child identity when
+			// the stored variant already has verified child-specific evidence.
+			if oldChild != nil && v.SourceChildID == nil {
+				continue
+			}
+			if oldChild == nil && v.SourceChildID != nil {
+				// New evidence cannot certify previously stored unverified values.
+				oldVPrice, oldVCurrency = nil, nil
+				if variantID != "" {
+					if _, err = tx.Exec(ctx, `DELETE FROM app.source_product_images WHERE source_product_id=$1 AND variant_id=$2`, id, variantID); err != nil {
+						return Product{}, false, err
+					}
+				}
+			}
 			vPrice := nullable(v.Price, oldVPrice)
 			vCurrency := nullable(v.Currency, oldVCurrency)
+			if v.SourceChildID != nil {
+				// Missing or null price preserves only the same identity's explicit amount.
+				if !v.Price.Present || v.Price.Null {
+					vPrice, vCurrency = oldVPrice, oldVCurrency
+				}
+			}
 			if variantID == "" {
 				order := i
 				if partial {
@@ -292,9 +327,9 @@ func (s *Store) Save(ctx context.Context, owner string, in Input) (Product, bool
 						return Product{}, false, err
 					}
 				}
-				err = tx.QueryRow(ctx, `INSERT INTO app.source_product_variants(source_product_id,variant_key,attributes,price,currency,sort_order) VALUES($1,$2,$3,$4,$5,$6) RETURNING id::text`, id, string(key), key, vPrice, vCurrency, order).Scan(&variantID)
+				err = tx.QueryRow(ctx, `INSERT INTO app.source_product_variants(source_product_id,variant_key,attributes,price,currency,sort_order,source_child_id,source_child_id_provenance) VALUES($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id::text`, id, string(key), key, vPrice, vCurrency, order, v.SourceChildID, v.SourceChildIDProvenance).Scan(&variantID)
 			} else {
-				_, err = tx.Exec(ctx, `UPDATE app.source_product_variants SET price=$2,currency=$3,sort_order=CASE WHEN $4::boolean THEN sort_order ELSE $5::integer END WHERE id=$1`, variantID, vPrice, vCurrency, partial, i)
+				_, err = tx.Exec(ctx, `UPDATE app.source_product_variants SET price=$2,currency=$3,sort_order=CASE WHEN $4::boolean THEN sort_order ELSE $5::integer END,source_child_id=$6,source_child_id_provenance=$7 WHERE id=$1`, variantID, vPrice, vCurrency, partial, i, v.SourceChildID, v.SourceChildIDProvenance)
 			}
 			if err != nil {
 				return Product{}, false, err
@@ -364,7 +399,7 @@ func (s *Store) Get(ctx context.Context, owner, id string) (Product, error) {
 
 	// Read every variant before the images; indexing by ID eliminates one
 	// network round trip per variant while preserving sort_order/id order.
-	variants, err := s.DB.Query(ctx, `SELECT id::text,attributes,price::text,currency FROM app.source_product_variants WHERE source_product_id=$1 ORDER BY sort_order,id`, id)
+	variants, err := s.DB.Query(ctx, `SELECT id::text,attributes,price::text,currency,source_child_id,source_child_id_provenance FROM app.source_product_variants WHERE source_product_id=$1 ORDER BY sort_order,id`, id)
 	if err != nil {
 		return Product{}, err
 	}
@@ -373,7 +408,7 @@ func (s *Store) Get(ctx context.Context, owner, id string) (Product, error) {
 		var variantID string
 		var attrs []byte
 		item := Variant{ImageURLs: []string{}}
-		if err = variants.Scan(&variantID, &attrs, &item.Price, &item.Currency); err != nil {
+		if err = variants.Scan(&variantID, &attrs, &item.Price, &item.Currency, &item.SourceChildID, &item.SourceChildIDProvenance); err != nil {
 			break
 		}
 		if err = json.Unmarshal(attrs, &item.Attributes); err != nil {

@@ -32,10 +32,12 @@ type ImageInput struct {
 }
 
 type VariantInput struct {
-	Attributes map[string]string `json:"attributes"`
-	Price      Field[string]     `json:"price"`
-	Currency   Field[string]     `json:"currency"`
-	ImageURLs  Field[[]string]   `json:"image_urls"`
+	SourceChildID           *string           `json:"source_child_id,omitempty"`
+	SourceChildIDProvenance *string           `json:"source_child_id_provenance,omitempty"`
+	Attributes              map[string]string `json:"attributes"`
+	Price                   Field[string]     `json:"price"`
+	Currency                Field[string]     `json:"currency"`
+	ImageURLs               Field[[]string]   `json:"image_urls"`
 }
 
 type Input struct {
@@ -62,10 +64,12 @@ type Image struct {
 }
 
 type Variant struct {
-	Attributes map[string]string `json:"attributes"`
-	Price      *string           `json:"price"`
-	Currency   *string           `json:"currency"`
-	ImageURLs  []string          `json:"image_urls"`
+	SourceChildID           *string           `json:"source_child_id,omitempty"`
+	SourceChildIDProvenance *string           `json:"source_child_id_provenance,omitempty"`
+	Attributes              map[string]string `json:"attributes"`
+	Price                   *string           `json:"price"`
+	Currency                *string           `json:"currency"`
+	ImageURLs               []string          `json:"image_urls"`
 }
 
 type Product struct {
@@ -208,7 +212,23 @@ func (in Input) Validate() (string, error) {
 			return "", errors.New("too many variants")
 		}
 		keys := make(map[string]bool)
+		children := make(map[string]bool)
 		for _, v := range in.Variants.Value {
+			if (v.SourceChildID == nil) != (v.SourceChildIDProvenance == nil) {
+				return "", errors.New("child identifier and provenance must be supplied together")
+			}
+			if v.SourceChildID != nil {
+				child, provenance := *v.SourceChildID, *v.SourceChildIDProvenance
+				if in.Platform != "amazon" || in.Site != "US" || !amazonASINPattern.MatchString(child) || child != strings.ToUpper(child) ||
+					(provenance != "amazon_option_asin" && provenance != "amazon_option_url") || children[child] {
+					return "", errors.New("invalid or duplicate source child identifier")
+				}
+				if (v.Price.Present && !v.Price.Null && (!v.Currency.Present || v.Currency.Null || v.Currency.Value != "USD")) ||
+					(v.Currency.Present && !v.Currency.Null && v.Currency.Value != "USD") {
+					return "", errors.New("source child price requires explicit USD")
+				}
+				children[child] = true
+			}
 			if len(v.Attributes) == 0 || len(v.Attributes) > 12 || !validMoney(v.Price) || !validCurrency(v.Currency) {
 				return "", errors.New("invalid variant")
 			}

@@ -413,7 +413,7 @@ func (s *Store) Promote(ctx context.Context, owner, sourceID string, expectedRev
 		return OwnProduct{}, false, err
 	}
 	err = tx.QueryRow(ctx, `SELECT COALESCE(jsonb_agg(jsonb_build_object(
-      'attributes',v.attributes,'price',v.price::text,'currency',v.currency,
+      'attributes',v.attributes,'price',v.price::text,'currency',v.currency,'source_child_id',v.source_child_id,'source_child_id_provenance',v.source_child_id_provenance,
       'image_urls',COALESCE((SELECT jsonb_agg(i.image_url ORDER BY i.image_order,i.id)
        FROM app.source_product_images i WHERE i.variant_id=v.id),'[]'::jsonb)
      ) ORDER BY v.sort_order,v.id),'[]'::jsonb)
