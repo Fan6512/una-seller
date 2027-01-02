@@ -26,7 +26,7 @@ Verify the CNAME, HTTPS certificate, ownership and private REST binding before u
 
 ## Isolation evidence
 
-Run TestCOSPrivateOriginals, TestCOSPreviewOrigin, TestCOSRefusesUnsafeBucket and TestAssetServicePostgresVerifiedLifecycle with a disposable PG17 database. The COS transport is in memory, uses synthetic owner IDs and does not resolve a real storage host. Verify concurrent deduplication, wrong bytes, unsafe ACL, versioning, anonymous access, signed GET bounds and profile isolation. The additional local publication exercise overlays this driver on QA commit 092271502 with both platform and COS transports isolated. Main does not yet include the publication stack. No claims of real provider compatibility or production acceptance follow from these tests.
+Run TestCOSPrivateOriginals, TestCOSPreviewOrigin, TestCOSRefusesUnsafeBucket and TestAssetServicePostgresVerifiedLifecycle with a disposable PG17 database. The COS transport is in memory, uses synthetic owner IDs and does not resolve a real storage host. Verify concurrent deduplication, wrong bytes, unsafe ACL, versioning, anonymous access, signed GET bounds and profile isolation. The additional local publication exercise overlays this driver on QA commit 092271502 with both platform and COS transports isolated. That QA overlay predates the formal publication integration in [#409](https://github.com/Fan6512/una-seller/pull/409); the QA branch itself was not merged. No claims of real provider compatibility or production acceptance follow from these tests.
 
 ## IMG-01B · Product image management
 
