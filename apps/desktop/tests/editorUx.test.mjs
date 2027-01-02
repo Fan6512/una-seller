@@ -197,7 +197,16 @@ test("AI copy UI hides regional candidates and translation in English-only mode"
   assert.match(source,/const language = englishOnly \? "en" : selectedLanguage/);
   assert.match(source,/englishOnly && operation === "translate"/);
   assert.match(source,/!englishOnly && <div className="listing-language-tabs"/);
-  assert.match(source,/!englishOnly && <button[^>]+!savedEnglish\.trim\(\)/);
+  // Localization-only rendering wraps the same guarded button when a shortcut
+  // hint is present. Verify both the gate and the shared action, not its JSX position.
+  const translateStart=source.indexOf("const translateButton=");
+  const translateEnd=source.indexOf("return <fieldset",translateStart);
+  assert.ok(translateStart>=0&&translateEnd>translateStart);
+  const translateButton=source.slice(translateStart,translateEnd);
+  assert.match(translateButton,/disabled=\{disabled\s*\|\|\s*generating\s*\|\|\s*!savedEnglish\.trim\(\)\s*\|\|\s*englishDirty\}/);
+  assert.match(translateButton,/onClick=\{\(\)=>void generate\("translate"\)\}/);
+  assert.match(source,/\{!englishOnly\s*&&\s*\(translateShortcut\?<span[^>]*>\{translateButton\}<kbd[^>]*>\{translateShortcut\}<\/kbd><\/span>:translateButton\)\}/);
+  assert.equal(source.match(/generate\("translate"\)/g)?.length,1);
   assert.match(source,/!englishOnly && language !== "en" && regional/);
 });
 
